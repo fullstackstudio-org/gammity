@@ -328,13 +328,15 @@ impl WitnessTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DvrFallback {
-    /// `302` to the `play_url` of a node that has the range, same path and query, marked
-    /// with `_r=1` so the other node never redirects again.
-    Redirect,
+    // Declared first on purpose: the dashboard offers the options in schema order, and this is
+    // the default.
     /// Authorise the viewer on this node and relay the answer of a node that has the range
     /// over the cluster link (the default).
     #[default]
     Proxy,
+    /// `302` to the `play_url` of a node that has the range, same path and query, marked
+    /// with `_r=1` so the other node never redirects again.
+    Redirect,
     /// `404`: only what this node recorded itself.
     Off,
 }

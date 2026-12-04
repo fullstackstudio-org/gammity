@@ -3062,13 +3062,13 @@
       "description": "What a node does with a catch-up request for a range only another node has\n(`cluster.dvr_fallback`).",
       "oneOf": [
         {
-          "const": "redirect",
-          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again.",
+          "const": "proxy",
+          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link (the default).",
           "type": "string"
         },
         {
-          "const": "proxy",
-          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link (the default).",
+          "const": "redirect",
+          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again.",
           "type": "string"
         },
         {

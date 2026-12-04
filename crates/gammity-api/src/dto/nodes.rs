@@ -97,6 +97,10 @@ pub struct NodeRow {
     pub zone: Option<String>,
     /// The gammity version of the other server, when known.
     pub version: Option<String>,
+    /// Seconds since the other server started, when it reported it: a neighbor in its last
+    /// status, a managed server in its last summary. Absent for an upstream and a downstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_s: Option<u64>,
     /// Dashboard access of the node.
     pub manage: Option<NodeManageView>,
     /// One line for the list.

@@ -13818,6 +13818,15 @@
           "description": "This row is this server itself (a neighbor that is the node answering).",
           "type": "boolean"
         },
+        "uptime_s": {
+          "description": "Seconds since the other server started, when it reported it: a neighbor in its last\nstatus, a managed server in its last summary. Absent for an upstream and a downstream.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "version": {
           "description": "The gammity version of the other server, when known.",
           "type": [

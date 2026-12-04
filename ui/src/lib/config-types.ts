@@ -974,7 +974,7 @@ export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
 
 /** What a node does with a catch-up request for a range only another node has
  * (`cluster.dvr_fallback`). */
-export type DvrFallback = "redirect" | "proxy" | "off";
+export type DvrFallback = "proxy" | "redirect" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";

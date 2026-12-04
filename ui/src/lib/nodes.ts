@@ -4,7 +4,7 @@
 // load this file on its own.
 
 import type { NodeRow, NodesLegacy, NodesOverview, ServerOverview } from './api-types';
-import { bytes, int } from './format.ts';
+import { bytes, duration, int } from './format.ts';
 import { loadBars, skewWord, type LoadBar } from './cluster.ts';
 import type { MarkState } from './components/StatusMark.svelte';
 
@@ -209,7 +209,7 @@ export function rowState(row: NodeRow): RowState {
 
 // ---- the muted line of live facts ----------------------------------------------------------------
 
-/** The facts under a row: a version, what flows, clock skew; short words, in this order. */
+/** The facts under a row: what flows, clock skew, how long it has been up and its version; short words, in this order. */
 export function factsOf(row: NodeRow, summary?: ServerOverview | null): string[] {
   const facts: string[] = [];
   const live = row.live;
@@ -228,6 +228,9 @@ export function factsOf(row: NodeRow, summary?: ServerOverview | null): string[]
   if (summary?.reachable && live.kind !== 'managed' && summary.streams_total != null) {
     facts.push(`${channels(summary.streams_total)}${summary.streams_error ? `, ${int(summary.streams_error)} with errors` : ''}`);
   }
+  // How long the other server has been running: its own status (neighbor, managed) or, for a node with dashboard access, its summary.
+  const up = row.uptime_s ?? (summary?.reachable ? summary.uptime_s : null);
+  if (up != null && up >= 0) facts.push(`Up ${duration(up)}`);
   if (row.version) facts.push(`gammity ${row.version}`);
   return facts;
 }

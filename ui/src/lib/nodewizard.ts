@@ -4,6 +4,7 @@
 
 import type { NodeRow, NodesOverview } from './api-types';
 import { numberedId, slugId, uniqueId } from './ids.ts';
+import { startingPolicy, type RecordMode } from './nodedvr.ts';
 import { DEFAULT_SHARE, SHARES, idProblem, keyProblem, selectorOf, urlProblem } from './link.ts';
 import { CLUSTER_ROLES, addressProblem, readCode, type ClusterRoleName, type CodeReading } from './pairing.ts';
 
@@ -73,6 +74,11 @@ export interface WizardForm {
   nodeIds: (string | number)[];
   nodeCategories: (string | number)[];
   nodeTags: (string | number)[];
+  /** Neighbor of this cluster: which channels the new node records (it starts with none). */
+  recording: RecordMode;
+  recIds: (string | number)[];
+  recCategories: (string | number)[];
+  recTags: (string | number)[];
   // -- Check
   /** The name (an id) it gets here; managed: the display name. Empty: the generated one. */
   name: string;
@@ -114,6 +120,10 @@ export function newForm(): WizardForm {
     nodeIds: [],
     nodeCategories: [],
     nodeTags: [],
+    recording: 'none',
+    recIds: [],
+    recCategories: [],
+    recTags: [],
     name: '',
   };
 }
@@ -250,6 +260,7 @@ export function shareProblem(form: WizardForm, ctx: Context): string | null {
   if (form.relation === 'neighbor' && neighborWay(form, ctx.clustered) === 'make') {
     if (form.roles.length === 0) return 'Choose at least one thing the node does.';
     if (editsSharing(form, ctx) && form.channels === 'selection' && !selection(form.nodeIds, form.nodeCategories, form.nodeTags)) return empty;
+    if (editsRecording(form, ctx) && form.recording === 'selection' && !selection(form.recIds, form.recCategories, form.recTags)) return empty;
   }
   return null;
 }
@@ -361,12 +372,25 @@ export function neighborSync(form: WizardForm, ctx: Context): Obj | undefined {
   return picked ? { streams: picked } : undefined;
 }
 
-/** The policy bound to a neighbor code: its roles, zone and what it takes of the shared channels. */
+/** Whether the Recording row of the step can change what the new node records: this server decides it (it is the controller). */
+export function editsRecording(form: WizardForm, ctx: Context): boolean {
+  return form.relation === 'neighbor' && neighborWay(form, ctx.clustered) === 'make' && ctx.sharing?.controller === true;
+}
+
+/** The `dvr` policy a new neighbor starts with: nothing for "All" (it records what its channels ask for), `none` or a selection otherwise. */
+export function neighborDvr(form: WizardForm, ctx: Context): Obj | undefined {
+  if (!editsRecording(form, ctx)) return undefined;
+  return startingPolicy(form.recording, { ids: names(form.recIds), categories: names(form.recCategories), tags: names(form.recTags) });
+}
+
+/** The policy bound to a neighbor code: its roles, zone, what it takes of the shared channels and what it records. */
 export function neighborPolicy(form: WizardForm, ctx?: Context): Obj {
   const policy: Obj = { roles: CLUSTER_ROLES.filter((r) => form.roles.includes(r)) };
   if (form.zone.trim() !== '') policy.zone = form.zone.trim();
   const sync = ctx ? neighborSync(form, ctx) : undefined;
   if (sync) policy.sync = sync;
+  const dvr = ctx ? neighborDvr(form, ctx) : undefined;
+  if (dvr) policy.dvr = dvr;
   return policy;
 }
 
@@ -401,6 +425,11 @@ export function sharingLines(form: WizardForm, ctx: Context, id: string): string
     if (form.channels === 'none') lines.push(`${id} starts without any of the shared channels. You choose them on its page.`);
     else if (form.channels === 'selection') lines.push(`${id} takes only the channels you selected; the other shared channels do not run on it.`);
     else lines.push(`${id} takes every shared channel.`);
+  }
+  if (editsRecording(form, ctx)) {
+    if (form.recording === 'none') lines.push(`${id} starts without recording any channel. You choose them on its page.`);
+    else if (form.recording === 'selection') lines.push(`${id} records only the channels you selected; the others have no recording there.`);
+    else lines.push(`${id} records every channel that has a recording.`);
   }
   const added = clusterShareToAdd(form, ctx);
   if (added.length > 0) lines.push(`This also shares ${added.map((e) => (e === 'epg.sources' ? 'the guide sources' : 'the transcoding profiles')).join(' and ')} with every server of the cluster.`);

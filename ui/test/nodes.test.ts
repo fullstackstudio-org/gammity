@@ -121,6 +121,19 @@ test('the facts line has what flows, roles, zone and version; a neighbor has loa
   assert.equal(withManage.dashboard, 'https://origin.test:8000');
 });
 
+test('the facts line says how long a server has been up, before its version', () => {
+  assert.deepEqual(rowModel(groupRows([neighbor({ uptime_s: 3 * 86400 + 4 * 3600 })])[0]).facts, ['deliver', 'Zone ams', 'Up 3 d 4 h', 'gammity 0.8.1']);
+  assert.ok(rowModel(groupRows([managed({ uptime_s: 90 })])[0]).facts.includes('Up 1 min'));
+  // Nothing reported, nothing said; zero is a server that just started.
+  assert.equal(rowModel(groupRows([neighbor()])[0]).facts.some((f) => f.startsWith('Up ')), false);
+  assert.ok(rowModel(groupRows([neighbor({ uptime_s: 0 })])[0]).facts.includes('Up 0 s'));
+  // A node with dashboard access that reports nothing itself takes the number of its summary.
+  const summary = new Map([['origin', { name: 'origin', url: '', local: false, reachable: true, uptime_s: 7200 }]]);
+  assert.ok(rowModel(groupRows([upstream({ manage: { url: 'https://origin.test:8000', has_token: true } })])[0], summary as never).facts.includes('Up 2 h'));
+  const unreachable = new Map([['origin', { name: 'origin', url: '', local: false, reachable: false, uptime_s: 7200 }]]);
+  assert.equal(rowModel(groupRows([upstream()])[0], unreachable as never).facts.some((f) => f.startsWith('Up ')), false);
+});
+
 test('maintenance is offered for neighbors other than this server', () => {
   assert.equal(rowModel(groupRows([neighbor()])[0]).canMaintain, true);
   assert.equal(rowModel(groupRows([neighbor({ this_server: true })])[0]).canMaintain, false);

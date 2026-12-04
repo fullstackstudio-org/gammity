@@ -2,10 +2,10 @@
   // Step 3 of Add node, "What is shared": one line per component with the default already chosen,
   // so most people press Next. An upstream: which channels this server takes, and what it takes
   // over from them. A downstream: which channels it may see and what it may read. A neighbor: what it
-  // does (roles); on a new cluster, what the nodes share. Sharing and recording per neighbor come
-  // with the node page.
+  // does (roles) and, for this cluster, what it takes, records and shares; on a new cluster, what the nodes share.
   import { CLUSTER_ROLES, ROLE_TEXT } from '../../lib/pairing';
-  import { editsSharing, neighborWay, type ArchiveMode, type ChannelsMode, type Context, type SeeMode, type TakeMode, type WizardForm } from '../../lib/nodewizard';
+  import type { RecordMode } from '../../lib/nodedvr';
+  import { editsRecording, editsSharing, neighborWay, type ArchiveMode, type ChannelsMode, type Context, type SeeMode, type TakeMode, type WizardForm } from '../../lib/nodewizard';
   import Toggle from '../../lib/components/Toggle.svelte';
   import SearchableSelect from '../../lib/form/SearchableSelect.svelte';
   import { refOptions } from '../../lib/form/refs';
@@ -39,7 +39,14 @@
     { value: 'selection', label: 'A selection', hint: 'Only the shared channels with these ids, categories or tags.' },
     { value: 'all', label: 'All', hint: 'Every shared channel runs on it, also the ones added later.' },
   ];
+  const RECORDING: { value: RecordMode; label: string; hint: string }[] = [
+    { value: 'none', label: 'None, choose later', hint: 'The node starts without recording. You pick the channels it records on its page.' },
+    { value: 'selection', label: 'A selection', hint: 'Only the channels with these ids, categories or tags are recorded on it.' },
+    { value: 'all', label: 'All', hint: 'Every channel that has a recording is also recorded on it.' },
+  ];
   const sharing = $derived(ctx.sharing ?? null);
+  const recEditing = $derived(editsRecording(form, ctx));
+  const recordingHint = $derived(RECORDING.find((t) => t.value === form.recording)?.hint);
   const editing = $derived(editsSharing(form, ctx));
   const channelsHint = $derived(CHANNELS.find((t) => t.value === form.channels)?.hint);
   const takeHint = $derived(TAKE.find((t) => t.value === form.take)?.hint);
@@ -137,6 +144,27 @@
             <TagList bind:items={form.nodeCategories} id="{uid}-ncat" label="Categories" placeholder="news" />
             <label class="ld-label" for="{uid}-ntag">Tags</label>
             <TagList bind:items={form.nodeTags} id="{uid}-ntag" label="Tags" placeholder="hd" />
+          </div>
+        {/if}
+        <div class="row" role="group" aria-labelledby="{uid}-rec" data-row="recording">
+          <div class="what">
+            <span class="ld-label" id="{uid}-rec">Recording</span>
+            <p class="ld-hint">{#if !recEditing}It records the channels that ask for a recording, as the cluster says.{:else}{recordingHint}{/if}</p>
+          </div>
+          {#if recEditing}
+            <div class="seg" role="group" aria-label="Channels the new node records">
+              {#each RECORDING as t (t.value)}<button type="button" aria-pressed={form.recording === t.value} onclick={() => (form.recording = t.value)}>{t.label}</button>{/each}
+            </div>
+          {/if}
+        </div>
+        {#if recEditing && form.recording === 'selection'}
+          <div class="ld-field sel">
+            <label class="ld-label" for="{uid}-rids">Channel ids</label>
+            <TagList bind:items={form.recIds} id="{uid}-rids" label="Channel ids to record" placeholder="npo1" />
+            <label class="ld-label" for="{uid}-rcat">Categories</label>
+            <TagList bind:items={form.recCategories} id="{uid}-rcat" label="Categories to record" placeholder="news" />
+            <label class="ld-label" for="{uid}-rtag">Tags</label>
+            <TagList bind:items={form.recTags} id="{uid}-rtag" label="Tags to record" placeholder="hd" />
           </div>
         {/if}
         {#if sharing.controller && sharing.lacksGuide}

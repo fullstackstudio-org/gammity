@@ -4449,6 +4449,9 @@ export interface NodeRow {
   summary: string;
   /** This row is this server itself (a neighbor that is the node answering). */
   this_server: boolean;
+  /** Seconds since the other server started, when it reported it: a neighbor in its last
+   * status, a managed server in its last summary. Absent for an upstream and a downstream. */
+  uptime_s?: number | null;
   /** The gammity version of the other server, when known. */
   version?: string | null;
   /** Zone of a neighbor. */

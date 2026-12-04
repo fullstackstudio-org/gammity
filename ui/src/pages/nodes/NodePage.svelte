@@ -20,6 +20,7 @@
   import { live } from '../../lib/live.svelte';
   import type { Handover } from '../../lib/link';
   import { canTurnOff, editEntry, isTurnedOff, RELATION_HINT, RELATION_WORD, rowModel, sectionOf, type NodeGroup, type Relation } from '../../lib/nodes';
+  import { clusterFallback, recordingNotes, recordingProblem, type RecordingChannel } from '../../lib/nodedvr';
   import { testLine } from '../../lib/nodewizard';
   import { leaving, sharingProblem, type Controller, type SharedPart } from '../../lib/sharing';
   import { controllerOf, loadSharedView } from '../../lib/sharingview';
@@ -180,6 +181,8 @@
     if (rel === 'neighbor') {
       const sharing = sharingProblem(d);
       if (sharing) return sharing;
+      const recording = recordingProblem(d);
+      if (recording) return recording;
     }
     const access = accessOf(d, rel);
     return accessProblem(access, rel);
@@ -229,7 +232,13 @@
     // What a change of the sharing takes away from the node is said before the diff.
     const neighbor = changing.find((p) => p.row.relation === 'neighbor');
     const channels = (live.configRaw as { streams?: { id: string; category?: string | null; tags?: string[] | null }[] } | null)?.streams ?? null;
-    const note = neighbor ? leaving(neighbor.row.id, neighbor.components ?? [], stored.neighbor ?? {}, snapshot.neighbor ?? {}, channels).join(' ') : '';
+    const recorded = (live.configRaw as { streams?: RecordingChannel[] } | null)?.streams ?? null;
+    const note = neighbor
+      ? [
+          ...leaving(neighbor.row.id, neighbor.components ?? [], stored.neighbor ?? {}, snapshot.neighbor ?? {}, channels),
+          ...recordingNotes(neighbor.row.id, stored.neighbor ?? {}, snapshot.neighbor ?? {}, recorded, clusterFallback(live.configRaw)),
+        ].join(' ')
+      : '';
     await edit.start({
       title: `Save ${title}`,
       note: note !== '' ? note : undefined,

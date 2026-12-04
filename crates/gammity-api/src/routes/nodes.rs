@@ -218,6 +218,7 @@ impl Sources {
             roles: Vec::new(),
             zone: None,
             version: view.and_then(|v| v.version.clone()),
+            uptime_s: None,
             manage: manage_view(u.manage.as_ref(), None),
             summary,
             live: NodeLive::Upstream(UpstreamLive {
@@ -264,6 +265,7 @@ impl Sources {
             roles: Vec::new(),
             zone: None,
             version: None,
+            uptime_s: None,
             manage: manage_view(p.manage.as_ref(), None),
             summary,
             live: NodeLive::Downstream(DownstreamLive {
@@ -332,6 +334,7 @@ impl Sources {
             roles,
             zone: view.map_or_else(|| n.zone.clone(), |v| v.zone.clone()),
             version: view.and_then(|v| v.status.as_ref().map(|s| s.version.clone())),
+            uptime_s: view.and_then(|v| v.status.as_ref().map(|s| s.uptime_s)),
             manage: manage_view(n.manage.as_ref(), n.api_url.as_deref()),
             summary,
             live: NodeLive::Neighbor(Box::new(live)),
@@ -376,6 +379,7 @@ impl Sources {
             roles: Vec::new(),
             zone: None,
             version: seen.and_then(|s| s.version.clone()),
+            uptime_s: seen.and_then(|s| s.uptime_s),
             manage: Some(NodeManageView {
                 url: Some(redact_url(url)),
                 has_token: token.is_some(),
