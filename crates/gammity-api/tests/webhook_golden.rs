@@ -68,6 +68,12 @@ fn sample(kind: WebhookEvent) -> Event {
         }
         K::DvrSyncLag | K::TlsCertExpiring | K::ListenerFailed => {}
         K::HookFailing | K::HookRecovered | K::ConfigChanged => {}
+        K::RuleFiring | K::RuleResolved => {
+            e.rule = Some("low-bitrate".into());
+            e.severity = Some(gammity_config::model::AlertSeverity::Critical);
+            e.value = Some(700);
+            e.reason = Some("Input bit rate: 700 kbit/s is below 1500 kbit/s for 30 s".into());
+        }
     }
     e
 }
@@ -187,6 +193,8 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::HookFailing
                 | WebhookEvent::HookRecovered
                 | WebhookEvent::ConfigChanged
+                | WebhookEvent::RuleFiring
+                | WebhookEvent::RuleResolved
         ) {
             continue;
         }

@@ -1,9 +1,10 @@
 # Alerts
 
 gammity tells people and systems when something happens to a stream: an input failed over, a stream went off
-air, a publisher connected, the picture froze. The alert exporters in `monitoring.exporters[]` receive these
-events and deliver them as a webhook, a Slack message, a Telegram message or an e-mail. (Metrics go to InfluxDB and Zabbix;
-see [operations.md](operations.md#monitoring-export).)
+air, a publisher connected, the picture froze, a number stayed too low for too long ([alert-rules.md](alert-rules.md)).
+The alert exporters in `monitoring.exporters[]` receive these events and deliver them as a webhook, a Slack message, a
+Microsoft Teams card, a Telegram message, an e-mail, a PagerDuty incident or an Opsgenie alert. (Metrics go to InfluxDB
+and Zabbix; see [operations.md](operations.md#monitoring-export).)
 
 ## One pipeline, several sinks
 
@@ -12,13 +13,16 @@ for and delivers them on its own; a slow or dead receiver costs that exporter ev
 the streams.
 
 ```
-engine events ──► alert bus ──► webhook  ─► queue ─► your URL
- stream states                ├► slack    ─► queue ─► Slack, Mattermost, Discord
- sessions                     ├► telegram ─► queue ─► your bot's chat
-                              └► email    ─► queue ─► your mail server
+engine events ──► alert bus ──► webhook   ─► queue ─► your URL
+ stream states                ├► slack     ─► queue ─► Slack, Mattermost, Discord
+ sessions                     ├► teams     ─► queue ─► a Microsoft Teams channel
+ alert rules                  ├► telegram  ─► queue ─► your bot's chat
+                              ├► email     ─► queue ─► your mail server
+                              ├► pagerduty ─► queue ─► PagerDuty incidents
+                              └► opsgenie  ─► queue ─► Opsgenie alerts
 ```
 
-What every alert exporter (`webhook`, `slack`, `telegram`, `email`) accepts:
+What every alert exporter (`webhook`, `slack`, `teams`, `telegram`, `email`, `pagerduty`, `opsgenie`) accepts:
 
 | Key | Meaning |
 |---|---|
@@ -29,8 +33,12 @@ What every alert exporter (`webhook`, `slack`, `telegram`, `email`) accepts:
 | `retries` | How often a failed delivery is retried (default 5), with exponential backoff, 1 s doubling up to 60 s. Then the event is dropped with a warning. |
 | `queue` | Events waiting for delivery (default 1000). When the receiver is too slow the oldest are dropped. |
 | `template` | The text or body to send, with `{{field}}` placeholders (see below). |
+| `min_severity` | Send only alerts of this severity and above (`info`, `warning`, `critical`; see [Severity](#severity)). |
+| `quiet_hours` | Hours in which only serious alerts are sent, see [Quiet hours](#quiet-hours). |
+| `max_per_minute` | At most this many messages per minute; the rest waits in the queue, see [Rate limit](#rate-limit-and-grouping). |
+| `group_s` | Alerts that follow the first one within this many seconds share one message (`slack`, `teams`, `telegram`, `email`), see [Rate limit](#rate-limit-and-grouping). |
 
-A receiver that rejects a request for good (Slack: `404` or `403`, Telegram: a wrong token or a chat the bot is not
+A receiver that rejects a request for good (Slack and Teams: `404` or `403`, PagerDuty and Opsgenie: a refused key, Telegram: a wrong token or a chat the bot is not
 in, a mail server: a refused login or recipient, any `5xx` answer) is not retried: the event is dropped at once and the receiver's answer is the error in the status. A `429`
 answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_after`, at most 120 s).
 
@@ -65,6 +73,7 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `listener_failed` | an HTTP listener problem gammity worked around: a changed listener did not start (bind or TLS) and the previous one keeps running, a renewed certificate did not load (the previous one stays in use), a reload with unusable TLS files was refused, or a change of the dashboard's own listener was not confirmed in time and rolled back (see [tls.md](tls.md#lock-out-protection)); the stream is empty | `input` (the listener), `reason` |
 | `hook_failing`, `hook_recovered` | a hook endpoint stopped working (its circuit breaker opened after repeated failures; once per episode), and answers again; the stream is empty (see [hooks.md](hooks.md#time-parallelism-and-failure)) | `input` (the hook id), `reason` (what failed; absent for `hook_recovered`) |
 | `config_changed` | the config was changed through the API or the dashboard (a restore included) and something changed (opt-in); edits of the file itself are not announced; the stream is empty | `input` (the new short revision), `reason` (the origin and the actor, for example `api by ann`) |
+| `rule_firing`, `rule_resolved` | an alert rule found a problem that lasted its `for_s`, and the problem is over ([alert-rules.md](alert-rules.md)); the stream is the rule's stream (empty for a rule about the server or an adapter) | `rule`, `severity`, `reason`, `value` (rounded; absent for a yes/no rule), `input` (the adapter of an adapter rule) |
 
 The opt-in events occur once per viewer, publisher or archive (and `config_changed` once per change), so they are only sent when they are listed in `events`.
 An exporter without an `events` list never sends them. `config_changed` carries no config content, only the revision, the origin and the actor.
@@ -106,6 +115,8 @@ An unknown field name, or a `{{` that is never closed, is a configuration error.
 | `host` | the host name of this server |
 | `version` | the gammity version |
 | `url` | a link to the stream in the dashboard, `<monitoring.dashboard_url>/#/streams/<id>`; empty without `monitoring.dashboard_url` |
+| `rule` | the id of the alert rule of a `rule_firing` or `rule_resolved` event, empty for every other event |
+| `severity` | `info`, `warning` or `critical`, see [Severity](#severity) |
 
 In an e-mail the `subject` and `template` are plain text. When the template produces JSON (a Slack body, a webhook whose `content_type` is JSON), the values are escaped as
 the contents of a JSON string, so a quote or a line break in a `reason` cannot break the document. Write the
@@ -156,11 +167,17 @@ characters advised) it also carries `X-Gammity-Signature`, an HMAC-SHA256 over t
 the dashboard and the API, never logged, and `${env:NAME}` works. Mattermost incoming webhooks and Discord's
 `.../slack` endpoint take the same request.
 
-By default `{"text": "..."}` is posted with a one-line description:
+By default a coloured attachment is posted: a headline (`Evening News (news): input_switch`, or `Firing: <rule>` for a
+rule), the reason, the facts (stream, severity, input, value, host, time), a link to the stream and, as the fallback of
+notifications, the one-line description:
 
 ```
 [edge1] Evening News (news): input_switch, input backup (from main) - no data for 5 s
 ```
+
+The color is red for critical, amber for a warning, blue for news and green for an alert that is over. Attachments, not
+Block Kit, because Mattermost and Discord's Slack endpoint understand them too. `"style": "plain"` posts
+`{"text": "<the one line>"}` instead. With `group_s`, the alerts of a burst are one message with an attachment each.
 
 For a stream that is transcoded itself the part follows the event: `[edge1] Evening News (news): transcoder_down,
 transcoder - ffmpeg exited`, `news: input_down, source part, input main - no data`, `news: freeze_start, rendition sd`.
@@ -220,6 +237,97 @@ A temporary failure (`4xx`, a timeout, a refused connection) is retried like any
 (`5xx`: a refused login, a refused recipient) is not. When one of several recipients is refused the whole message
 fails.
 
+## Microsoft Teams
+
+```json
+{ "type": "teams", "id": "ops-teams", "url": "${env:TEAMS_WEBHOOK_URL}",
+  "events": ["stream_offair", "stream_onair", "rule_firing", "rule_resolved"], "group_s": 20 }
+```
+
+`url` is the address of a Teams *Workflows* flow ("Post to a channel when a webhook request is received") or of an
+incoming webhook of a channel. The whole URL is the secret: hidden in the dashboard and the API, never logged, and
+`${env:NAME}` works. gammity posts an Adaptive Card message per alert: a coloured headline (red for critical, amber for
+a warning, blue for news, green for an alert that is over), the reason, the facts (stream, severity, input, value,
+host, time) and an **Open in gammity** button when `monitoring.dashboard_url` is set. With `group_s` the alerts of a
+burst are one card with a block per alert. `template` replaces the whole body (a JSON document, values escaped as for
+Slack).
+
+## PagerDuty
+
+```json
+{ "type": "pagerduty", "id": "pager", "routing_key": "${env:PAGERDUTY_KEY}",
+  "events": ["rule_firing", "rule_resolved", "stream_offair", "stream_onair", "all_failed"] }
+```
+
+`routing_key` is the integration key of an *Events API v2* integration of a PagerDuty service (a secret). gammity sends a
+**trigger** when a problem starts and a **resolve** when it ends, with one dedup key per problem
+(`gammity/<host>/<what>/<rule>/<stream>`), so PagerDuty shows one incident per problem however often an alert is
+repeated, and the incident closes by itself when the stream is back. The pairs are: `stream_offair` and `all_failed`
+with `stream_onair`, `input_down` with `input_up`, the quality and transcoder events with their ends, `dvr_disk_full`
+with `dvr_recording`, `softcam_failover` with `softcam_recovered`, and `rule_firing` with `rule_resolved`. An event with
+no end (an `input_switch`, an `errors_high`) is a trigger that stays open until someone resolves it, so it is not sent
+unless you list it.
+
+Without an `events` list the exporter sends only the events that start or end a problem, and only from severity
+`warning` upward. The severity is the PagerDuty severity (`critical`, `warning`, `info`); the summary is the one-line
+description (or the `template`, plain text, up to 1024 characters) and `custom_details` carries the event's fields and a
+link to the stream. `api_url` (default `https://events.pagerduty.com/v2/enqueue`) is only for a test endpoint. A test
+message is a *change event* that checks the key and pages nobody.
+
+## Opsgenie
+
+```json
+{ "type": "opsgenie", "id": "og", "api_key": "${env:OPSGENIE_KEY}", "region": "eu", "team": "tv-operations" }
+```
+
+`api_key` is the key of an Opsgenie *API* integration (a secret); `region` is `us` (default) or `eu`. gammity **creates**
+an alert when a problem starts and **closes** it when it ends, with the same dedup key as PagerDuty as the alias (Opsgenie
+counts a repeat instead of creating a second alert). The priority follows the severity (critical `P1`, warning `P3`,
+info `P5`), `team` is added as a responder, `entity` is the stream, and the tags are `gammity`, the event and the
+severity. The message is the one-line description (or the `template`) cut to Opsgenie's 130 characters. Closing an alert
+that is gone already (closed by hand) is not an error. Same defaults as PagerDuty: without an `events` list only the
+events that start or end a problem, from `warning` upward. A test checks the key against the account and creates no alert
+(Opsgenie has no dry run, and an alert that is closed at once still wakes the person on call).
+
+## Severity
+
+Every alert has a severity. A rule chooses its own; the other events have the one of their kind:
+
+| Severity | Events |
+|---|---|
+| `critical` | `stream_offair`, `all_failed`, `transcoder_down`, `cluster_node_down`, `dvr_disk_full`, `tls_cert_expiring`, and the events that end them |
+| `info` | the events that tell news (`session_start`, `session_end`, `rtmp_publish_*`, `standby_*`, `cluster_job_moved`, and so on) |
+| `warning` | everything else |
+
+An event that ends a problem has the severity of the problem, so `min_severity: "critical"` never keeps a stream's
+`stream_offair` and drops its `stream_onair`. `min_severity` on an exporter drops what is below it; the Slack, Teams
+and Telegram messages colour by it and PagerDuty and Opsgenie use it as the priority.
+
+## Quiet hours
+
+```json
+{ "type": "slack", "id": "chat", "url": "${env:SLACK_WEBHOOK_URL}",
+  "quiet_hours": { "from": "22:00", "to": "07:00", "timezone": "Europe/Amsterdam", "allow_severity": "critical" } }
+```
+
+During the quiet hours only alerts of `allow_severity` (default `critical`) and above are sent; the others are dropped and
+counted as `suppressed`, they are not held back until the morning. The window may cross midnight; `from` equal to `to`
+means the whole day. `timezone` is an IANA name and defaults to `UTC`. The time of the alert, not the time of the
+delivery, decides, so a retry after the window does not change what was decided.
+
+## Rate limit and grouping
+
+- `max_per_minute` shapes the traffic to one receiver: when a storm sends more messages, the rest waits in the queue and
+  goes out as the minute allows, in order. Nothing is dropped unless the queue (`queue`, 1000) is full, and then the
+  oldest alerts are. One message is one request: a group counts once.
+- `group_s` combines alerts that follow the first one within that many seconds (default 0, one message per alert). Slack
+  sends one message with an attachment per alert, Teams one card, Telegram and e-mail one text with a line per alert.
+  The first alert of a group is delayed by `group_s`. E-mail always combines within 10 seconds when `group_s` is not
+  set. A webhook, PagerDuty and Opsgenie are never grouped (they act on single events), and an exporter with a `template`
+  of its own sends one message per alert.
+- Deduplication: a rule raises an alert once per problem, `cooldown_s` limits an event of the same kind and stream (a
+  rule has its own cooldown per rule), and PagerDuty and Opsgenie fold repeats into one incident by their dedup key.
+
 ## Testing an exporter
 
 `POST /api/v1/monitoring/exporters/{id}/test` (admin) sends one clearly marked test message through the exporter
@@ -245,7 +353,7 @@ with its message. The same table is shown under Settings, Monitoring. An exporte
 
 ## Security
 
-- The Slack webhook URL, the Telegram bot token and the SMTP password are secrets: shown as `***` by the API and the dashboard,
+- The Slack and Teams webhook URLs, the Telegram bot token, the PagerDuty integration key, the Opsgenie API key and the SMTP password are secrets: shown as `***` by the API and the dashboard,
   kept when a form saves the config without retyping them, never logged, and masked in error messages.
 - Redirects are not followed, so a receiver cannot send the request (and with it a secret) somewhere else.
 - Plain `http://` URLs work but are flagged: the secret in them travels in clear text.

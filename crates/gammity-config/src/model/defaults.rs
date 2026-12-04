@@ -98,6 +98,10 @@ default_value!(monitoring_timeout_s: u32 = 5);
 default_value!(webhook_retries: u32 = 5);
 default_value!(webhook_queue: u32 = 1000);
 default_value!(alert_cooldown_s: u32 = 0);
+default_value!(alert_group_s: u32 = 0);
+default_value!(rule_for_s: u32 = 60);
+default_value!(rule_clear_s: u32 = 15);
+default_value!(rule_repeat_s: u32 = 0);
 
 // epg
 default_value!(epg_refresh_s: u32 = 21_600);

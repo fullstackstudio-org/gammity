@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use super::{ID_RULE, URL_RULE, Validator, is_http_url, valid_id};
 use crate::alert_template::{self, is_json_content_type};
 use crate::model::{
-    AlertRouting, Config, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter,
-    SlackExporter, TelegramExporter, WebhookExporter,
+    AlertRouting, AlertRule, Config, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter,
+    OpsgenieExporter, PagerDutyExporter, QuietHours, RuleMetric, RuleScope, SlackExporter,
+    TeamsExporter, TelegramExporter, WebhookExporter,
 };
 use crate::secret::Secret;
 
@@ -98,7 +99,10 @@ impl Validator {
                 Exporter::Influxdb(x) => self.influx_exporter(&base, x),
                 Exporter::Webhook(x) => self.webhook_exporter(&base, x),
                 Exporter::Slack(x) => self.slack_exporter(&base, x),
+                Exporter::Teams(x) => self.teams_exporter(&base, x),
                 Exporter::Telegram(x) => self.telegram_exporter(&base, x),
+                Exporter::Pagerduty(x) => self.pagerduty_exporter(&base, x),
+                Exporter::Opsgenie(x) => self.opsgenie_exporter(&base, x),
                 Exporter::Email(x) => self.email_exporter(&base, x),
                 Exporter::Zabbix(x) => {
                     if x.address.is_empty() || x.address.contains(char::is_whitespace) {
@@ -114,6 +118,130 @@ impl Validator {
                     self.min(&format!("{base}.timeout_s"), x.timeout_s, 1);
                 }
             }
+        }
+        for (i, rule) in c.monitoring.rules.iter().enumerate() {
+            self.alert_rule(c, &format!("monitoring.rules[{i}]"), i, rule);
+        }
+    }
+
+    fn alert_rule(&mut self, c: &Config, base: &str, index: usize, rule: &AlertRule) {
+        if !valid_id(&rule.id) {
+            self.error(&format!("{base}.id"), ID_RULE);
+        } else if let Some(first) = c.monitoring.rules[..index]
+            .iter()
+            .position(|r| r.id == rule.id)
+        {
+            self.error(
+                &format!("{base}.id"),
+                format!(
+                    "rule id {:?} also appears in monitoring.rules[{first}]",
+                    rule.id
+                ),
+            );
+        }
+        let metric = rule.metric;
+        if metric.is_condition() {
+            if rule.threshold.is_some() {
+                self.error(
+                    &format!("{base}.threshold"),
+                    format!(
+                        "{} is a yes/no condition and has no threshold",
+                        metric.as_str()
+                    ),
+                );
+            }
+        } else {
+            match rule.threshold {
+                None => self.error(
+                    &format!("{base}.threshold"),
+                    format!("{} needs a threshold", metric.as_str()),
+                ),
+                Some(t) if !t.is_finite() || t < 0.0 => self.error(
+                    &format!("{base}.threshold"),
+                    "must be a number of at least 0",
+                ),
+                Some(t) if metric == RuleMetric::DiskFreePercent && t > 100.0 => {
+                    self.error(&format!("{base}.threshold"), "a percentage is at most 100");
+                }
+                Some(_) => {}
+            }
+        }
+        self.range(&format!("{base}.for_s"), u64::from(rule.for_s), 0, 86_400);
+        self.range(
+            &format!("{base}.clear_s"),
+            u64::from(rule.clear_s),
+            0,
+            86_400,
+        );
+        if rule.repeat_s != 0 && rule.repeat_s < 60 {
+            self.error(
+                &format!("{base}.repeat_s"),
+                "must be 0 (once) or at least 60 seconds",
+            );
+        }
+        match metric.scope() {
+            RuleScope::System => {
+                if !rule.streams.is_empty() || !rule.tags.is_empty() {
+                    self.error(
+                        &format!("{base}.streams"),
+                        format!("{} is about the server, not about streams", metric.as_str()),
+                    );
+                }
+            }
+            RuleScope::Adapter => {
+                if !rule.tags.is_empty() {
+                    self.error(&format!("{base}.tags"), "adapters have no tags");
+                }
+                for (k, id) in rule.streams.iter().enumerate() {
+                    if !c.adapters.iter().any(|a| &a.id == id) {
+                        self.warn(
+                            &format!("{base}.streams[{k}]"),
+                            format!("there is no adapter {id:?}"),
+                        );
+                    }
+                }
+            }
+            RuleScope::Stream => {
+                for (k, id) in rule.streams.iter().enumerate() {
+                    if !c.streams.iter().any(|s| &s.id == id) {
+                        self.warn(
+                            &format!("{base}.streams[{k}]"),
+                            format!("there is no stream {id:?}"),
+                        );
+                    }
+                }
+            }
+        }
+        for (k, tag) in rule.tags.iter().enumerate() {
+            if tag.trim().is_empty() {
+                self.error(&format!("{base}.tags[{k}]"), "must not be empty");
+            }
+        }
+        for (k, id) in rule.exporters.iter().enumerate() {
+            match c.monitoring.exporters.iter().find(|e| e.id() == id) {
+                None => self.error(
+                    &format!("{base}.exporters[{k}]"),
+                    format!("there is no exporter {id:?}"),
+                ),
+                Some(e) if e.alerts().is_none() => self.error(
+                    &format!("{base}.exporters[{k}]"),
+                    format!("exporter {id:?} pushes metrics and does not deliver alerts"),
+                ),
+                Some(_) => {}
+            }
+        }
+        if rule.enabled
+            && rule.exporters.is_empty()
+            && !c
+                .monitoring
+                .exporters
+                .iter()
+                .any(|e| e.enabled() && e.alerts().is_some())
+        {
+            self.warn(
+                base,
+                "no alert exporter is enabled, so this rule's alerts go nowhere",
+            );
         }
     }
 
@@ -181,6 +309,13 @@ impl Validator {
         if let Some(t) = r.errors_threshold {
             self.min(&format!("{base}.errors_threshold"), t, 1);
         }
+        if let Some(n) = r.max_per_minute {
+            self.min(&format!("{base}.max_per_minute"), n, 1);
+        }
+        self.range(&format!("{base}.group_s"), u64::from(r.group_s), 0, 600);
+        if let Some(q) = r.quiet_hours {
+            self.quiet_hours(&format!("{base}.quiet_hours"), q);
+        }
         if let Some(template) = r.template {
             self.template(&format!("{base}.template"), template, body);
         }
@@ -225,6 +360,66 @@ impl Validator {
     fn slack_exporter(&mut self, base: &str, x: &SlackExporter) {
         self.http_secret_url(&format!("{base}.url"), &x.url);
         self.alert_routing(base, &x.routing(), Body::Json);
+    }
+
+    fn quiet_hours(&mut self, base: &str, q: &QuietHours) {
+        for (name, value) in [("from", &q.from), ("to", &q.to)] {
+            if QuietHours::minutes(value).is_none() {
+                self.error(
+                    &format!("{base}.{name}"),
+                    "must be a time like 07:30 (24-hour clock)",
+                );
+            }
+        }
+        if jiff::tz::TimeZone::get(q.zone()).is_err() {
+            self.error(
+                &format!("{base}.timezone"),
+                "must be an IANA time zone such as Europe/Amsterdam or UTC",
+            );
+        }
+    }
+
+    fn teams_exporter(&mut self, base: &str, x: &TeamsExporter) {
+        self.http_secret_url(&format!("{base}.url"), &x.url);
+        self.alert_routing(base, &x.routing(), Body::Json);
+    }
+
+    fn pagerduty_exporter(&mut self, base: &str, x: &PagerDutyExporter) {
+        let path = format!("{base}.routing_key");
+        self.secret(&path, &x.routing_key);
+        if let Some(key) = x.routing_key.literal()
+            && (key.len() < 20 || key.contains(|c: char| !c.is_ascii_alphanumeric()))
+        {
+            self.error(
+                &path,
+                "must be the integration key of an Events API v2 integration (letters and digits)",
+            );
+        }
+        if let Some(url) = &x.api_url
+            && !is_http_url(url)
+        {
+            self.error(&format!("{base}.api_url"), URL_RULE);
+        }
+        self.alert_routing(base, &x.routing(), Body::Text);
+    }
+
+    fn opsgenie_exporter(&mut self, base: &str, x: &OpsgenieExporter) {
+        let path = format!("{base}.api_key");
+        self.secret(&path, &x.api_key);
+        if let Some(key) = x.api_key.literal()
+            && (key.is_empty() || key.contains(char::is_whitespace))
+        {
+            self.error(&path, "must be the API key of an Opsgenie API integration");
+        }
+        if let Some(url) = &x.api_url
+            && !is_http_url(url)
+        {
+            self.error(&format!("{base}.api_url"), URL_RULE);
+        }
+        if x.team.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            self.error(&format!("{base}.team"), "must not be empty");
+        }
+        self.alert_routing(base, &x.routing(), Body::Text);
     }
 
     fn telegram_exporter(&mut self, base: &str, x: &TelegramExporter) {

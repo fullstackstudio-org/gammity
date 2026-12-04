@@ -535,4 +535,9 @@ and `#/transcoders/capabilities` to System.
 
 ![The network settings](images/dashboard/config-settings.png)
 
+Settings, Alerts opens with **Alert rules** (a row per rule, what it watches in words, who it is about, whether it fires
+now; **Add rule** is a wizard that starts from a template, see [alert-rules.md](alert-rules.md)) above the exporters
+(Slack, Microsoft Teams, Telegram, e-mail, PagerDuty, Opsgenie, webhook, InfluxDB, Zabbix) with **Save & test** and the
+delivery status of each.
+
 ![Alerts: exporters with Save & test](images/dashboard/settings-alerts.png)

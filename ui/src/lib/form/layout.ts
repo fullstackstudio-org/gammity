@@ -89,9 +89,12 @@ export const PRIMARY: Record<string, string[]> = {
   'HookEndpoint:epg_fetch': ['url', 'secret'],
   'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
   'Exporter:webhook': ['id', 'url', 'events', 'headers', 'template', 'content_type', 'cooldown_s', 'timeout_s'],
-  'Exporter:slack': ['id', 'url', 'events', 'template', 'cooldown_s'],
+  'Exporter:slack': ['id', 'url', 'events', 'style', 'template', 'cooldown_s'],
+  'Exporter:teams': ['id', 'url', 'events', 'cooldown_s'],
   'Exporter:telegram': ['id', 'bot_token', 'chat_id', 'events', 'template', 'cooldown_s'],
   'Exporter:email': ['id', 'host', 'port', 'tls', 'username', 'password', 'from', 'to', 'subject', 'events', 'cooldown_s'],
+  'Exporter:pagerduty': ['id', 'routing_key', 'events', 'min_severity'],
+  'Exporter:opsgenie': ['id', 'api_key', 'region', 'team', 'events', 'min_severity'],
   'Exporter:zabbix': ['id', 'address', 'host', 'interval_s'],
   // DRM key providers (docs/drm.md): what to give first; timeouts, retries, the stale limit, basic
   // authentication, extra headers and the Widevine policy sit under "More options".
@@ -176,6 +179,9 @@ export const TYPE_LABEL: Record<string, string> = {
   influxdb: 'InfluxDB',
   webhook: 'Webhook',
   slack: 'Slack (or Mattermost, Discord)',
+  teams: 'Microsoft Teams',
+  pagerduty: 'PagerDuty',
+  opsgenie: 'Opsgenie',
   telegram: 'Telegram',
   email: 'E-mail (SMTP)',
   zabbix: 'Zabbix',

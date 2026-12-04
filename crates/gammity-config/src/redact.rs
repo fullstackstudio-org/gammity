@@ -62,6 +62,9 @@ pub const SECRET_KEYS: &[&str] = &[
     "token_deny",
     "key",
     "bot_token",
+    // PagerDuty's integration key and Opsgenie's API key (`monitoring.exporters[]`).
+    "routing_key",
+    "api_key",
     "secret",
     "previous_secret",
     "next_secret",
@@ -111,10 +114,13 @@ pub fn is_secret_key(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
 }
 
-/// Whether `map` is a Slack exporter: its whole `url` is a secret, not only the user info
-/// and the query of it.
+/// Whether `map` is a Slack or Microsoft Teams exporter: its whole `url` is a secret, not
+/// only the user info and the query of it.
 fn is_slack_exporter(map: &Map<String, Value>) -> bool {
-    map.get("type").and_then(Value::as_str) == Some("slack")
+    matches!(
+        map.get("type").and_then(Value::as_str),
+        Some("slack" | "teams")
+    )
 }
 
 fn is_secret_map_key(key: &str) -> bool {

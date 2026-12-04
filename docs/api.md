@@ -1311,7 +1311,9 @@ key_id?, systems }` (the systems whose signalling data came back) even when the 
 
 Admin. The monitoring exporters of the config: `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does
 not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`,
-`last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md).
+`last_error` with `at` and `message`), and `rules`: the alert rules of the config with `id`, `enabled` and `firing`
+(the alerts raised now: `subject` (the stream or adapter, empty for a rule about the server), `since_ms` and `reason`).
+No secrets or receiver addresses. See [alerts.md](alerts.md) and [alert-rules.md](alert-rules.md).
 
 `POST /api/v1/monitoring/exporters/{id}/test`
 
