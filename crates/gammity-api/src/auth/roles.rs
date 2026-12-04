@@ -145,6 +145,12 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/adapters/*", Level::Read),
     (On::Get, "/adapters/*/services", Level::Read),
     (On::Post, "/adapters/*/restart", Level::Admin),
+    // Packet captures: the records are for every dashboard role (the default for GET); the file
+    // is stream content, like `GET /streams/*/capture`, so downloading it needs an operator.
+    (On::Get, "/captures/*/download", Level::Operate),
+    (On::Post, "/captures", Level::Operate),
+    (On::Post, "/captures/*/stop", Level::Operate),
+    (On::Delete, "/captures/*", Level::Operate),
     // Saved scan results: every dashboard role reads them; removing one is an operator action
     // (it deletes a file under `<data_dir>/scans`, nothing in the config).
     (On::Delete, "/scans/*", Level::Operate),

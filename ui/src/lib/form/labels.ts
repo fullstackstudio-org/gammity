@@ -283,6 +283,8 @@ export const ROLE_HELP: Record<string, string> = {
  * whose key is neither here, nor in FIELD_LABELS, nor made of everyday words.
  */
 export const KEY_LABELS: Record<string, string> = {
+  // Capture file (pcap) input
+  flow: 'Flow to play',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
   ts_node: 'Transport stream device',
@@ -491,7 +493,7 @@ export const ENUM_WORDS: Record<string, string> = {
   regenerate: 'Rebuild for this stream', passthrough: 'Pass through', continuous: 'Continuous',
   // Input and output types
   udp: 'UDP', tcp: 'TCP', tls: 'TLS', starttls: 'STARTTLS', http: 'HTTP', http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT',
-  rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
+  rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', pcap: 'Capture file (pcap)', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
   satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
   preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
   // Tuning

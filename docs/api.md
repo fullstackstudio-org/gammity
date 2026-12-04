@@ -2727,6 +2727,10 @@ secret: addresses are shown without credentials and query, passwords, keys and t
 
 ### Capture
 
+For a longer recording as a pcap file (real UDP datagrams, or the TS in synthetic UDP/IP), of one chosen input or
+output, with downloads, limits and clean-up, see the packet captures at `/api/v1/captures`:
+[packet-capture.md](packet-capture.md).
+
 `GET /api/v1/streams/{id}/capture`
 
 Streams a transport stream file (`video/mp2t`, `Content-Disposition: attachment`) of the outgoing stream or of one

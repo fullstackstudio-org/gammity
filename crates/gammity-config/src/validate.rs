@@ -13,7 +13,7 @@ use crate::{
     model::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
         EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
-        HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
+        HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PcapInput, PidLayout, PlayPolicy,
         PlayRequire, PreviewMode, PreviewSource, Processing, PsiMode, RtmpOutputMode, RtspInput,
         RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StableMode,
         StaticAuthBackend, Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack,
@@ -1434,6 +1434,7 @@ impl Validator {
             // Checked with the RTMP server, see `rtmp`.
             Input::Rtmp(_) => {}
             Input::File(i) => self.file_input(base, i),
+            Input::Pcap(i) => self.pcap_input(base, i),
             Input::Dvb(i) => self.dvb_input(base, i),
             Input::Image(i) => self.image_input(base, i),
             Input::Transcode(i) => self.transcode_input(base, i),
@@ -1615,6 +1616,15 @@ impl Validator {
     fn file_input(&mut self, base: &str, i: &FileInput) {
         if i.path.is_empty() {
             self.error(&format!("{base}.path"), "must not be empty");
+        }
+    }
+
+    fn pcap_input(&mut self, base: &str, i: &PcapInput) {
+        if i.path.trim().is_empty() {
+            self.error(&format!("{base}.path"), "must not be empty");
+        }
+        if let Err(why) = i.flow_addr() {
+            self.error(&format!("{base}.flow"), &why);
         }
     }
 

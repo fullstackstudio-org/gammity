@@ -27,6 +27,7 @@ pub(crate) mod monitoring;
 pub(crate) mod multiplexes;
 pub(crate) mod mutate;
 pub(crate) mod optimize;
+pub(crate) mod packet_captures;
 pub(crate) mod pid_select;
 pub(crate) mod preview;
 pub(crate) mod probe;

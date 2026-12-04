@@ -77,6 +77,7 @@ fn schema_is_strict_and_complete() {
             "rtsp",
             "rtmp",
             "file",
+            "pcap",
             "dvb",
             "capture",
             "image",

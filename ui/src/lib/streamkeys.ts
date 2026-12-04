@@ -17,6 +17,7 @@ export const INPUT_KEYS: Record<string, string[]> = {
   rtsp: ['url', 'transport'],
   rtmp: ['mode', 'url', 'name', 'key'],
   file: ['path', 'loop'],
+  pcap: ['path', 'flow', 'loop'],
   image: ['path'],
   dvb: ['adapter', 'pnr'],
   capture: ['video_device', 'audio_device', 'format', 'width', 'height', 'fps'],
@@ -51,6 +52,7 @@ export const TYPE_WORD: Record<string, string> = {
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  pcap: 'Capture file',
   image: 'Picture',
   dvb: 'DVB',
   capture: 'Capture',
@@ -119,6 +121,10 @@ export function describeItem(item: Obj, library: MediaFile[] = []): string {
       // A library file shows its display name, not the internal path.
       const p = str('path');
       return p ? libraryName(library, p) : 'path not set';
+    }
+    case 'pcap': {
+      const p = str('path');
+      return p ? `${p.split('/').pop()}${str('flow') ? ` (${str('flow')})` : ''}` : 'path not set';
     }
     case 'dvb':
       return `adapter ${str('adapter') ?? '?'}${typeof item.pnr === 'number' ? `, program ${item.pnr}` : ''}`;

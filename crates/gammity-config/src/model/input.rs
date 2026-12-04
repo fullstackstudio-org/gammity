@@ -34,6 +34,9 @@ pub enum Input {
     Rtmp(RtmpInput),
     /// A local TS file.
     File(FileInput),
+    /// A capture file (pcap or pcapng) replayed on its timestamps: the TS of one UDP or RTP
+    /// flow in it.
+    Pcap(PcapInput),
     /// A DVB adapter.
     Dvb(DvbInput),
     /// A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux
@@ -67,6 +70,7 @@ impl Input {
             Self::Rtsp(i) => &i.id,
             Self::Rtmp(i) => &i.id,
             Self::File(i) => &i.id,
+            Self::Pcap(i) => &i.id,
             Self::Dvb(i) => &i.id,
             Self::Capture(i) => &i.id,
             Self::Image(i) => &i.id,
@@ -88,6 +92,7 @@ impl Input {
             Self::Rtsp(_) => "rtsp",
             Self::Rtmp(_) => "rtmp",
             Self::File(_) => "file",
+            Self::Pcap(_) => "pcap",
             Self::Dvb(_) => "dvb",
             Self::Capture(_) => "capture",
             Self::Image(_) => "image",
@@ -109,6 +114,7 @@ impl Input {
             Self::Rtsp(i) => i.enabled,
             Self::Rtmp(i) => i.enabled,
             Self::File(i) => i.enabled,
+            Self::Pcap(i) => i.enabled,
             Self::Dvb(i) => i.enabled,
             Self::Capture(i) => i.enabled,
             Self::Image(i) => i.enabled,
@@ -130,6 +136,7 @@ impl Input {
             Self::Rtsp(i) => i.pnr,
             Self::Rtmp(_) => None,
             Self::File(i) => i.pnr,
+            Self::Pcap(i) => i.pnr,
             Self::Dvb(i) => i.pnr,
             Self::Capture(_) => None,
             Self::Image(_) => None,
@@ -152,6 +159,7 @@ impl Input {
             Self::Rtsp(i) => i.descramble.as_ref(),
             Self::Rtmp(_) => None,
             Self::File(i) => i.descramble.as_ref(),
+            Self::Pcap(_) => None,
             Self::Dvb(i) => i.descramble.as_ref(),
             Self::Capture(_) => None,
             Self::Image(_) => None,
@@ -228,6 +236,7 @@ impl Input {
             Self::Rtsp(i) => i.priority,
             Self::Rtmp(i) => i.priority,
             Self::File(i) => i.priority,
+            Self::Pcap(i) => i.priority,
             Self::Dvb(i) => i.priority,
             Self::Capture(i) => i.priority,
             Self::Image(i) => i.priority,
@@ -249,6 +258,7 @@ impl Input {
             Self::Rtsp(i) => i.timeout_s,
             Self::Rtmp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
+            Self::Pcap(i) => i.timeout_s,
             Self::Dvb(i) => i.timeout_s,
             Self::Capture(i) => i.timeout_s,
             Self::Image(i) => i.timeout_s,
@@ -951,6 +961,69 @@ pub struct FileInput {
     /// feeds; see docs/dvb.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t2mi: Option<T2mi>,
+}
+
+/// A capture file replayed as an input: the TS of one UDP or RTP flow in a pcap or pcapng file,
+/// paced on the capture timestamps. See docs/pcap.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PcapInput {
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
+    pub id: String,
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
+    pub timeout_s: Option<u32>,
+    /// Path of the capture file (pcap or pcapng).
+    pub path: String,
+    /// The flow to replay, as the destination `address:port` of its datagrams (for example
+    /// `239.1.1.1:5000` or `[ff02::1]:5000`). Empty: the first flow in the file that carries
+    /// transport stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    /// Start over at the end of the file.
+    #[serde(
+        rename = "loop",
+        default = "d::yes::get",
+        skip_serializing_if = "d::yes::is"
+    )]
+    #[schemars(transform = d::yes::schema)]
+    pub looped: bool,
+}
+
+impl PcapInput {
+    /// The configured flow as a socket address; `Ok(None)` when none is set.
+    pub fn flow_addr(&self) -> Result<Option<std::net::SocketAddr>, String> {
+        let Some(flow) = self
+            .flow
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+        else {
+            return Ok(None);
+        };
+        flow.parse().map(Some).map_err(|_| {
+            format!(
+                "`{flow}` is not an address:port (for example 239.1.1.1:5000 or [ff02::1]:5000)"
+            )
+        })
+    }
 }
 
 /// A DVB adapter input: a program of the transponder an adapter is tuned to.

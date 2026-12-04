@@ -60,6 +60,7 @@ pub mod stream;
 pub mod stream_source;
 pub mod supervisor;
 pub mod t2mi;
+pub mod tap;
 pub mod time_offset;
 pub mod tuning;
 
@@ -127,6 +128,7 @@ pub use supervisor::{
     ApplyPlan, OutputInfo, StreamInfo, Supervisor, SupervisorConfig, SupervisorView,
 };
 pub use t2mi::{T2miReport, T2miSlot, T2miStage};
+pub use tap::{TapKind, TapMode, TapPoint, TapRecord, TapSink};
 pub use tokio_util::task::TaskTracker;
 
 #[cfg(test)]

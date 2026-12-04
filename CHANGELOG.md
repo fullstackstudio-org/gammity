@@ -17,6 +17,24 @@ All notable changes to gammity are documented in this file. The format is based 
 - **`GET /hooks` and `POST /hooks/test`**: the state, counters, bindings and last error of every endpoint and a one-call test of a candidate definition, plus the metric families `gammity_hook_calls_total`, `gammity_hook_call_duration_seconds`, `gammity_hook_cache_total`, `gammity_hook_breaker_open` and `gammity_hook_in_flight`.
 - **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
 - **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [hooks.md](hooks.md#signing-requests) for verification code in PHP and Python.
+- **Packet captures of a stream**: record what one input receives or one output sends, for 1 to 600 seconds (default 30)
+  and up to 1 GiB, as a **pcap** file (the real UDP or RTP datagrams with their times for a UDP input or output; the TS as
+  gammity sees it in synthetic UDP/IP for SRT, HTTP, HLS, DVB and the rest, readable by Wireshark and TSDuck) or as a plain
+  `.ts` file. A bounded, non-blocking tap: when the disk cannot keep up the capture drops data (counted), never the stream.
+  Files live in `<data_dir>/captures`; per server three captures at a time and 4 GiB in all, finished ones are removed after
+  24 hours. API `POST /captures`, `GET /captures`, `GET /captures/{id}`, `GET /captures/{id}/download`, `POST
+  /captures/{id}/stop`, `DELETE /captures/{id}` (operators; start, stop, delete and download are audited); command
+  `gammity capture start|list|download|stop|delete`; **Capture...** on the Inputs and Outputs tabs with a list of captures
+  and their download. See [docs/packet-capture.md](docs/packet-capture.md).
+- **TS file tools**: `gammity ts fix IN OUT` repairs continuity counters and drops broken and duplicate packets,
+  `gammity ts resync IN OUT` cuts a file into 188-byte packets again (also from 192-byte `.m2ts` and 204-byte input, and
+  past damaged stretches) and `gammity ts retime IN OUT --offset T|--start T` shifts PCR, PTS and DTS. They never change
+  the input file. See [docs/ts-tools.md](docs/ts-tools.md).
+- **pcap input**: a `pcap` input replays a pcap or pcapng recording as a live source: the TS of one UDP or RTP flow (the
+  first flow that carries TS, or `flow: "239.1.1.1:5000"`), RTP stripped, paced on the capture timestamps, optionally
+  looping with continuous counters. A small pure-Rust parser (`gammity_ts::pcap`) reads Ethernet, VLAN, Linux cooked,
+  raw IP and loopback frames with IPv4 or IPv6. In the dashboard: Add input, "Capture file (pcap)". See
+  [docs/pcap.md](docs/pcap.md).
 
 ### Changed
 

@@ -14,6 +14,8 @@
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import ChoiceCards, { type Card } from '../../lib/components/ChoiceCards.svelte';
+  import CaptureDialog from '../../lib/components/CaptureDialog.svelte';
+  import CaptureList from '../../lib/components/CaptureList.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
@@ -46,6 +48,9 @@
   /** `transcoded`, `rendition sd` or `source`: what the output carries on a stream that is transcoded. */
   const carries = (item: Obj): string =>
     item.rendition === 'source' ? 'source, not transcoded' : typeof item.rendition === 'string' && item.rendition !== '' ? `transcoded, rendition ${item.rendition}` : 'transcoded';
+
+  let capturing = $state(false);
+  let captureCount = $state(0);
 
   let openAt = $state<number | null>(null);
   let drawerOpen = $state(false);
@@ -117,6 +122,7 @@
       <h2 class="t-section">Outputs</h2>
       <span class="t-meta">Where the stream is delivered. Addresses are the ones viewers and receivers use.</span>
       <span class="sp"></span>
+      {#if auth.canOperate && items.length > 0}<button type="button" class="btn" onclick={() => (capturing = true)}>Capture…</button>{/if}
       {#if s.editable}<button type="button" class="btn primary" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add output</button>{/if}
     </div>
 
@@ -157,6 +163,7 @@
         {/each}
       </ul>
     {/if}
+    <CaptureList stream={st.id} side="output" refresh={captureCount} />
   </section>
 
   <div class="fs-list after">
@@ -206,6 +213,8 @@
       <button type="button" class="btn primary" onclick={() => (drawerOpen = false)}>Done</button>
     {/snippet}
   </Drawer>
+
+  <CaptureDialog bind:open={capturing} stream={st.id} side="output" {items} onstarted={() => captureCount++} />
 
   <Modal title="Add output" bind:open={adding} wide>
     <p class="lead">Where should the stream go?</p>

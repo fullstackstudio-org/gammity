@@ -274,6 +274,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.
     api.letsencrypt().spawn(api.clone(), cancel.child_token());
+    // Packet captures older than a day are removed.
+    gammity_api::packet_capture::spawn_janitor(api.clone(), cancel.child_token());
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();

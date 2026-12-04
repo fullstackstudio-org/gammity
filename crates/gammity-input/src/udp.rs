@@ -176,6 +176,8 @@ impl Source for UdpSource {
         ctx.set_status(SourceStatus::Connecting);
         let (std_socket, membership) = net::open_udp(&self.params)?;
         let socket = UdpSocket::from_std(std_socket)?;
+        // A packet capture of this input records the datagrams as they are received.
+        ctx.stats.tap.provides_datagrams();
         ctx.set_status(SourceStatus::Running);
 
         let mut renew = self.renew.map(|period| {
@@ -420,6 +422,14 @@ impl UdpSource {
     }
 
     fn handle(&mut self, datagram: Bytes, now: std::time::Instant, ctx: &SourceCtx) {
+        if ctx.stats.tap.is_active() {
+            // The source address is not read from the socket (only a source-specific multicast
+            // setting names it, without a port); the destination is the group (or the
+            // address) that was joined.
+            let dst = std::net::SocketAddr::new(self.params.addr, self.params.port);
+            let src = self.params.source.map(|a| std::net::SocketAddr::new(a, 0));
+            ctx.stats.tap.datagram(src, Some(dst), &datagram);
+        }
         let payload = match self.rtp {
             RtpMode::Off => datagram,
             RtpMode::Auto if !rtp::looks_like_rtp(&datagram) => datagram,

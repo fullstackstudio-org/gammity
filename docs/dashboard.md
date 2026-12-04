@@ -283,7 +283,7 @@ on that opens the review dialog, off it saves at once and lands on the new strea
 
 1. **Source.** First the kind of source as illustrated choice cards: DVB, SRT, UDP / multicast, HTTP / HLS, File, Media
    (a picture or video of the [media library](media-library.md)), External gammity (a stream of a server outside this
-   cluster, over the link), Another stream, Capture device (see [capture.md](capture.md)) and RTSP / RTMP. A card opens
+   cluster, over the link), Another stream, Capture device (see [capture.md](capture.md)), Capture file (pcap, see [pcap.md](pcap.md)) and RTSP / RTMP. A card opens
    only the essential fields of that kind (for DVB the adapter and service with name, program number and whether it is
    scrambled; for a network source the address with the protocol's settings and, when the server can, a **Probe** that
    reads what the source carries). **Choose another kind** goes back to the cards. A scrambled service shows a
@@ -341,7 +341,9 @@ step of a new stream) and a check with the place in the list and **Make it the m
 form sections: **Failover** (the order as a chain, when to fail over, how long an input must be healthy before the
 stream returns to it; empty follows Settings, Stream defaults) and **When every input has failed** (use the server
 default, keep the last picture, stop, show a picture, play a video, or switch to another stream; with the library
-opening behind the picture and video choices).
+opening behind the picture and video choices). **Capture...** (operators and administrators) records what one input
+receives as a pcap or `.ts` file and lists the captures with their download under the rows; see
+[packet-capture.md](packet-capture.md).
 
 ![A stream's inputs](images/dashboard/stream-inputs.png)
 
@@ -351,7 +353,8 @@ callers are listed; the addresses are worked out from the stream's outputs and t
 role, with the host of the address bar, and an access policy that asks for a token is not added. A click opens the
 output in a drawer with its settings; **Add output** opens a dialog of illustrated choice cards, then the drawer of the
 new output. **Who may watch** (the playback policy of this stream, or the global one) is a section under the list, and
-without a cluster so is **Forward downstream** (which parts of the stream each output carries).
+without a cluster so is **Forward downstream** (which parts of the stream each output carries). **Capture...** records
+what one output sends, the same way ([packet-capture.md](packet-capture.md)).
 
 ![A stream's playback addresses](images/dashboard/stream-output.png)
 

@@ -14223,6 +14223,348 @@
         }
       ]
     },
+    "PacketCapture": {
+      "description": "One capture.",
+      "properties": {
+        "by": {
+          "description": "Who started it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PacketCaptureContent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the file holds; known once data came in."
+        },
+        "dropped": {
+          "description": "Records dropped because the writer could not keep up (the stream is never held back).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ended_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PacketCaptureEnd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it ended."
+        },
+        "error": {
+          "description": "What went wrong, for a failed capture.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_name": {
+          "description": "The name of the download.",
+          "type": "string"
+        },
+        "finished_ms": {
+          "description": "End, milliseconds since the Unix epoch; empty while running.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/PacketCaptureFormat",
+          "description": "The file format."
+        },
+        "id": {
+          "description": "The id; also the name of the file without its extension.",
+          "type": "string"
+        },
+        "max_bytes": {
+          "description": "The size limit, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "records": {
+          "description": "Records in the file: datagrams for a pcap file, TS packets for a `.ts` file.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seconds": {
+          "description": "The time asked for, in seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "side": {
+          "$ref": "#/$defs/PacketCaptureSide",
+          "description": "Input or output."
+        },
+        "size_bytes": {
+          "description": "Bytes in the file so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_ms": {
+          "description": "Start, milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/PacketCaptureState",
+          "description": "Where the capture is."
+        },
+        "stream": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The id of the input or output.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "stream",
+        "side",
+        "target",
+        "format",
+        "state",
+        "file_name",
+        "started_ms",
+        "seconds",
+        "max_bytes",
+        "size_bytes",
+        "records",
+        "dropped"
+      ],
+      "type": "object"
+    },
+    "PacketCaptureContent": {
+      "description": "What the file of a capture holds.",
+      "oneOf": [
+        {
+          "const": "udp",
+          "description": "The real UDP datagrams as the UDP input received them or the UDP output sent them (RTP\nheaders included). The source address of a received datagram is not recorded and shows\nas a documentation address.",
+          "type": "string"
+        },
+        {
+          "const": "ts_in_udp",
+          "description": "The TS as gammity saw it, in synthetic UDP/IP datagrams of up to 7 packets (a protocol\nother than UDP: SRT, HTTP, HLS, DVB, ...).",
+          "type": "string"
+        },
+        {
+          "const": "ts",
+          "description": "A plain `.ts` file.",
+          "type": "string"
+        }
+      ]
+    },
+    "PacketCaptureEnd": {
+      "description": "Why a capture ended.",
+      "oneOf": [
+        {
+          "const": "time",
+          "description": "The time was up.",
+          "type": "string"
+        },
+        {
+          "const": "size",
+          "description": "The size limit was reached.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "A person stopped it.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Something failed.",
+          "type": "string"
+        }
+      ]
+    },
+    "PacketCaptureFormat": {
+      "description": "The file format of a capture.",
+      "oneOf": [
+        {
+          "const": "pcap",
+          "description": "A pcap file that Wireshark, `tcpdump` and TSDuck read: the real UDP or RTP datagrams\nwhere the input or output is UDP, else the TS in synthetic UDP/IP datagrams.",
+          "type": "string"
+        },
+        {
+          "const": "ts",
+          "description": "The transport stream bytes only.",
+          "type": "string"
+        }
+      ]
+    },
+    "PacketCaptureList": {
+      "description": "The list of captures (`GET /captures`), newest first, and the limits of this server.",
+      "properties": {
+        "captures": {
+          "description": "The captures.",
+          "items": {
+            "$ref": "#/$defs/PacketCapture"
+          },
+          "type": "array"
+        },
+        "dir": {
+          "description": "The directory the files are in on the server, for the `pcap` input.",
+          "type": "string"
+        },
+        "max_running": {
+          "description": "How many may run at the same time.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_seconds": {
+          "description": "The longest capture, in seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_total_bytes": {
+          "description": "The disk all captures together may use, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retention_hours": {
+          "description": "How long a finished capture is kept, in hours.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used_bytes": {
+          "description": "Bytes the captures use now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "captures",
+        "dir",
+        "max_running",
+        "max_seconds",
+        "max_total_bytes",
+        "used_bytes",
+        "retention_hours"
+      ],
+      "type": "object"
+    },
+    "PacketCaptureSide": {
+      "description": "Which side of a stream is captured.",
+      "oneOf": [
+        {
+          "const": "input",
+          "description": "An input: what gammity receives.",
+          "type": "string"
+        },
+        {
+          "const": "output",
+          "description": "An output: what gammity sends.",
+          "type": "string"
+        }
+      ]
+    },
+    "PacketCaptureStart": {
+      "additionalProperties": false,
+      "description": "The body of `POST /captures`.",
+      "properties": {
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PacketCaptureFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The file format. Default: `pcap`."
+        },
+        "max_mb": {
+          "default": null,
+          "description": "The size limit in MiB: 1 to 1024. Default: 128.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seconds": {
+          "default": null,
+          "description": "How long to record, in seconds: 1 to 600. Default: 30.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "side": {
+          "$ref": "#/$defs/PacketCaptureSide",
+          "description": "Input or output."
+        },
+        "stream": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The id of the input or output.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "side",
+        "target"
+      ],
+      "type": "object"
+    },
+    "PacketCaptureState": {
+      "description": "Where a capture is in its life.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Recording.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Finished; the file can be downloaded.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Ended by a person before the time was up; the file holds what was recorded.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Could not be recorded (see `error`).",
+          "type": "string"
+        }
+      ]
+    },
     "PatInfo": {
       "description": "The PAT.",
       "properties": {
@@ -23188,6 +23530,15 @@
     "optimize_report": {
       "$ref": "#/$defs/OptimizeReport"
     },
+    "packet_capture": {
+      "$ref": "#/$defs/PacketCapture"
+    },
+    "packet_capture_list": {
+      "$ref": "#/$defs/PacketCaptureList"
+    },
+    "packet_capture_start": {
+      "$ref": "#/$defs/PacketCaptureStart"
+    },
     "pid_select": {
       "$ref": "#/$defs/PidSelectResponse"
     },
@@ -23390,6 +23741,9 @@
     "bulk_write",
     "bulk_fallback",
     "media_library",
+    "packet_capture",
+    "packet_capture_start",
+    "packet_capture_list",
     "media_file",
     "media_uploaded",
     "media_rename",

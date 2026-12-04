@@ -6754,6 +6754,76 @@
         },
         {
           "additionalProperties": false,
+          "description": "A capture file (pcap or pcapng) replayed on its timestamps: the TS of one UDP or RTP\nflow in it.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
+              "type": "boolean"
+            },
+            "flow": {
+              "description": "The flow to replay, as the destination `address:port` of its datagrams (for example\n`239.1.1.1:5000` or `[ff02::1]:5000`). Empty: the first flow in the file that carries\ntransport stream.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
+              "type": "string"
+            },
+            "loop": {
+              "default": true,
+              "description": "Start over at the end of the file.",
+              "type": "boolean"
+            },
+            "path": {
+              "description": "Path of the capture file (pcap or pcapng).",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "pcap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A DVB adapter.",
           "properties": {
             "adapter": {

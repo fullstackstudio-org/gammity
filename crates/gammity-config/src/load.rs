@@ -9,8 +9,9 @@ use serde::de::DeserializeOwned;
 use crate::{
     model::{
         Config, DashOutput, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune,
-        FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, IcecastOutput, PreviewOutput,
-        RtmpInput, RtmpOutput, RtspInput, SrtInput, SrtOutput, StreamInput, UdpInput, UdpOutput,
+        FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, IcecastOutput, PcapInput,
+        PreviewOutput, RtmpInput, RtmpOutput, RtspInput, SrtInput, SrtOutput, StreamInput,
+        UdpInput, UdpOutput,
     },
     validate::{Issue, has_errors, validate},
 };
@@ -212,6 +213,7 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
         (Kind::Input, "rtsp") => variant_error::<RtspInput>(&value),
         (Kind::Input, "rtmp") => variant_error::<RtmpInput>(&value),
         (Kind::Input, "file") => variant_error::<FileInput>(&value),
+        (Kind::Input, "pcap") => variant_error::<PcapInput>(&value),
         (Kind::Input, "dvb") => variant_error::<DvbInput>(&value),
         (Kind::Input, "stream") => variant_error::<StreamInput>(&value),
         (Kind::Output, "udp") => variant_error::<UdpOutput>(&value),
