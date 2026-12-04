@@ -285,6 +285,8 @@ pub(crate) struct ArchiveShared {
     /// The SHA-256 (hex) of sealed extents by name, read from their `.sum` once (the extent
     /// list of the mirror protocol). Removed with the extent.
     pub(crate) digests: Mutex<std::collections::HashMap<i64, String>>,
+    /// Where the extents this archive's writer seals are announced (set by the manager).
+    pub(crate) sealed: std::sync::OnceLock<Arc<crate::sealed::SealedHub>>,
 }
 
 /// The discontinuities of a sealed extent: the flags of its first record (discontinuity, and
@@ -322,6 +324,7 @@ impl ArchiveShared {
             retention: RwLock::new(retention),
             disc_counts: Mutex::default(),
             digests: Mutex::default(),
+            sealed: std::sync::OnceLock::new(),
         }
     }
 
