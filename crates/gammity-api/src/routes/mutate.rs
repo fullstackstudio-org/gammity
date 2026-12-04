@@ -311,13 +311,33 @@ async fn plan_with<F>(
 where
     F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
 {
+    match plan_result(api, source, if_match, mutate, rename, true).await {
+        Ok(plan) => ok(api, &plan),
+        Err(response) => response,
+    }
+}
+
+/// The [`ChangePlan`] of `mutate` on a copy of the running config, as the `.../plan` routes
+/// answer it; nothing is written. `ask_hooks`: whether the `config.validate` hooks are asked
+/// too (with `dry_run: true`). A refused request is a ready error response.
+pub(crate) async fn plan_result<F>(
+    api: &ApiState,
+    source: VersionSource,
+    if_match: Option<String>,
+    mutate: F,
+    rename: Rename,
+    ask_hooks: bool,
+) -> Result<crate::dto::ChangePlan, Response>
+where
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
+{
     let snapshot = api.config().snapshot();
     if let Some(tag) = &if_match
         && !snapshot.revision.matches(tag)
     {
-        return error_response(&MutationError::Conflict {
+        return Err(error_response(&MutationError::Conflict {
             current: snapshot.revision.clone(),
-        });
+        }));
     }
     let before = Arc::clone(&snapshot.config);
     let base = snapshot.revision.clone();
@@ -325,7 +345,11 @@ where
     let cluster = api.cluster().cloned();
     let runtime = api.runtime().clone();
     let mut draft = Draft::new((*before).clone(), (*snapshot.document).clone());
-    let validators = hooks::validators(api.hooks(), &before);
+    let validators = if ask_hooks {
+        hooks::validators(api.hooks(), &before)
+    } else {
+        Vec::new()
+    };
     let ask_hooks = !validators.is_empty();
     let running_doc = Arc::clone(&snapshot.document);
     let hook_before = Arc::clone(&before);
@@ -399,26 +423,23 @@ where
                     plan = crate::plan::invalid(&snapshot.revision, validation);
                 }
             }
-            ok(api, &plan)
+            Ok(plan)
         }
-        Ok(Err(MutationError::Invalid(problems))) => ok(
-            api,
-            &crate::plan::invalid(
-                &snapshot.revision,
-                ValidationResult {
-                    valid: false,
-                    problems: problems.into_iter().map(ConfigIssue::from).collect(),
-                    warnings: Vec::new(),
-                },
-            ),
-        ),
-        Ok(Err(e)) => error_response(&e),
-        Err(_) => fail(
+        Ok(Err(MutationError::Invalid(problems))) => Ok(crate::plan::invalid(
+            &snapshot.revision,
+            ValidationResult {
+                valid: false,
+                problems: problems.into_iter().map(ConfigIssue::from).collect(),
+                warnings: Vec::new(),
+            },
+        )),
+        Ok(Err(e)) => Err(error_response(&e)),
+        Err(_) => Err(fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             "the change could not be planned",
             &[],
-        ),
+        )),
     }
 }
 

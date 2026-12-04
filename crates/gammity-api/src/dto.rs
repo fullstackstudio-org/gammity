@@ -20,6 +20,7 @@ mod media;
 mod media_library;
 mod monitoring;
 mod mux;
+mod provisioning;
 mod rtmp;
 mod scte35;
 mod srt;
@@ -38,6 +39,7 @@ pub use media::*;
 pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
+pub use provisioning::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use srt::*;
@@ -4093,6 +4095,10 @@ struct ApiTypes {
     exporter_test: ExporterTestResult,
     hooks_status: HooksStatus,
     hook_test: HookTestResponse,
+    provisioning_overview: ProvisioningOverview,
+    provisioning_proposal: ProvisioningProposal,
+    provisioning_apply_request: ProvisioningApplyRequest,
+    provisioning_apply_result: ProvisioningApplyResult,
     drm_providers: DrmProviders,
     drm_provider_test_request: DrmProviderTestRequest,
     drm_provider_test: DrmProviderTestResult,

@@ -148,6 +148,12 @@ impl HookSet {
         self.alerts.set(bus);
     }
 
+    /// Publishes `event` on the alert bus of the hooks (nothing before it is set): the
+    /// `provisioning_pending` event of the provisioning runner.
+    pub(crate) fn publish_alert(&self, event: AlertEvent) {
+        self.alerts.publish(event);
+    }
+
     /// The caller of hook `id` in `config`, building or rebuilding the set when the config
     /// changed. Disabled endpoints have a caller too; whoever calls decides what `enabled:
     /// false` means for its hook point.
