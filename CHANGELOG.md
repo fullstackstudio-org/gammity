@@ -38,6 +38,16 @@ All notable changes to gammity are documented in this file. The format is based 
   neighbor gets a Transcoding section with its GPUs, the ladders it runs and its lighter profiles. See
   [docs/cluster.md](docs/cluster.md#transcoding-per-node).
 
+- **Recording on this server, in the dashboard**: the node page of a neighbor has a Recording section for its DVR
+  policy in plain words: which channels it records (all, a selection or none, with a live count), how many days it
+  keeps them (typed in days, stored as `retention_h`), whether it exchanges recordings with the other servers, and
+  what it does when a recording is not here, with what the node holds now (channels, oldest recording, archive
+  space). The review of a save names the channels that stop or start recording. The Add node wizard has a Recording
+  row for a new neighbor, which starts at none. The cluster-wide fallback is on the Settings tab of Nodes, Proxy
+  first.
+- **Uptime on the Nodes list**: a neighbor and a managed server show how long they have been up (`uptime_s` on the
+  rows of `GET /nodes` and the `nodes` topic).
+
 ### Changed
 
 - Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of

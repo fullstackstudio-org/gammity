@@ -1,10 +1,11 @@
 <script lang="ts">
   // The sections of a neighbor (another node of this server's cluster): its addresses, what it does
   // (roles), where it is and what it can take (zone, declared limits), and what is live about it: its
-  // load, clock, the shared configuration it follows and, in maintenance, how far the move is; then its
-  // transcoding (GPUs, ladders and the profiles it runs lighter).
+  // load, clock, the shared configuration it follows and, in maintenance, how far the move is; then what it
+  // records and its transcoding (GPUs, ladders and the profiles it runs lighter).
   import type { NodeEntryDetail } from '../../lib/api-types';
   import type { Controller, SharedPart } from '../../lib/sharing';
+  import RecordingSection from './RecordingSection.svelte';
   import SharingSection from './SharingSection.svelte';
   import Meter from '../../lib/components/Meter.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
@@ -142,6 +143,8 @@
 </FormSection>
 
 <SharingSection bind:entry {stored} {part} {canEdit} {parts} {controller} {attempted} />
+
+<RecordingSection bind:entry {part} {canEdit} {controller} {attempted} />
 
 <FormSection title="Place and capacity" intro="Where the node is, and the limits you set for it. What you leave empty is detected or not limited.">
   <div class="np-fields" data-section="capacity">

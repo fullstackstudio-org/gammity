@@ -453,7 +453,8 @@ export const CLUSTER_SECTION: Section = {
   groups: [
     { path: 'cluster', title: 'Nodes', intro: 'Every node of the cluster, this one included, and which node this is.', only: ['id', 'nodes'] },
     { path: 'cluster', title: 'Groups', intro: 'Sets of nodes that share roles. A role of a group must be held by every member.', only: ['groups'] },
-    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer', 'dvr_fallback'] },
+    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer'] },
+    { path: 'cluster', title: 'Recordings', intro: 'What a server does when a viewer asks for a recording it does not hold, but another server does. Fetching it through the server is the default.', only: ['dvr_fallback'] },
     { path: 'cluster', title: 'Hot standby', intro: 'Two nodes that run every stream warm. Exclusive with placement and the controller role.', only: ['standby'] },
     {
       path: 'cluster',

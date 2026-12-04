@@ -206,7 +206,7 @@ test('on a node that is not the controller the section is read-only and links to
   await signIn(page, servers.n1);
   await page.goto(`${servers.n1.base}/#/nodes/n0`);
   await expect(page.getByRole('heading', { name: 'Sharing' })).toBeVisible();
-  const note = page.locator('[data-readonly]');
+  const note = page.locator('[data-section="sharing"] [data-readonly]');
   await expect(note).toContainText('Only the controller changes this');
   await expect(note.getByRole('link', { name: /Open n0, the controller/ })).toHaveAttribute('href', new RegExp(`^${servers.n0.base}/#/nodes/n0$`));
   const choice = page.getByRole('group', { name: 'What this node takes of channels' });
@@ -237,7 +237,8 @@ test('the Add node wizard gives a new neighbor its rows: no channels at first, g
   await wizard.getByRole('button', { name: 'Next' }).click();
   const lines = wizard.locator('[data-sharing-line]');
   await expect(lines.nth(0)).toContainText('starts without any of the shared channels');
-  await expect(lines.nth(1)).toContainText('guide sources and the transcoding profiles with every server');
+  await expect(lines.nth(1)).toContainText('starts without recording any channel');
+  await expect(lines.nth(2)).toContainText('guide sources and the transcoding profiles with every server');
   await wizard.getByRole('button', { name: 'Make code' }).click();
   await expect(wizard.getByRole('textbox', { name: 'Join code' })).toBeVisible({ timeout: 20_000 });
   // The suggestion was written for the cluster, and the code carries a node that takes no channels.
