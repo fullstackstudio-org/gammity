@@ -109,6 +109,7 @@ test('bit rates of the pulls come from two byte counters', () => {
   const quick = ratesFrom(second.next, [{ id: 1, bytes: 6_126_000 }], 11_020);
   assert.equal(quick.rates.size, 0);
   assert.deepEqual(quick.next.get(1), { bytes: 126_000, at: 11_000 });
+});
 
 test('the lag of a copy is told to the second up to an hour', () => {
   assert.equal(lagText(0.4), '0 s');
