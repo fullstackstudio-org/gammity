@@ -11,6 +11,7 @@ pub mod first_start;
 pub mod http;
 pub mod logging;
 pub mod mux;
+pub mod rlimit;
 pub mod rtmp;
 pub mod rtsp;
 pub mod run;

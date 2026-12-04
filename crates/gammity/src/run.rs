@@ -53,6 +53,7 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
         usize::try_from(config.logging.ring_size).unwrap_or(usize::MAX),
     );
     let log = LogControl::init(&config.logging, &logs);
+    crate::rlimit::log_raised();
 
     let threads = config
         .settings

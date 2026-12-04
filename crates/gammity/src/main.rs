@@ -1,7 +1,6 @@
 //! gammity: the open-source TV headend.
 
 mod cli;
-mod rlimit;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -1154,11 +1153,10 @@ fn main() -> ExitCode {
             config,
             read_only_config,
         } => {
-            // Raise first (no thread yet); the log line waits for the logger that `run` builds.
-            let rlimit_outcome = rlimit::raise();
+            // Raise first (no thread yet); `run` logs the outcome once its logger exists.
+            gammity::rlimit::raise();
             limit_ocr_threads(&config);
             keep_cuda_kernels(&config);
-            rlimit::log_when_ready(rlimit_outcome);
             report(gammity::run::run(&config, read_only_config))
         }
         Command::Models { command } => match command {

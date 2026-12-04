@@ -6,10 +6,9 @@
 //! gammity does that on its own.
 //!
 //! The raise happens first thing in `main`, before the logger exists, so the outcome is kept
-//! and logged by [`log_when_ready`] as soon as the logger is installed.
+//! and `run` logs it with [`log_raised`] right after it has installed the logger.
 
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
@@ -113,25 +112,11 @@ pub fn log(outcome: &Outcome) {
     }
 }
 
-/// Logs `outcome` once the global logger is installed (it is built later, inside `run`).
-///
-/// A short-lived helper thread waits for the subscriber and then logs; if none shows up
-/// within a minute the line is dropped. Spawn it after the single-threaded environment setup
-/// in `main`.
-pub fn log_when_ready(outcome: &'static Outcome) {
-    let spawned = std::thread::Builder::new()
-        .name("rlimit-log".into())
-        .spawn(move || {
-            for _ in 0..6000 {
-                if tracing::dispatcher::has_been_set() {
-                    log(outcome);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        });
-    // A failed spawn only loses the log line.
-    drop(spawned);
+/// Logs the outcome of an earlier [`raise`], if `main` made one (a no-op otherwise).
+pub fn log_raised() {
+    if let Some(outcome) = OUTCOME.get() {
+        log(outcome);
+    }
 }
 
 #[cfg(test)]
