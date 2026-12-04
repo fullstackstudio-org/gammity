@@ -689,7 +689,10 @@ mod tests {
     /// first; and a stop request after many windows still ends the source at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_read_window_holds_and_a_late_cancel_returns_at_once() {
-        let _guard = ReadMsGuard::set(150).await;
+        // A window far longer than the 30 ms look below: on a loaded machine this task can
+        // wake up well after the read that opened a window, and with a short window the next
+        // datagram may then rightly be read at once.
+        let _guard = ReadMsGuard::set(500).await;
         let Running {
             port,
             mut rx,
@@ -722,7 +725,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(
-                sent.elapsed() >= Duration::from_millis(100),
+                sent.elapsed() >= Duration::from_millis(300),
                 "window {round} did not hold ({:?})",
                 sent.elapsed()
             );

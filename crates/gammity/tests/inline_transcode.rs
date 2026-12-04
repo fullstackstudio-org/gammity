@@ -453,12 +453,16 @@ fn transcoding_toggles_cleanly_on_a_running_stream() {
         );
     }
 
-    // 100 more cycles leave nothing behind.
+    // 100 more cycles leave nothing behind. Each cycle waits until the runtime applied the
+    // config, which the transcoder list shows at once (the transcoder is added or removed in
+    // the same apply as the parts); the stream rows follow on the stats tick (1 s), so waiting
+    // for them as above would make this loop take 100 ticks. The full lowering is checked
+    // after the loop.
     for k in 0..100 {
         let on = k % 2 == 1;
         set_transcode(&n, on);
-        wait_until("the lowering follows the config", LONG, || {
-            is_lowered(&n, on)
+        wait_until("the runtime applies the config", LONG, || {
+            transcoder_ids(&n).iter().any(|t| t == "tv~transcode") == on
         });
     }
     // Ends switched on (the last cycle had k = 99): off once more and compare with the start.

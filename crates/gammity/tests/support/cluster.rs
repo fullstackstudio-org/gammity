@@ -1,7 +1,8 @@
 //! Multi-node test harness (task 15.1): starts N `gammity run` processes on loopback, each
-//! with a generated config, data directory and ports (all >= 18000), and can partition them
-//! through the test-only fault hook of the cluster client (`GAMMITY_CLUSTER_FAULTS`): every
-//! node gets a fault file, and the node drops its traffic to the node ids listed there.
+//! with a generated config, data directory and ports (18000 to 32000, see [`free_port`]),
+//! and can partition them through the test-only fault hook of the cluster client
+//! (`GAMMITY_CLUSTER_FAULTS`): every node gets a fault file, and the node drops its traffic
+//! to the node ids listed there.
 //!
 //! Every node has an API listener (role `api`, loopback; the test token of [`super::test_auth`]
 //! is the administrator, sent by [`get`] when a request names no headers) and a cluster
@@ -24,27 +25,54 @@ pub const SECRET: &str = "test-cluster-secret-0123456789abcdef";
 
 /// Lowest port the harness uses.
 const PORT_BASE: u16 = 18_000;
+/// Highest port the harness uses: below the ephemeral range of Linux (32768 and up), from
+/// which the kernel picks the ports of outgoing connections and of `bind(:0)`, so a port of a
+/// node that is down for a while is not handed to somebody else's connection meanwhile.
+const PORT_LAST: u16 = 32_000;
 /// The next port to try, shared by all clusters of one test binary.
 static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
+/// The ports this process holds: a lock file per port, locked as long as the process lives.
+static HELD: std::sync::Mutex<Vec<std::fs::File>> = std::sync::Mutex::new(Vec::new());
 
-/// A free loopback port >= [`PORT_BASE`].
+/// A free loopback port in `PORT_BASE..=PORT_LAST`, reserved for this test process.
+///
+/// nextest runs every test in a process of its own and many at once, and a test that restarts
+/// a node needs the node's ports to stay its own while the node is down. Each port is
+/// therefore reserved across processes by an exclusive lock on a file named after it (in
+/// `$TMPDIR/gammity-test-ports`), held until this process exits (the system releases it
+/// even after a crash); other processes skip a locked port.
 pub fn free_port() -> u16 {
     if NEXT_PORT.load(Ordering::Relaxed) == 0 {
         // Spread concurrent test binaries over the range.
-        let offset = u16::try_from(std::process::id() % 400).unwrap_or(0) * 50;
+        let offset = u16::try_from(std::process::id() % 280).unwrap_or(0) * 50;
         let _ =
             NEXT_PORT.compare_exchange(0, PORT_BASE + offset, Ordering::Relaxed, Ordering::Relaxed);
     }
-    loop {
+    let dir = std::env::temp_dir().join("gammity-test-ports");
+    let _ = std::fs::create_dir_all(&dir);
+    for _ in 0..=(PORT_LAST - PORT_BASE) {
         let mut port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
-        if !(PORT_BASE..=64_000).contains(&port) {
+        if !(PORT_BASE..=PORT_LAST).contains(&port) {
             NEXT_PORT.store(PORT_BASE + 1, Ordering::Relaxed);
             port = PORT_BASE;
         }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(port.to_string()))
+        else {
+            continue;
+        };
+        if file.try_lock().is_err() {
+            continue;
+        }
         if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            HELD.lock().unwrap().push(file);
             return port;
         }
     }
+    panic!("no free loopback port in {PORT_BASE}..={PORT_LAST}");
 }
 
 /// Mutual TLS material for the whole cluster, as PEM files in a directory.
