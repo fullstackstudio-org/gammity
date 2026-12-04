@@ -7,9 +7,9 @@
   import type { HookEndpointStatus } from '../api-types';
   import { live } from '../live.svelte';
   import { hooks } from '../hooks.svelte';
-  import { SCRIPTS_OFF, stateMark, stateWord } from '../hookview';
+  import { SCRIPTS_OFF, droppedReasons, droppedTotal, stateMark, stateWord } from '../hookview';
   import { ago } from '../epg';
-  import { int } from '../format';
+  import { duration, int } from '../format';
   import { streamHref } from '../router.svelte';
   import InsecureTag from './InsecureTag.svelte';
   import StatusMark from './StatusMark.svelte';
@@ -35,22 +35,31 @@
     input_resolve: 'Gets the address of an input',
     config_validate: 'Checks a change before it is saved',
     epg_fetch: 'Fetches a programme guide',
+    output_resolve: 'Gets the address or key of a push output',
+    session_events: 'Receives session events (billing, audience)',
+    source_discover: 'Lists the channels of a provisioning source',
   };
 
   /** A script endpoint on a server that has scripts off: it will never run. */
   const wontRun = (e: HookEndpointStatus) => e.transport === 'script' && !hooks.scriptsOn;
 
-  /** The inputs (`<stream>/<input>`) and EPG sources (`epg:<id>`) that use an endpoint. */
-  function uses(e: HookEndpointStatus): { inputs: string[]; sources: string[] } {
+  /** The inputs or outputs (`<stream>/<id>`), EPG sources (`epg:<id>`) and provisioning sources (`provisioning:<id>`) that use an endpoint. */
+  function uses(e: HookEndpointStatus): { inputs: string[]; outputs: string[]; sources: string[]; provisioning: string[] } {
+    const plain = e.bindings.filter((b) => !b.startsWith('epg:') && !b.startsWith('provisioning:'));
     return {
-      inputs: e.bindings.filter((b) => !b.startsWith('epg:')),
+      inputs: e.type === 'output_resolve' ? [] : plain,
+      outputs: e.type === 'output_resolve' ? plain : [],
       sources: e.bindings.filter((b) => b.startsWith('epg:')).map((b) => b.slice(4)),
+      provisioning: e.bindings.filter((b) => b.startsWith('provisioning:')).map((b) => b.slice(13)),
     };
   }
   const useText = (e: HookEndpointStatus): string => {
     const u = uses(e);
     if (e.type === 'config_validate') return 'Asked before every change is saved';
-    if (u.inputs.length + u.sources.length === 0) return e.type === 'input_resolve' ? 'No input uses it yet' : 'No guide source uses it yet';
+    if (e.type === 'session_events') return '';
+    if (u.inputs.length + u.outputs.length + u.sources.length + u.provisioning.length === 0) {
+      return e.type === 'input_resolve' ? 'No input uses it yet' : e.type === 'output_resolve' ? 'No output uses it yet' : e.type === 'source_discover' ? 'No provisioning source uses it yet' : 'No guide source uses it yet';
+    }
     return '';
   };
 </script>
@@ -87,11 +96,28 @@
               <span>Inputs:
                 {#each used.inputs as b, i (b)}{@const stream = b.split('/')[0]}<a class="mono" href={streamHref(stream)}>{b}</a>{i < used.inputs.length - 1 ? ', ' : ''}{/each}</span>
             {/if}
+            {#if used.outputs.length > 0}
+              <span>Outputs:
+                {#each used.outputs as b, i (b)}{@const stream = b.split('/')[0]}<a class="mono" href={streamHref(stream, 'outputs')}>{b}</a>{i < used.outputs.length - 1 ? ', ' : ''}{/each}</span>
+            {/if}
+            {#if used.provisioning.length > 0}
+              <span>Provisioning: <span class="mono">{used.provisioning.join(', ')}</span></span>
+            {/if}
             {#if used.sources.length > 0}
               <span>EPG sources: <span class="mono">{used.sources.join(', ')}</span></span>
             {/if}
           {/if}
         </div>
+        {#if e.queue}
+          {@const q = e.queue}
+          {@const lost = droppedTotal(q)}
+          <div class="t-small facts" data-queue>
+            <span><span class="num">{int(q.queued)}</span> {q.queued === 1 ? 'event' : 'events'} waiting{#if q.queued > 0 && q.oldest_s != null}, oldest {duration(q.oldest_s)}{/if}</span>
+            <span><span class="num">{int(q.delivered)}</span> delivered</span>
+            <span class:bad={lost > 0} data-dropped title={droppedReasons(q).join(', ')}><span class="num">{int(lost)}</span> dropped{#if lost > 0}: {droppedReasons(q).join(', ')}{/if}</span>
+          </div>
+          {#if q.degraded}<div class="t-small bad">{q.degraded}</div>{/if}
+        {/if}
         {#if e.calls > 0}
           <div class="t-small facts">
             <span><span class="num">{int(e.calls)}</span> {e.calls === 1 ? 'call' : 'calls'}</span>

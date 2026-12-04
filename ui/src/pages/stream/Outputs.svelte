@@ -10,6 +10,7 @@
   import { bitrate, int } from '../../lib/format';
   import { OFFERED, TYPE_LABEL, newItem, nextOutputId } from '../../lib/form/layout';
   import { describeItem, outputState, typeWord } from '../../lib/streamkeys';
+  import { outputHookLine } from '../../lib/hookview';
   import { art } from '../../lib/illustrations/art';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
@@ -131,6 +132,7 @@
           {@const state = lo ? outputState(lo) : { mark: 'off' as const, word: 'Not saved yet' }}
           {@const urls = urlsOf(item)}
           {@const problems = s.ctx?.under(`outputs[${i}]`) ?? 0}
+          {@const hookLine = outputHookLine(item, lo?.resolve)}
           <li class="row" class:off={item.enabled === false}>
             <button type="button" class="main" onclick={() => openDrawer(i)} aria-label="Edit output {String(item.id)}">
               <StatusMark status={state.mark} word={false} />
@@ -152,6 +154,11 @@
                   {/if}
                 </span>
               {/each}
+              {#if hookLine}
+                <span class="hookline t-small" class:bad={hookLine.bad} data-hook-line={hookLine.hook}>
+                  From hook <span class="mono">{hookLine.hook}</span>{#if hookLine.state}: {hookLine.state}{/if}{#if hookLine.reason}. {hookLine.reason}{/if}
+                </span>
+              {/if}
             </div>
           </li>
         {/each}
@@ -299,6 +306,13 @@
     gap: 2px;
     padding: 0 0 var(--s-2) 22px;
     min-width: 0;
+  }
+  .hookline {
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
+  }
+  .hookline.bad {
+    color: var(--alarm);
   }
   .line {
     display: flex;
