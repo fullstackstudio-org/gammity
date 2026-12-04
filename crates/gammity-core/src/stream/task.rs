@@ -1396,6 +1396,10 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
 
     let timer = tokio::time::sleep_until(Instant::now());
     tokio::pin!(timer);
+    // Created once: a new cancellation future per turn registers and removes a waiter under
+    // a lock on every chunk.
+    let cancelled = cancel.cancelled();
+    tokio::pin!(cancelled);
     let mut armed: Option<Instant> = None;
     let mut control = tokio::time::interval(CONTROL_TICK);
     control.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1411,7 +1415,7 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         }
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => break Ok(()),
+            () = &mut cancelled => break Ok(()),
             _ = &mut timer, if armed.is_some() => {
                 let now = Instant::now();
                 core.tick_due(now);

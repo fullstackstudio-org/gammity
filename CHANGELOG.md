@@ -35,6 +35,20 @@ All notable changes to gammity are documented in this file. The format is based 
 - SRT: a caller with a wrong passphrase is reported as such again on a listener that also refuses many other callers
   (the reason no longer drops out of a shared list of reasons).
 
+### Performance
+
+- **HLS and DASH outputs: the caption search of the subtitle pass is about 2.5 times faster.** With `subtitles: "auto"`
+  (the default) every output scans each video frame for CEA-608 captions; the start code search now looks at eight
+  bytes at a time. The subtitle pass drops from about 26 to 11 ns per TS packet (-58 %), about 3 % of the CPU of an
+  HLS relay. Same captions as before. Measurements of this round (relay with HLS, idle streams, dashboard, DVR) and
+  what was measured but not changed: [docs/perf.md](docs/perf.md#profiling-round-2026-12-03-relay-with-hls-idle-streams-dashboard-dvr).
+- **Fewer lock round trips in the datapath loops.** The UDP input, the stream task, the HTTP-TS fan-out, the HLS and
+  DASH outputs and stream inputs keep one cancellation future per loop instead of creating one per chunk, and the UDP
+  read window and the HTTP-TS window re-arm one timer instead of creating one per window. Behaviour is unchanged.
+  The gain is small: in a 100-stream HTTP-TS + HLS relay the registration atomics on aarch64 halve (4.6 to 2.3 % of
+  the samples) and the waiter and timer removal mostly disappear on x86, but whole-process CPU moves within the
+  run-to-run spread (x86 mean -0.9 %). See [docs/perf.md](docs/perf.md#cancellation-futures-and-window-timers-2026-12-04).
+
 ## [0.8.1] - 2026-12-04
 
 A fix release: servers on 0.7.0 can update with `gammity update` again.
