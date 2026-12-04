@@ -95,6 +95,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
   scrambling and the DVB Simulcrypt head-end.
 - [docs/hooks.md](docs/hooks.md): hooks: your own HTTP endpoints (or, insecurely, local scripts) that give an input its address, vet config changes or deliver an EPG that is not XMLTV; signed requests, status and metrics. Pages: [input.resolve](docs/hooks-input-resolve.md), [config.validate](docs/hooks-config-validate.md), [epg.fetch](docs/hooks-epg.md), [local scripts](docs/hooks-scripts.md).
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
+- [docs/viewer-tokens.md](docs/viewer-tokens.md): signed, expiring viewer tokens (JWT, HS256 or Ed25519) checked offline, key rotation, and the per-viewer concurrent stream limit.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/pid-selectors.md](docs/pid-selectors.md): PID selectors (`audio:aac:nld`, `video#0`) for `drop_pids`, `keep_pids` and `pid_map`, and the global SDT provider.

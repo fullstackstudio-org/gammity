@@ -32,14 +32,26 @@
 //!   for 5 s; datapath rule 5) is disconnected with the reason `slow_consumer`; the other
 //!   peers are not affected. A peer that stops answering is dropped by libsrt after the
 //!   peer idle timeout (5 s).
+//! - Notice stream (`on_limit: "notice"` of the per-viewer limit): a caller admitted with such a
+//!   limit runs its chunks through a [`SourceSwitch`] of its own (only these callers pay that
+//!   copy; with a track selection the switch comes after the filter). When the limit picks its
+//!   session, the caller leaves the shared fan-out: a task of its own sends the notice stream
+//!   ([`crate::notice::switch`]) on the same SRT connection, with continuity counters, PAT/PMT
+//!   versions and the PCR/PTS/DTS timeline continued, until the notice ends (`notice_s`), and
+//!   then disconnects it. The notice stream is sent whole: a track selection of the caller
+//!   counted over the programme it asked for, not over the notice. It keeps the slow-consumer
+//!   rule and the link statistics of the output.
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_config::model::{SrtMode, SrtOutput};
-use gammity_core::access::{AccessProtocol, AccessRequest, Decision, supervise};
+use gammity_core::access::{
+    AccessProtocol, AccessRequest, Decision, NoticeTarget, OnLimit, supervise,
+};
 use gammity_core::gate::SESSION_STOP;
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
@@ -53,12 +65,16 @@ use gammity_srt::{
     Handshake, HandshakeHook, HandshakeInfo, RejectKind, Sent, SrtConnection, SrtEndpoint,
     SrtError, SrtLinkStats, SrtOptions, SrtRequest, SrtServer,
 };
+use gammity_ts::SourceSwitch;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
 
 use crate::OutputBuildError;
 use crate::http_ts::{LagTracker, SlowPolicy};
 use crate::net;
+use crate::notice::{self, NoticeTs};
 use crate::srt_shared::{RouteGuard, RouteSpec, SrtSharedPort};
 use crate::tracks::{self, TrackError, TrackSelection};
 
@@ -562,6 +578,9 @@ impl SrtOutputTask {
             shared_ok = Some(set_shared_status(guard, &ctx, None));
         }
         let mut peers: Vec<Peer> = Vec::new();
+        // Callers switched to a notice stream: they run in tasks of their own.
+        let noticed = Arc::new(AtomicUsize::new(0));
+        let held = |peers: &Vec<Peer>| peers.len() + noticed.load(AtomicOrdering::Relaxed);
         // Callers waiting for their access decision; dropping the set disconnects them.
         let mut pending: JoinSet<Decided> = JoinSet::new();
         let mut tick = tokio::time::interval(TICK);
@@ -572,7 +591,7 @@ impl SrtOutputTask {
                 request = callers.next_request() => match request {
                     Some(request) => {
                         self.admit(request, &mut pending, &ctx).await;
-                        callers.set_busy(peers.len() + pending.len());
+                        callers.set_busy(held(&peers) + pending.len());
                     }
                     None => break Err(OutputError::Other("SRT listener stopped".into())),
                 },
@@ -580,10 +599,11 @@ impl SrtOutputTask {
                     if let Ok(decided) = decided {
                         self.open_peer(decided, &mut peers, &ctx);
                     }
-                    callers.set_busy(peers.len() + pending.len());
+                    callers.set_busy(held(&peers) + pending.len());
                 }
                 ev = ctx.next() => match ev {
                     OutputEvent::Chunk(chunk) => {
+                        self.switch_noticed(&mut peers, &noticed, &ctx.cancel);
                         let now = Instant::now();
                         peers.retain_mut(|p| p.deliver(&chunk, now, stats));
                     }
@@ -594,11 +614,12 @@ impl SrtOutputTask {
                     OutputEvent::Closed | OutputEvent::Cancelled => break Ok(()),
                 },
                 _ = tick.tick() => {
+                    self.switch_noticed(&mut peers, &noticed, &ctx.cancel);
                     peers.retain_mut(|p| p.check(stats));
                     let rtt = peers.iter().map(|p| p.link.rtt_us()).max().unwrap_or(0);
                     stats.rtt_us.set(rtt);
-                    stats.peers.set(peers.len() as u64);
-                    callers.set_busy(peers.len() + pending.len());
+                    stats.peers.set(held(&peers) as u64);
+                    callers.set_busy(held(&peers) + pending.len());
                     if let Callers::Shared(guard) = &callers {
                         shared_ok = Some(set_shared_status(guard, &ctx, shared_ok));
                     }
@@ -751,6 +772,13 @@ impl SrtOutputTask {
         match opened {
             Ok(guard) => {
                 stats.connections.inc();
+                // A session the per-viewer limit may switch to a notice stream says so before
+                // the limit is enforced (in `supervise`).
+                let notice = notice_capable(&decision).then(|| PeerNotice {
+                    requests: guard.session().notice_requests(),
+                    splice: SourceSwitch::new(),
+                    target: None,
+                });
                 supervise(f.sessions.access(), &access, &decision, guard.session());
                 let filter = selection.filter().map(FilterState::new);
                 if filter.is_some() {
@@ -767,6 +795,7 @@ impl SrtOutputTask {
                     link: LinkSync::default(),
                     filter,
                     filtered: Vec::new(),
+                    notice,
                 });
             }
             Err(e) => {
@@ -775,6 +804,144 @@ impl SrtOutputTask {
             }
         }
     }
+
+    /// Takes the peers the per-viewer limit picked for the notice stream out of the shared
+    /// fan-out and switches each to the notice on its own connection (see the module docs).
+    /// Without the notice stream on air the peer's session just ends (`kill_oldest`).
+    fn switch_noticed(
+        &self,
+        peers: &mut Vec<Peer>,
+        noticed: &Arc<AtomicUsize>,
+        cancel: &CancellationToken,
+    ) {
+        let f = &self.factory;
+        let stats = &f.stats;
+        for peer in peers.extract_if(.., Peer::notice_due) {
+            let Peer {
+                conn,
+                session,
+                _guard,
+                mut link,
+                notice,
+                ..
+            } = peer;
+            let Some(PeerNotice {
+                mut splice,
+                target: Some(target),
+                ..
+            }) = notice
+            else {
+                continue;
+            };
+            let Some(feed) = notice::switch(&f.sessions, &session, &target) else {
+                // The old session is closed (`replaced_by_newer_session`); the caller goes.
+                link.sync(conn.stats(), stats);
+                stats.disconnects.inc();
+                continue;
+            };
+            tracing::info!(stream = %f.log_stream, output = %f.output, session = %session.id(), notice_session = %feed.session().id(), "SRT caller {} switched to the notice stream {}", conn.peer(), target.stream);
+            splice.switch();
+            noticed.fetch_add(1, AtomicOrdering::Relaxed);
+            tokio::spawn(serve_notice(NoticePeer {
+                conn,
+                feed,
+                splice,
+                link,
+                stats: Arc::clone(stats),
+                cancel: cancel.clone(),
+                noticed: Arc::clone(noticed),
+            }));
+        }
+    }
+}
+
+/// Whether the per-viewer limit of `decision` may switch the session to a notice stream.
+fn notice_capable(decision: &Decision) -> bool {
+    decision
+        .grant
+        .as_ref()
+        .and_then(|g| g.limit.as_ref())
+        .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some())
+}
+
+/// What a peer needs to be switched to a notice stream.
+struct PeerNotice {
+    /// Where the per-viewer limit names the notice stream.
+    requests: watch::Receiver<Option<NoticeTarget>>,
+    /// Keeps the caller's stream continuous across the switch.
+    splice: SourceSwitch,
+    /// The notice stream once the limit picked the session.
+    target: Option<NoticeTarget>,
+}
+
+/// A caller switched to a notice stream, served by a task of its own.
+struct NoticePeer {
+    conn: SrtConnection,
+    feed: NoticeTs,
+    splice: SourceSwitch,
+    link: LinkSync,
+    stats: Arc<SrtOutputStats>,
+    /// The output's token: the notice ends with the output.
+    cancel: CancellationToken,
+    /// Callers on a notice stream, counted with the output's peers.
+    noticed: Arc<AtomicUsize>,
+}
+
+/// Sends the notice stream to a switched caller until the notice ends (its `notice_s`, the
+/// notice stream stops, an administrator), the caller goes or is too slow, or the output
+/// stops; then disconnects the caller.
+async fn serve_notice(mut p: NoticePeer) {
+    let session = Arc::clone(p.feed.session());
+    let stats = Arc::clone(&p.stats);
+    let mut lag = LagTracker::new(SlowPolicy::default());
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut data = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            () = p.cancel.cancelled() => {
+                session.close(REASON_STREAM_STOPPED);
+                break;
+            }
+            () = p.conn.closed() => {
+                session.close(REASON_CLIENT_CLOSED);
+                break;
+            }
+            chunk = p.feed.recv() => {
+                let Some(chunk) = chunk else { break };
+                data.clear();
+                data.extend_from_slice(&chunk);
+                p.splice.process(&mut data);
+                match p.conn.send(&data) {
+                    Ok(Sent::Queued) => {
+                        stats.chunks.inc();
+                        lag.on_delivered();
+                    }
+                    Ok(Sent::Dropped) => {
+                        stats.send_dropped.inc();
+                        session.dropped_chunks.inc();
+                        if lag.on_full(Instant::now()) {
+                            session.lag_events.inc();
+                            stats.slow_disconnects.inc();
+                            tracing::warn!(session = %session.id(), "SRT caller {} too slow, disconnecting", p.conn.peer());
+                            session.close(REASON_SLOW_CONSUMER);
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        session.close(REASON_CLIENT_CLOSED);
+                        break;
+                    }
+                }
+            }
+            _ = tick.tick() => p.link.sync(p.conn.stats(), &stats),
+        }
+    }
+    p.link.sync(p.conn.stats(), &stats);
+    stats.disconnects.inc();
+    p.noticed.fetch_sub(1, AtomicOrdering::Relaxed);
+    // Dropping the connection disconnects the caller.
 }
 
 /// Where the callers of a listener output come from.
@@ -820,7 +987,11 @@ fn set_shared_status(guard: &RouteGuard, ctx: &OutputCtx, last: Option<bool>) ->
 }
 
 fn send(conn: &SrtConnection, chunk: &TsChunk, stats: &SrtOutputStats) -> Result<Sent, SrtError> {
-    let sent = conn.send(chunk.data())?;
+    send_bytes(conn, chunk.data(), stats)
+}
+
+fn send_bytes(conn: &SrtConnection, data: &[u8], stats: &SrtOutputStats) -> Result<Sent, SrtError> {
+    let sent = conn.send(data)?;
     match sent {
         Sent::Queued => stats.chunks.inc(),
         Sent::Dropped => stats.send_dropped.inc(),
@@ -840,6 +1011,8 @@ struct Peer {
     filter: Option<FilterState>,
     /// What the filter made of the current chunk (kept to reuse its allocation).
     filtered: Vec<TsChunk>,
+    /// Set when the per-viewer limit may switch the caller to a notice stream.
+    notice: Option<PeerNotice>,
 }
 
 impl Peer {
@@ -868,8 +1041,29 @@ impl Peer {
         alive
     }
 
+    /// Whether the per-viewer limit picked this caller for its notice stream (the target is
+    /// kept for the switch).
+    fn notice_due(&mut self) -> bool {
+        let Some(n) = self.notice.as_mut() else {
+            return false;
+        };
+        if n.target.is_none() && n.requests.has_changed().unwrap_or(false) {
+            n.target = n.requests.borrow_and_update().clone();
+        }
+        n.target.is_some()
+    }
+
     fn send_one(&mut self, chunk: &TsChunk, now: Instant, stats: &SrtOutputStats) -> bool {
-        match send(&self.conn, chunk, stats) {
+        let sent = match self.notice.as_mut() {
+            None => send(&self.conn, chunk, stats),
+            Some(n) => {
+                // Watched by the caller's own switch, so the notice can continue it.
+                let mut data = chunk.data().to_vec();
+                n.splice.process(&mut data);
+                send_bytes(&self.conn, &data, stats)
+            }
+        };
+        match sent {
             Ok(Sent::Queued) => {
                 self.session.bytes_sent.add(chunk.len() as u64);
                 self.session.chunks_sent.inc();

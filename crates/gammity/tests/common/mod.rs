@@ -49,6 +49,8 @@ pub struct Server {
     pub sources: gammity_core::SourceRegistry,
     /// Per-stream runtime records (analyzers) of the engine.
     pub runtime: gammity_core::RuntimeRegistry,
+    /// The live client sessions of the play outputs.
+    pub sessions: gammity_core::SessionRegistry,
     /// The config came without users and tokens: the harness adds the test token to it and
     /// sends it with every request (there is no anonymous access).
     pub auto_auth: bool,
@@ -137,11 +139,10 @@ impl Server {
             epg.set_hooks(gammity_api::hooks::epg::provider(&api));
             api = api.with_epg(epg.clone());
         }
-        engine
-            .play()
-            .sessions()
-            .access()
-            .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
+        let play_sessions = engine.play().sessions().clone();
+        play_sessions.access().set(Arc::new(
+            gammity_api::PolicyDecider::new(store.clone()).with_sessions(&play_sessions),
+        ));
         api.start();
         let mut play =
             PlayState::new(engine.play().clone(), engine.view()).with_auth(api.auth().clone());
@@ -209,6 +210,7 @@ impl Server {
             view,
             sources,
             runtime,
+            sessions: play_sessions,
             auto_auth,
             keep_files: false,
             _watcher: watcher,

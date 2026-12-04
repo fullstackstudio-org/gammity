@@ -510,7 +510,12 @@ cluster's nodes are managed on the Cluster pages. See
 full-width rows with an avatar, role, two-factor state, the networks a user may sign in from and icon actions), two-factor
 sign-in (`auth.require_2fa`: everyone may turn it on for their own account, this decides who has to), remembered
 browsers, the playback and publishing policies and the known clients and players; the access backends and the dashboard
-session settings are under More options.
+session settings are under More options. The **Viewer tokens** block (administrators) is the live side of the signed
+backend ([viewer-tokens.md](viewer-tokens.md)): one button, "Create signing key", makes a key and turns token checking on;
+afterwards it lists the keys with their state (Signing, Active, Retiring until a date, Retired) and offers Show secret,
+Remove, Rotate key (overlap of 1 hour, 1 day, 7 days or immediately), Sign a test token (with ready play links), a field
+to revoke a token id and the JWKS address of Ed25519 keys. The Sessions page and the session statistics show the viewer
+of a session.
 
 **System** starts with **This server** (CPU, memory and the disk of the data directory as equal cells with a meter,
 then host name, system, version, uptime, streams, viewer sessions and the network rates), followed by the **Updates**

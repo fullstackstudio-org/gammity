@@ -73,6 +73,9 @@ default_value!(auth_timeout_ms: u32 = 2000);
 default_value!(auth_cache_s: u32 = 30);
 default_value!(auth_deny_cache_s: u32 = 5);
 default_value!(auth_max_concurrency: u32 = 32);
+default_value!(token_leeway_s: u32 = 30);
+default_value!(signed_recheck_s: u32 = 60);
+default_value!(notice_s: u32 = 300);
 
 // logging
 default_value!(ring_size: u32 = 2000);

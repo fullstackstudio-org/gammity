@@ -17,6 +17,40 @@ All notable changes to gammity are documented in this file. The format is based 
 - **`GET /hooks` and `POST /hooks/test`**: the state, counters, bindings and last error of every endpoint and a one-call test of a candidate definition, plus the metric families `gammity_hook_calls_total`, `gammity_hook_call_duration_seconds`, `gammity_hook_cache_total`, `gammity_hook_breaker_open` and `gammity_hook_in_flight`.
 - **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
 - **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [hooks.md](hooks.md#signing-requests) for verification code in PHP and Python.
+- **Signed, expiring viewer tokens**: a new access backend `type: "signed"`. Middleware or a CMS signs a short JWT
+  (`HS256` with a shared secret, or `EdDSA`/Ed25519) without calling gammity; gammity checks it offline on every play
+  protocol (HTTP-TS, HLS and DASH including segments, Icecast, RTMP, RTSP, SRT via the stream id's `s` field, the embed
+  page, XMLTV). Claims: `exp`, `nbf`, `sub` (the viewer id), `jti` (revocation through `revoked`), `streams` (ids, `*`
+  or prefixes like `sport-*`), `ip` (address, network or range), `max_streams` and `bind`. The key comes from the token's `kid`
+  and fixes the algorithm. `exp` limits when a session may start (HLS/DASH clients continue their session);
+  `close_at_expiry` ends sessions at `exp`. Keys are generated in the background (dashboard: Settings, Access, Viewer
+  tokens, **Create signing key**, one click), rotated with an overlap window so issued tokens keep working, and
+  exported (secret or Ed25519 private key with PEM; public keys as JWKS). New API under `/api/v1/access/signed`
+  (list, create, rotate, remove key, show secret, JWKS, sign, revoke) and CLI `gammity token sign`, `gammity token
+  keygen` and `gammity token rotate`. See [docs/viewer-tokens.md](docs/viewer-tokens.md), with PHP and Python signing
+  examples.
+- **Per-viewer concurrent stream limit**: a token with a viewer (`sub`) and `max_streams` (or the backend's
+  `limits.max_streams`) counts the viewer's live sessions over all streams and protocols of the server. Over the
+  limit, `limits.on_limit` decides: `kill_oldest` (default, "last one wins": the oldest sessions end with the new end
+  reason `replaced_by_newer_session`; an HLS/DASH client gets `403` on its next request), `refuse` (`429` for the new
+  one; a race ends the newest with `viewer_limit`) or `notice`. Decided under one lock, so concurrent plays converge.
+  The viewer is shown in the sessions list, the session records, the CSV export (new last column `viewer`) and the
+  `session_end` webhook; `gammity_viewer_sessions_ended_total{reason}` counts the ended viewer sessions without a
+  viewer label.
+- **`on_limit: "notice"` on every play protocol**: the oldest session goes on with `notice_stream` for `notice_s`
+  seconds instead of being cut off. HTTP-TS and SRT callers get it on the same connection with continuous continuity
+  counters, table versions and timestamps; RTMP players get the notice's metadata and sequence headers at its first
+  keyframe, with timestamps continuing; RTSP players stay in the same RTP session (same SSRCs, sequence numbers and
+  timestamps continue; audio tracks whose codec does not match the SDP stay silent). HLS clients keep their URLs:
+  their media playlists continue with the notice stream's segments after `#EXT-X-DISCONTINUITY`; DASH manifests go on
+  with a new period. Where a notice cannot be spliced (notice stream off air, codecs RTMP or the session's SDP cannot
+  carry, ABR ladders and low-latency HLS, a notice stream without a matching HLS/DASH output) the session ends as
+  with `kill_oldest`; see [docs/viewer-tokens.md](docs/viewer-tokens.md#the-notice-per-protocol).
+- **Tokens bound to one session**: the claim `bind: "session"` (dashboard: *Bind to one session*, CLI `gammity token
+  sign --bind-session`, API `bind_session`) gives a token to the first session that plays it. That session's client
+  (its address; for HLS and DASH also its User-Agent) keeps the token until it expires: other clients get `403 token
+  bound to another session`, and a new session of the same client (a reconnect) replaces the old one. A race ends the
+  other client's session with the new end reason `token_bound`.
 
 ### Changed
 

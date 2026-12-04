@@ -379,6 +379,7 @@ mod tests {
             duration_s: 95,
             bytes: 1234,
             end_reason: "timeout".into(),
+            viewer: None,
             client: None,
             client_claimed: None,
             client_app: None,

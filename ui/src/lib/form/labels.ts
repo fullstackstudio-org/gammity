@@ -283,6 +283,17 @@ export const ROLE_HELP: Record<string, string> = {
  * whose key is neither here, nor in FIELD_LABELS, nor made of everyday words.
  */
 export const KEY_LABELS: Record<string, string> = {
+  // Signed viewer tokens (Settings, Access: the Viewer tokens block makes and rotates the keys)
+  close_at_expiry: 'End sessions when the token expires',
+  leeway_s: 'Clock skew allowed',
+  require_viewer: 'Require a viewer id',
+  revoked: 'Revoked token ids',
+  notice_stream: 'Notice stream',
+  notice_s: 'Notice plays for',
+  kid: 'Key id',
+  alg: 'Algorithm',
+  created: 'Created (Unix time)',
+  retire_at: 'Stops checking tokens at (Unix time)',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
   ts_node: 'Transport stream device',
@@ -482,6 +493,9 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
  * has no word here, so a new enum option cannot reach the dashboard raw.
  */
 export const ENUM_WORDS: Record<string, string> = {
+  // Signed viewer tokens
+  signed: 'Signed viewer tokens', kill_oldest: 'End the oldest session', refuse: 'Refuse the new session', notice: 'Switch the old session to a notice stream',
+  hs256: 'HS256 (shared secret)', ed25519: 'Ed25519 (private and public key)',
   // General
   on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
   enabled: 'On', disabled: 'Off', manual: 'Manual', always: 'Always', single: 'Single', false: 'Nobody',

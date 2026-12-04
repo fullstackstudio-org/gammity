@@ -40,9 +40,11 @@ mod monitoring;
 mod push;
 mod rtmp;
 mod rtsp;
+mod signed;
 mod simulcrypt;
 mod transcode;
 mod ui;
+pub use signed::{MIN_HS256_SECRET, key_bytes, valid_kid};
 pub use ui::is_embed_origin;
 
 /// Longest list of ids a "does not exist" problem still spells out.
@@ -721,6 +723,7 @@ impl Validator {
             match b {
                 AuthBackend::Http(h) => self.http_backend(&base, h),
                 AuthBackend::Static(s) => self.static_backend(&base, s),
+                AuthBackend::Signed(s) => self.signed_backend(&base, s),
             }
         }
         self.backend_ids = backends.iter().map(|b| b.id().to_owned()).collect();

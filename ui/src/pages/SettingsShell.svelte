@@ -17,6 +17,7 @@
   import DrmProviders from '../lib/components/DrmProviders.svelte';
   import TlsBlock from '../lib/components/TlsBlock.svelte';
   import ApiTokens from './ApiTokens.svelte';
+  import ViewerTokens from './ViewerTokens.svelte';
   import SecretRotation from './cluster/SecretRotation.svelte';
   import Softcams from './Softcams.svelte';
   import System from './System.svelte';
@@ -100,6 +101,8 @@
             {/if}
           {:else if block === 'tokens'}
             {#if auth.canAdmin}<ApiTokens />{/if}
+          {:else if block === 'viewer-tokens'}
+            {#if auth.canAdmin}<ViewerTokens />{/if}
           {:else if block === 'cluster'}
             {#if clustered}<SecretRotation />{/if}
           {:else if block === 'cas-live'}

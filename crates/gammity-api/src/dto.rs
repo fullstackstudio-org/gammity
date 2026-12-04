@@ -8,6 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod access;
 mod cas;
 mod cluster;
 mod drm;
@@ -26,6 +27,7 @@ mod srt;
 mod stats;
 mod testing;
 mod transcode;
+pub use access::*;
 pub use cas::*;
 pub use cluster::*;
 pub use drm::*;
@@ -1578,6 +1580,10 @@ pub struct SessionInfo {
     /// Authenticated user, if known.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user: Option<String>,
+    /// The viewer id of the signed token that admitted the session (`sub`): the per-viewer
+    /// stream limit counts sessions by it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub viewer: Option<String>,
     /// Query parameters of the request, with credentials redacted.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub query: Vec<SessionParam>,
@@ -3997,6 +4003,14 @@ struct ApiTypes {
     stream_media: StreamMedia,
     stream_quality: StreamQualityReport,
     session: SessionInfo,
+    signed_backends: Vec<SignedBackendInfo>,
+    signed_backend_write: SignedBackendWrite,
+    signing_key_secret: SigningKeySecret,
+    signed_token: SignedToken,
+    create_signed_backend: CreateSignedBackend,
+    rotate_signing_key: RotateSigningKey,
+    sign_token_request: SignTokenRequest,
+    revoke_token: RevokeToken,
     system: SystemInfo,
     optimize_report: crate::optimize::Report,
     update_status: UpdateStatus,

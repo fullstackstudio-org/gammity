@@ -1,20 +1,24 @@
 # Access control
 
 Who may receive a stream (HTTP-TS, HLS, DASH, Icecast, SRT and RTMP listener outputs, the XMLTV exports) or publish to
-an SRT or RTMP listener input is decided by three mechanisms, and nothing else:
+an SRT or RTMP listener input is decided by four mechanisms, and nothing else:
 
 1. **the IP allow list**: addresses, networks and ranges that may connect;
 2. **a `static` backend**: a whitelist of tokens and users (name and password) in the config;
 3. **an `http` backend**: gammity asks a URL you run (for example a PHP script) about every client and your answer
-   is the HTTP status.
+   is the HTTP status;
+4. **a `signed` backend**: your middleware signs short-lived viewer tokens (JWT, HS256 or Ed25519) that gammity checks
+   offline, with a per-viewer limit on concurrent streams. See [viewer-tokens.md](viewer-tokens.md).
 
 They are combined per policy (`auth.play`, `auth.publish`, `streams[].play`, `outputs[].play`, `inputs[].publish`,
 `streams[].dvr.play`): the first check that refuses wins, see [Precedence](#precedence). Dashboard and API logins
 (`users`, `api_tokens`) are a separate thing; a policy with `require: "user"` only reuses them for viewing.
 
-Subscription packages, signed tokens, token formats (`md5_secret_path_expiry`, `nginx_secure_link_md5`,
-`flussonic_sha1`), `gammity token sign`, country rules and GeoIP, the promo redirect, revoked tokens (`token_deny`), the
-IP `deny` list and the Ministra, Smarty and IPTVPORTAL backends were removed. A config that still contains any of them is
+Subscription packages, the old signed play tokens of a policy (`require: "token"`, `token_secret`) and their token
+formats (`md5_secret_path_expiry`, `nginx_secure_link_md5`, `flussonic_sha1`), country rules and GeoIP, the promo
+redirect, `token_deny`, the IP `deny` list and the Ministra, Smarty and IPTVPORTAL backends were removed. Signed tokens
+are back as the `signed` backend ([viewer-tokens.md](viewer-tokens.md)), with `gammity token sign` and revocation by
+token id. A config that still contains any of them is
 refused with a message that names the replacement, see [Removed features](#removed-features).
 
 ## Configuration
@@ -106,6 +110,20 @@ stream is refused with 403, `stream not allowed`). `expires` is Unix time in sec
 For HLS and DASH the query of the playlist (so `?token=...`) is repeated on every segment URI and on the M3U playlist
 entries, so a player that was given a tokenised playlist URL can also open the segments. That is the only token handling
 gammity does for HTTP; there is no URL signing.
+
+## `signed` backends
+
+A `signed` backend checks viewer tokens that your middleware or CMS signs itself (JWT, `HS256` or `EdDSA`), without a
+call to gammity or to your server: signature and key (`kid`), expiry, revocation by token id, stream scope and an
+optional address binding. It also enforces a per-viewer limit on concurrent streams over all protocols ("last one
+wins", refuse, or a notice stream). Keys are generated, rotated and exported from the dashboard, the API or
+`gammity token`. The token is presented like any other (`?token=`, SRT `s=`). Everything is on its own page:
+[viewer-tokens.md](viewer-tokens.md).
+
+```json
+{ "type": "signed", "id": "viewers", "keys": [{ "kid": "k20261203", "secret": "${env:GAMMITY_VIEWER_KEY}" }],
+  "limits": { "max_streams": 2, "on_limit": "kill_oldest" } }
+```
 
 ## `http` backends
 
@@ -213,7 +231,7 @@ wins:
 2. `require` (HTTP protocols and RTMP players only): `none` (default) or `user`, a logged-in dashboard user or API token
    of any role (`401`, `login required`). It is not enforced for SRT callers and publishers; an RTMP player can never satisfy
    `user` (there is no login over RTMP, which is a config error);
-3. the `backend` named in the policy: a `static` or an `http` backend.
+3. the `backend` named in the policy: a `static`, an `http` or a `signed` backend.
 
 When the backend admits the client, the session's user is the backend's `user` (else the user from step 2), and the
 backend's `max_duration` and `recheck_s` apply to the session.
@@ -229,7 +247,7 @@ WARN access refused source=http backend=php stream=news output=http protocol=htt
 
 | Field | Meaning |
 | --- | --- |
-| `source` | What refused: `allow_list`, `require_user`, `static`, `http` or `broken` (a backend that cannot be used, for example an unresolvable secret). |
+| `source` | What refused: `allow_list`, `require_user`, `static`, `http`, `signed` or `broken` (a backend that cannot be used, for example an unresolvable secret). |
 | `backend` | The backend id; empty for the allow list and `require`. |
 | `stream`, `output`, `protocol`, `ip`, `ua` | The client. |
 | `status` | What an `http` backend answered: the HTTP status, `timeout` or `error`; empty for the other sources. |
@@ -408,8 +426,8 @@ path and says what to use instead; nothing is silently ignored.
 | --- | --- |
 | `packages` (`streams[].packages`, `packages[]`, the `packages` of a static backend, its tokens and users, the `packages` share and selector of the gammity link, `mirror.packages`) | In a `static` backend list the stream ids in `streams` of the token or user; in an `http` backend decide per request (the request has the `stream`). |
 | The `ministra`, `smarty` and `iptvportal` backends | An `http` backend: your portal's check becomes a small script that answers `200` or a `4xx`. |
-| Signed tokens: `require: "token"`, `token_secret`, `token_ttl_s`, `token_format`, `token_bind_ip`, `gammity token sign` | A `static` backend with `tokens`, or an `http` backend that checks the `token` field. |
+| The old signed play tokens of a policy: `require: "token"`, `token_secret`, `token_ttl_s`, `token_format`, `token_bind_ip` | A [`signed` backend](viewer-tokens.md) (JWT viewer tokens, `gammity token sign`), a `static` backend with `tokens`, or an `http` backend that checks the `token` field. |
 | Country rules: `countries` in a policy, `settings.geoip.database`, the `country` field and `X-Gammity-Country` header of the http backend (GeoIP itself is back, for [session statistics only](geoip.md): `settings.geoip.{enabled,path,url}`) | Decide on the `ip` field in your `http` backend, or list networks and ranges in `allow`. |
 | The promo redirect `promo` | A refused client gets `401`, `403`, `404` or `429` with the reason. |
-| `auth.token_deny` (revoked tokens) | Remove the token from the `static` backend, or refuse it in the `http` backend (a re-check ends running sessions). |
+| `auth.token_deny` (revoked tokens) | `revoked` (token ids) of a `signed` backend; remove the token from the `static` backend, or refuse it in the `http` backend (a re-check ends running sessions). |
 | The IP `deny` list | List the addresses that may connect in `allow`. |

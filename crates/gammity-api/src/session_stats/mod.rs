@@ -94,6 +94,9 @@ pub struct Counters {
     pub ended: BTreeMap<(String, String), u64>,
     /// Watch time per stream, in milliseconds.
     pub watch_ms: BTreeMap<String, u64>,
+    /// Ended sessions that a signed token admitted for a viewer (`sub`), per end reason.
+    /// The viewer id itself is never a label.
+    pub viewer_ended: BTreeMap<String, u64>,
 }
 
 enum Msg {
@@ -318,6 +321,9 @@ impl SessionObserver for SessionStats {
                 .or_default() += 1;
             *c.watch_ms.entry(record.stream.clone()).or_default() +=
                 u64::try_from(end.snapshot.age.as_millis()).unwrap_or(u64::MAX);
+            if record.viewer.is_some() {
+                *c.viewer_ended.entry(end.reason.to_owned()).or_default() += 1;
+            }
         }
         let record = Arc::new(record);
         let _ = self
@@ -742,6 +748,7 @@ pub(crate) mod testutil {
             duration_s: secs,
             bytes: 1000,
             end_reason: "client_closed".into(),
+            viewer: None,
             client: None,
             client_claimed: None,
             client_app: None,

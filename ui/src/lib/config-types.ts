@@ -262,6 +262,29 @@ export type AuthBackend = {
    * client presenting the name and password (`?user=&password=` on HTTP, `u=` and `s=` in
    * an SRT stream id). */
   users?: StaticUser[];
+} | {
+  /** End a running session when its token expires. When off, `exp` only limits when a
+   * session may start. */
+  close_at_expiry?: boolean;
+  /** Unique backend id. */
+  id: string;
+  /** The keys. New tokens are signed with the last key that can sign and is not retiring;
+   * every key that is not retired checks tokens, so tokens signed before a rotation stay
+   * valid until the old key's `retire_at`. */
+  keys?: SigningKey[];
+  /** Clock skew allowed on `exp` and `nbf`, in seconds. */
+  leeway_s?: number;
+  /** The per-viewer concurrent stream limit. */
+  limits?: ViewerLimits;
+  /** Seconds between re-checks of running sessions: a token that was revoked or whose key
+   * retired ends them with `access_revoked` (0 = off). */
+  recheck_s?: number;
+  /** Tokens must carry a viewer id (`sub`). */
+  require_viewer?: boolean;
+  /** Revoked token ids (the `jti` claim): refused, and running sessions end at their next
+   * re-check. */
+  revoked?: string[];
+  type: "signed";
 };
 
 /** Body format of a `POST` to an HTTP access backend. */
@@ -3042,6 +3065,9 @@ export type OnFull = "cpu" | "split" | "fail";
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
 
+/** What happens when a viewer opens more streams than its limit allows. */
+export type OnViewerLimit = "kill_oldest" | "refuse" | "notice";
+
 /** One output of a stream. The `type` key selects the variant. */
 export type Output = {
   /** Destination address (unicast or multicast). */
@@ -4282,6 +4308,28 @@ export interface Settings {
   update_check?: boolean;
 }
 
+/** Signing algorithm of a viewer token key. */
+export type SigningAlg = "hs256" | "ed25519";
+
+/** A key of a signed backend. Tokens name the key that signed them in their `kid` header. */
+export interface SigningKey {
+  /** The algorithm of the key. */
+  alg?: SigningAlg;
+  /** When the key was created, Unix time in seconds (informational). */
+  created?: number | null;
+  /** Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend. */
+  kid: string;
+  /** `ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent. */
+  public_key?: string | null;
+  /** From this Unix time (seconds) the key no longer checks tokens: the end of the overlap
+   * window after a rotation. Absent: the key stays valid. */
+  retire_at?: number | null;
+  /** `hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).
+   * `ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it
+   * only checks tokens (set `public_key`); gammity cannot sign with it. */
+  secret?: Secret | null;
+}
+
 /** Silence detection. */
 export interface SilenceCheck {
   /** Seconds of silence before it is reported. Default: 5. */
@@ -5323,6 +5371,20 @@ export interface VideoEncode {
 
 /** The `video` of a rendition override: `"copy"` or the video fields that change. */
 export type VideoOverride = CopyMarker | Record<string, unknown>;
+
+/** The per-viewer concurrent stream limit of a signed backend. */
+export interface ViewerLimits {
+  /** Most streams one viewer (the token's `sub`) may watch at the same time, over all
+   * streams and protocols, for tokens without their own `max_streams` claim. `0`: no limit. */
+  max_streams?: number;
+  /** How long the notice plays before the session ends, in seconds. */
+  notice_s?: number;
+  /** The stream a session over the limit switches to with `on_limit: "notice"` (for example
+   * a looping file saying "You are watching on another device"). */
+  notice_stream?: string | null;
+  /** What happens when a viewer goes over the limit. */
+  on_limit?: OnViewerLimit;
+}
 
 /** An event a webhook can be told about. */
 export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed";

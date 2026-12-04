@@ -68,6 +68,7 @@ pub mod mock;
 
 pub use access::{
     AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DemandHook, DenyKind,
+    NoticeTarget, OnLimit, SessionBind, ViewerGrant, ViewerLimit,
 };
 pub use analyzer::{
     Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage, SectionSubscription, SectionTaps,
@@ -100,7 +101,7 @@ pub use runtime::{
 pub use session::{
     ClientRule, KnownClients, MAX_CLAIMED_CLIENT, NewSession, Session, SessionEnd, SessionError,
     SessionGuard, SessionId, SessionObserver, SessionProtocol, SessionRegistry, SessionSnapshot,
-    claimed_client, client_application,
+    TokenClient, WeakSessionRegistry, claimed_client, client_application,
 };
 pub use source::{
     AirState, Demand, ProviderChoice, ProviderResolver, ProviderState, PullHint, Source, SourceCtx,

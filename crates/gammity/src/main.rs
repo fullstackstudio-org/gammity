@@ -58,7 +58,7 @@ enum Command {
     },
     /// Hash a password for use in the configuration file.
     HashPassword,
-    /// Create API tokens.
+    /// Create API tokens; sign viewer tokens and manage their keys.
     #[command(subcommand_required = true, arg_required_else_help = true)]
     Token {
         #[command(subcommand)]
@@ -465,6 +465,80 @@ enum TokenCommand {
         #[arg(long, value_enum, default_value = "observer")]
         role: RoleArg,
     },
+    /// Sign a viewer token with a signed access backend of the config (prints the token).
+    Sign {
+        /// Path to the JSON configuration file.
+        #[arg(short, long, value_name = "PATH")]
+        config: PathBuf,
+        /// The signed backend (default: the only one in the config).
+        #[arg(long, value_name = "ID")]
+        backend: Option<String>,
+        /// The viewer id (`sub`), for example the user id of your CMS.
+        #[arg(long)]
+        viewer: Option<String>,
+        /// A stream the token opens (repeat it; `*` for all, `sport-*` for a prefix). Without
+        /// it: every stream of the policy.
+        #[arg(long = "stream", value_name = "ID")]
+        streams: Vec<String>,
+        /// Lifetime in seconds.
+        #[arg(long, default_value_t = 3600)]
+        ttl: u64,
+        /// Bind the token to this client address, network or range.
+        #[arg(long)]
+        ip: Option<String>,
+        /// Most streams the viewer may watch at once.
+        #[arg(long)]
+        max_streams: Option<u32>,
+        /// Bind the token to one play session: the first client that plays it keeps it.
+        #[arg(long)]
+        bind_session: bool,
+        /// Token id for revocation (default: random).
+        #[arg(long)]
+        jti: Option<String>,
+    },
+    /// Generate a key for a signed access backend (prints a `keys` entry).
+    Keygen {
+        /// The algorithm.
+        #[arg(long, value_enum, default_value = "hs256")]
+        alg: AlgArg,
+        /// The key id (default: k<YYYYMMDD>).
+        #[arg(long)]
+        kid: Option<String>,
+    },
+    /// Rotate the keys of a signed access backend in the config file: a new key signs, the
+    /// old ones keep checking tokens for the overlap.
+    Rotate {
+        /// Path to the JSON configuration file.
+        #[arg(short, long, value_name = "PATH")]
+        config: PathBuf,
+        /// The signed backend (default: the only one in the config).
+        #[arg(long, value_name = "ID")]
+        backend: Option<String>,
+        /// The algorithm of the new key (default: that of the current key).
+        #[arg(long, value_enum)]
+        alg: Option<AlgArg>,
+        /// Seconds the previous keys keep checking tokens (at least the lifetime of your
+        /// tokens).
+        #[arg(long, default_value_t = 86_400)]
+        overlap: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum AlgArg {
+    /// HMAC-SHA256 with a shared secret (JWT HS256).
+    Hs256,
+    /// Ed25519 signatures (JWT EdDSA).
+    Ed25519,
+}
+
+impl From<AlgArg> for gammity_config::model::SigningAlg {
+    fn from(a: AlgArg) -> Self {
+        match a {
+            AlgArg::Hs256 => Self::Hs256,
+            AlgArg::Ed25519 => Self::Ed25519,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -560,6 +634,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "gammity token create --name ci --role operator",
     ),
     (
+        "token sign",
+        "gammity token sign -c /etc/gammity/gammity.json --viewer user42 --stream news --ttl 3600 --max-streams 1",
+    ),
+    ("token keygen", "gammity token keygen --alg ed25519"),
+    (
+        "token rotate",
+        "sudo gammity token rotate -c /etc/gammity/gammity.json --overlap 86400",
+    ),
+    (
         "user",
         "sudo gammity user reset-password admin -c /etc/gammity/gammity.json",
     ),
@@ -598,6 +681,9 @@ const PAGES: &[(&str, &str)] = &[
     ("schema", gammity::docs::CONFIG),
     ("import", gammity::docs::IMPORT),
     ("token", gammity::docs::API_AUTH),
+    ("token sign", gammity::docs::VIEWER_TOKENS),
+    ("token keygen", gammity::docs::VIEWER_TOKENS),
+    ("token rotate", gammity::docs::VIEWER_TOKENS),
     ("user", gammity::docs::USERS),
     ("tls", gammity::docs::TLS),
     ("tls letsencrypt", gammity::docs::LETSENCRYPT),
@@ -975,6 +1061,43 @@ fn main() -> ExitCode {
         },
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
+            TokenCommand::Sign {
+                config,
+                backend,
+                viewer,
+                streams,
+                ttl,
+                ip,
+                max_streams,
+                bind_session,
+                jti,
+            } => report(cli::token::sign(&cli::token::SignOptions {
+                config,
+                backend,
+                request: gammity_api::dto::SignTokenRequest {
+                    viewer,
+                    streams: (!streams.is_empty()).then_some(streams),
+                    ttl_s: Some(ttl),
+                    ip,
+                    max_streams,
+                    bind_session: bind_session.then_some(true),
+                    jti,
+                },
+            })),
+            TokenCommand::Keygen { alg, kid } => {
+                report(cli::token::keygen(alg.into(), kid.as_deref()))
+            }
+            TokenCommand::Rotate {
+                config,
+                backend,
+                alg,
+                overlap,
+            } => report(cli::token::rotate(
+                &config,
+                backend.as_deref(),
+                alg.map(Into::into),
+                overlap,
+            )),
         },
         Command::User { command } => match command {
             UserCommand::ResetPassword { name, config } => {

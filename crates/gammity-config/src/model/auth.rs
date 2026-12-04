@@ -261,6 +261,9 @@ pub enum AuthBackend {
     Http(HttpAuthBackend),
     /// A fixed list of tokens and users in the config.
     Static(StaticAuthBackend),
+    /// Signed, expiring viewer tokens: middleware or a CMS signs a token with a key of this
+    /// backend and gammity checks it offline. See `docs/viewer-tokens.md`.
+    Signed(SignedAuthBackend),
 }
 
 impl AuthBackend {
@@ -270,6 +273,7 @@ impl AuthBackend {
         match self {
             Self::Http(b) => &b.id,
             Self::Static(b) => &b.id,
+            Self::Signed(b) => &b.id,
         }
     }
 
@@ -279,6 +283,7 @@ impl AuthBackend {
         match self {
             Self::Http(b) => b.recheck_s,
             Self::Static(b) => b.recheck_s,
+            Self::Signed(b) => b.recheck_s,
         }
     }
 }
@@ -435,4 +440,152 @@ pub struct StaticUser {
     /// Expiry as Unix time in seconds; from then on the user is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
+}
+
+/// Signing algorithm of a viewer token key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SigningAlg {
+    /// HMAC-SHA256 with a shared secret (JWT `HS256`): whoever signs also holds the secret.
+    #[default]
+    Hs256,
+    /// Ed25519 signatures (JWT `EdDSA`): gammity only needs the public key to check them.
+    Ed25519,
+}
+
+/// A key of a signed backend. Tokens name the key that signed them in their `kid` header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SigningKey {
+    /// Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend.
+    pub kid: String,
+    /// The algorithm of the key.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<SigningAlg>)]
+    pub alg: SigningAlg,
+    /// `hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).
+    /// `ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it
+    /// only checks tokens (set `public_key`); gammity cannot sign with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// `ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    /// When the key was created, Unix time in seconds (informational).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<u64>,
+    /// From this Unix time (seconds) the key no longer checks tokens: the end of the overlap
+    /// window after a rotation. Absent: the key stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire_at: Option<u64>,
+}
+
+/// What happens when a viewer opens more streams than its limit allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnViewerLimit {
+    /// The oldest sessions of the viewer end ("last one wins"), with the reason
+    /// `replaced_by_newer_session`.
+    #[default]
+    KillOldest,
+    /// The new session is refused (HTTP 429), the running ones go on.
+    Refuse,
+    /// The oldest sessions switch to `notice_stream` for `notice_s` seconds and then end
+    /// (HTTP-TS; other protocols end them as `kill_oldest` does).
+    Notice,
+}
+
+/// The per-viewer concurrent stream limit of a signed backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct ViewerLimits {
+    /// Most streams one viewer (the token's `sub`) may watch at the same time, over all
+    /// streams and protocols, for tokens without their own `max_streams` claim. `0`: no limit.
+    #[serde(skip_serializing_if = "is_default")]
+    pub max_streams: u32,
+    /// What happens when a viewer goes over the limit.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<OnViewerLimit>)]
+    pub on_limit: OnViewerLimit,
+    /// The stream a session over the limit switches to with `on_limit: "notice"` (for example
+    /// a looping file saying "You are watching on another device").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_stream: Option<String>,
+    /// How long the notice plays before the session ends, in seconds.
+    #[serde(skip_serializing_if = "d::notice_s::is")]
+    #[schemars(transform = d::notice_s::schema)]
+    #[schemars(range(min = 1, max = 86400))]
+    pub notice_s: u32,
+}
+
+impl Default for ViewerLimits {
+    fn default() -> Self {
+        Self {
+            max_streams: 0,
+            on_limit: OnViewerLimit::KillOldest,
+            notice_stream: None,
+            notice_s: d::notice_s::get(),
+        }
+    }
+}
+
+/// A signed backend: viewer tokens (JWT, `HS256` or `EdDSA`) signed with one of its keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SignedAuthBackend {
+    /// Unique backend id.
+    pub id: String,
+    /// The keys. New tokens are signed with the last key that can sign and is not retiring;
+    /// every key that is not retired checks tokens, so tokens signed before a rotation stay
+    /// valid until the old key's `retire_at`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<SigningKey>,
+    /// Revoked token ids (the `jti` claim): refused, and running sessions end at their next
+    /// re-check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked: Vec<String>,
+    /// Clock skew allowed on `exp` and `nbf`, in seconds.
+    #[serde(
+        default = "d::token_leeway_s::get",
+        skip_serializing_if = "d::token_leeway_s::is"
+    )]
+    #[schemars(transform = d::token_leeway_s::schema)]
+    #[schemars(range(max = 3600))]
+    pub leeway_s: u32,
+    /// Tokens must carry a viewer id (`sub`).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub require_viewer: bool,
+    /// End a running session when its token expires. When off, `exp` only limits when a
+    /// session may start.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub close_at_expiry: bool,
+    /// Seconds between re-checks of running sessions: a token that was revoked or whose key
+    /// retired ends them with `access_revoked` (0 = off).
+    #[serde(
+        default = "d::signed_recheck_s::get",
+        skip_serializing_if = "d::signed_recheck_s::is"
+    )]
+    #[schemars(transform = d::signed_recheck_s::schema)]
+    pub recheck_s: u32,
+    /// The per-viewer concurrent stream limit.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ViewerLimits>)]
+    pub limits: ViewerLimits,
+}
+
+impl SignedAuthBackend {
+    /// A backend with `id` and these keys, everything else at its default.
+    #[must_use]
+    pub fn new(id: impl Into<String>, keys: Vec<SigningKey>) -> Self {
+        Self {
+            id: id.into(),
+            keys,
+            revoked: Vec::new(),
+            leeway_s: d::token_leeway_s::get(),
+            require_viewer: false,
+            close_at_expiry: false,
+            recheck_s: d::signed_recheck_s::get(),
+            limits: ViewerLimits::default(),
+        }
+    }
 }

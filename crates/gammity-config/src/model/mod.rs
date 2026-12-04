@@ -43,8 +43,9 @@ pub use adapter::{
     UnicablePosition, parse_hex_command,
 };
 pub use auth::{
-    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
-    PlayRequire, Require2fa, Role, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp,
+    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend,
+    OnViewerLimit, PlayPolicy, PlayRequire, Require2fa, Role, SignedAuthBackend, SigningAlg,
+    SigningKey, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp, ViewerLimits,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble,

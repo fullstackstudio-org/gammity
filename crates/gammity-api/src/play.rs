@@ -31,10 +31,11 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Cidr;
-use gammity_core::access::{AccessProtocol, AccessRequest, supervise};
+use gammity_core::access::{AccessProtocol, AccessRequest, NoticeTarget, OnLimit, supervise};
 use gammity_core::session::sanitize_query;
 use gammity_core::{SessionError, SupervisorView};
 use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
+use gammity_ts::SourceSwitch;
 
 use crate::auth::AuthState;
 
@@ -423,7 +424,19 @@ async fn serve_once(
         },
     ) {
         Ok(client) => {
-            // `max_duration` and the backend's periodic re-checks.
+            // A session the per-viewer limit may switch to a notice stream says so before the
+            // limit is enforced, so a later session of the same viewer can switch it.
+            let notice = decision
+                .grant
+                .as_ref()
+                .and_then(|g| g.limit.as_ref())
+                .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some())
+                .then(|| NoticeSwitch {
+                    requests: client.session().notice_requests(),
+                    sessions: state.registry.sessions().clone(),
+                    splice: SourceSwitch::new(),
+                });
+            // `max_duration`, the backend's periodic re-checks and the per-viewer limit.
             supervise(
                 state.registry.sessions().access(),
                 &access,
@@ -431,8 +444,9 @@ async fn serve_once(
                 client.session(),
             );
             Some(ts_response(Body::from_stream(ClientBody {
-                inner: client,
+                inner: Source::Client(client),
                 ended: false,
+                notice,
             })))
         }
         Err(SessionError::Full(_)) => Some(unavailable("too many clients")),
@@ -557,8 +571,59 @@ fn ts_response(body: Body) -> Response {
 
 /// The response body of one client: the output's queue, as a stream of byte chunks.
 struct ClientBody {
-    inner: ClientStream,
+    inner: Source,
     ended: bool,
+    /// Set for a session the per-viewer limit may switch to a notice stream.
+    notice: Option<NoticeSwitch>,
+}
+
+/// Where the body's data comes from.
+enum Source {
+    /// The client's own session on the stream it asked for.
+    Client(ClientStream),
+    /// After a switch: a session of the notice stream on the same connection.
+    Notice(gammity_output::notice::NoticeTs),
+}
+
+/// What a body needs to switch its connection to a notice stream (`on_limit: "notice"`).
+struct NoticeSwitch {
+    requests: tokio::sync::watch::Receiver<Option<NoticeTarget>>,
+    sessions: gammity_core::SessionRegistry,
+    /// Keeps the connection one continuous stream across the switch.
+    splice: SourceSwitch,
+}
+
+impl ClientBody {
+    /// Switches the connection to the notice stream: a session of that stream (the same
+    /// client, not counted for the limit) takes over, the old session ends with
+    /// `replaced_by_newer_session`. Without the notice stream on air the old session just ends.
+    fn switch_to_notice(&mut self, target: &NoticeTarget) {
+        let Source::Client(client) = &self.inner else {
+            return;
+        };
+        let old = Arc::clone(client.session());
+        let Some(n) = self.notice.as_mut() else {
+            return;
+        };
+        if let Some(feed) = gammity_output::notice::switch(&n.sessions, &old, target) {
+            n.splice.switch();
+            self.inner = Source::Notice(feed);
+        }
+    }
+
+    fn poll_source(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        match &mut self.inner {
+            Source::Client(c) => c.poll_next_chunk(cx),
+            Source::Notice(feed) => feed.poll_chunk(cx),
+        }
+    }
+
+    fn abort_reason(&self) -> Option<String> {
+        match &self.inner {
+            Source::Client(c) => c.abort_reason().map(str::to_owned),
+            Source::Notice(feed) => feed.abort_reason(),
+        }
+    }
 }
 
 impl futures_core::Stream for ClientBody {
@@ -568,14 +633,33 @@ impl futures_core::Stream for ClientBody {
         if self.ended {
             return Poll::Ready(None);
         }
-        match self.inner.poll_next_chunk(cx) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(bytes))),
+        // The per-viewer limit picked this session for the notice stream. Checked whenever
+        // the body is polled, which the stream's data does many times a second.
+        let target = self.notice.as_mut().and_then(|n| {
+            n.requests
+                .has_changed()
+                .unwrap_or(false)
+                .then(|| n.requests.borrow_and_update().clone())
+                .flatten()
+        });
+        if let Some(target) = target {
+            self.switch_to_notice(&target);
+        }
+        match self.poll_source(cx) {
+            Poll::Ready(Some(bytes)) => match self.notice.as_mut() {
+                Some(n) => {
+                    let mut data = bytes.to_vec();
+                    n.splice.process(&mut data);
+                    Poll::Ready(Some(Ok(Bytes::from(data))))
+                }
+                None => Poll::Ready(Some(Ok(bytes))),
+            },
             Poll::Ready(None) => {
                 self.ended = true;
                 // A client that was thrown out gets an error, so the connection is dropped
                 // instead of finished politely (it is not reading anyway).
-                match self.inner.abort_reason() {
-                    Some(reason) => Poll::Ready(Some(Err(io::Error::other(reason.to_owned())))),
+                match self.abort_reason() {
+                    Some(reason) => Poll::Ready(Some(Err(io::Error::other(reason)))),
                     None => Poll::Ready(None),
                 }
             }

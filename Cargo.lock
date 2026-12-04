@@ -1057,6 +1057,7 @@ name = "gammity-config"
 version = "0.8.1"
 dependencies = [
  "arc-swap",
+ "data-encoding",
  "jiff",
  "notify",
  "proptest",
