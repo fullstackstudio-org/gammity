@@ -98,7 +98,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    min-width: min(480px, 80vw);
+    min-width: min(420px, 80vw);
   }
   .review p {
     margin: 0;

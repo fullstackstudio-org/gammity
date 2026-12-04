@@ -10,6 +10,7 @@
   import { live } from '../live.svelte';
   import { addSource, copyChoices, sourceIdFromUrl, sourceIds, templateChoices, type NewSource } from '../provisionview';
   import { ID_PATTERN } from '../ids';
+  import { rememberMade } from '../form/madesecrets';
   import SecretInput from '../form/SecretInput.svelte';
   import MoreOptions from '../form/MoreOptions.svelte';
   import Modal from './Modal.svelte';
@@ -64,6 +65,21 @@
       error = null;
       touched = false;
     });
+    // A signing secret is made in the background; it is shown once under More options.
+    let alive = true;
+    api
+      .post<{ secret: string }>('/secrets/generate', { format: 'token' })
+      .then((r) => {
+        if (!alive || !open) return;
+        rememberMade(r.secret);
+        secret = r.secret;
+      })
+      .catch(() => {
+        /* saved without one; the field under More options can still make one */
+      });
+    return () => {
+      alive = false;
+    };
   });
 
   const urlOk = $derived(/^https?:\/\/[^\s/]+\S*$/i.test(url.trim()));
@@ -211,7 +227,7 @@
         <div class="f">
           <label class="lbl" for="{uid}-secret">Signing secret</label>
           <SecretInput bind:value={secret} id="{uid}-secret" label="signing secret" />
-          <p class="hint">Optional. Every request is signed with it so the hook can tell it comes from gammity.</p>
+          <p class="hint">Made for you. Every request is signed with it so the hook can tell it comes from gammity. Shown once: copy it now.</p>
         </div>
       </div>
     </MoreOptions>
@@ -231,7 +247,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    min-width: min(460px, 80vw);
+    min-width: min(420px, 80vw);
   }
   .more {
     display: flex;

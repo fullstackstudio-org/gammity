@@ -115,6 +115,9 @@ test('a source is added against a mocked hook, two of three new channels are app
   // The file has the hook, the template and the source, saved in one write.
   const saved = configInFile();
   expect(saved.hooks.endpoints.find((e: { id: string }) => e.id === `${SOURCE}-channels`)).toMatchObject({ type: 'source_discover', url: hookUrl });
+  // The signing secret was made in the background.
+  const secret = saved.hooks.endpoints.find((e: { id: string }) => e.id === `${SOURCE}-channels`).secret;
+  expect(typeof secret === "string" && secret.length >= 16 && secret !== "***").toBe(true);
   expect(saved.provisioning.sources[0]).toMatchObject({ id: SOURCE, type: 'discover', hook: `${SOURCE}-channels`, template: TEMPLATE, apply: 'review' });
 
   // Tick two, apply: the plan is shown first.
