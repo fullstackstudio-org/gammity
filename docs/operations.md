@@ -901,14 +901,19 @@ kept per browser.
 
 ## Several servers in one dashboard
 
-`ui.servers` lists other gammity instances. The dashboard then shows a server switcher in the page header and a Servers item in the rail; choosing a
-server makes every page show that server, talking to its API directly with an API token. "All servers…" in the
-switcher opens a page with every server's streams online, errors, sessions, version and uptime.
+A server that is a **managed** node (or a node with dashboard access, see [nodes.md](nodes.md#dashboard-access)) is
+opened from this dashboard. The dashboard then shows a server switcher in the page header; choosing a server makes
+every page show that server, talking to its API directly with an API token. The Nodes list shows each of them with its
+streams online, errors, sessions, version and uptime. Add one with **Nodes, Add node, Managed** (an address and a token).
 
 ```json
-"ui": { "servers": [
-  { "name": "Studio 2", "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" } ] }
+"nodes": [
+  { "id": "studio-2", "relation": "managed", "name": "Studio 2",
+    "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" } ]
 ```
+
+`ui.servers` (`{ "name", "url", "token" }`) is the older spelling of the same and still works. Any upstream, downstream
+or neighbor gets the same by a `manage` object (`url`, `token`, `name`) on its entry.
 
 On the remote server (Studio 2):
 
@@ -925,7 +930,7 @@ On the remote server (Studio 2):
   browser keeps it in memory; operators and observers never see it (a token works for whoever holds it, with its
   role on the remote server). An operator or observer (or anyone, for a server without a token in the config) can
   paste a token of their own, which stays in that browser tab and goes only to that server.
-- The "All servers" page needs no token in the browser: the local server asks each remote server itself.
+- The summary on the Nodes list needs no token in the browser: the local server asks each remote server itself.
 - Login, users and the server list always stay on the local server. On a remote server the dashboard allows what
   the token's role allows there.
 - The dashboard's Content-Security-Policy admits exactly the configured server origins (and their `ws(s)://`

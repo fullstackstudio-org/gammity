@@ -5,28 +5,43 @@
     "listeners": [
       { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
       { "bind": "0.0.0.0:8100", "roles": ["play"] },
-      { "bind": "10.0.0.11:8443", "roles": ["cluster"] }
+      { "bind": "192.0.2.11:8443", "roles": ["cluster"] }
     ]
   },
   "cluster": {
     "id": "ingest-1",
     "secret": "${env:GAMMITY_CLUSTER_SECRET}",
     "allow_plaintext": true,
-    "nodes": [
-      { "id": "ingest-1", "url": "http://10.0.0.11:8443", "roles": ["controller", "ingest"], "zone": "ams" },
-      { "id": "gpu-1", "url": "http://10.0.0.21:8443", "roles": ["controller", "transcode"] },
-      {
-        "id": "edge-1",
-        "url": "http://10.0.0.31:8443",
-        "play_url": "https://edge1.example.net",
-        "roles": ["controller", "deliver", "dvr"],
-        "capacity": { "mbps_out": 8000, "sessions": 20000 }
-      }
-    ],
+    "sync": { "share": ["epg.sources", "transcode_profiles"] },
     "groups": [
       { "id": "ingest", "nodes": ["ingest-1"], "roles": ["ingest"] },
       { "id": "gpu", "nodes": ["gpu-1"], "roles": ["transcode"] },
       { "id": "edge", "nodes": ["edge-1"], "roles": ["deliver", "dvr"] }
     ]
-  }
+  },
+  "nodes": [
+    {
+      "id": "ingest-1",
+      "relation": "neighbor",
+      "url": "http://192.0.2.11:8443",
+      "roles": ["controller", "ingest"],
+      "zone": "ams"
+    },
+    {
+      "id": "gpu-1",
+      "relation": "neighbor",
+      "url": "http://192.0.2.21:8443",
+      "roles": ["controller", "transcode"]
+    },
+    {
+      "id": "edge-1",
+      "relation": "neighbor",
+      "url": "http://192.0.2.31:8443",
+      "play_url": "https://edge1.example.net",
+      "roles": ["controller", "deliver", "dvr"],
+      "capacity": { "mbps_out": 8000, "sessions": 20000 },
+      "dvr": { "retention_h": 168, "fallback": "proxy" },
+      "manage": { "url": "https://edge1.example.net:8000", "token": "${env:GAMMITY_TOKEN_EDGE_1}" }
+    }
+  ]
 }

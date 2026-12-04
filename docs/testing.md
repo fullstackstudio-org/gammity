@@ -80,7 +80,7 @@ order, flows, filters, click-through, aggregation when zoomed out), the previewe
 `ui/test/cluster.test.ts` (`npm run test:unit`). Run the browser test with
 `cd ui && npx playwright install chromium && npx playwright test e2e/cluster.spec.ts` (it rebuilds `gammity` first,
 which embeds `ui/dist`: run `npm run build` before). Not covered by it: the four-process harness (`cargo test -p
-gammity --test cluster`) drives the real endpoints; open the Cluster page of one of its nodes for a manual smoke test.
+gammity --test cluster`) drives the real endpoints; open the Nodes page of one of its nodes for a manual smoke test.
 
 ### On the Linux VM
 
@@ -632,10 +632,10 @@ the same with two config files (test keys only, nothing real):
    `admin`, no `link` section, and `settings.dvr` with a free-space limit that suits the machine.
 2. `gammity run -c origin.json` and `gammity run -c edge.json` in two terminals; open `http://127.0.0.1:18001` and
    `http://127.0.0.1:18011` in two browser windows.
-3. Origin, Settings, Link & cluster: Add a peer `edge-1`, Generate key, Save, confirm the review. Copy the details
-   from the hand-over, with the address `http://127.0.0.1:18002`.
-4. Edge, Settings, Link & cluster: Add an upstream `origin` with that address, `edge-1` and the key; Advanced, Allow
-   plain HTTP; Save & test. Expect "test passed", the upstream `Connected`, the origin's peer `Not pulling`.
+3. Origin, Nodes, Add node, Downstream: name it `edge-1`, address `http://127.0.0.1:18002`, Allow plain HTTP; finish the
+   wizard and copy the join code.
+4. Edge, Nodes, Add node, Upstream: paste the code (Allow plain HTTP here too). Expect the test to pass, the upstream
+   `Connected` and the origin's downstream `Not pulling`.
 5. Edge, Streams, New stream, Other gammity servers: pick `ch1` and create the stream. Expect it on air, the origin's
    peer `Pulling 1 stream` with a bit rate and the edge's input `Running`, and on the edge's stream page the input with
    its provider, "keyframes every ... on demand" and the guide, preview and archive marked **from link**.

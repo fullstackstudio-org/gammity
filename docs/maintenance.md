@@ -3,7 +3,7 @@
 Before you update, reboot or repair a server of a cluster, put it in **maintenance**. Everything that depends on it
 moves away calmly, without a gap on air, and nothing comes back to it until maintenance ends.
 
-On the Cluster page (`#/cluster`, Nodes) every node has a **Maintenance** action. The confirmation says what will
+On the Nodes page (`#/nodes`) every neighbor has a **Maintenance** action (the row and the page of the node). The confirmation says what will
 happen: how many streams on the other nodes take their input from this node, how many of them will switch to their
 next input, and how many cannot (they have no other input) and stay on it. While a node is in maintenance it carries
 a **Maintenance** badge, its row shows the progress ("Moved 8 of 12 streams, 2 moving") and the streams that cannot

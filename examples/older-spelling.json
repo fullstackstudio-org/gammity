@@ -1,0 +1,50 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8100", "roles": ["play"] },
+      { "bind": "192.0.2.11:8443", "roles": ["cluster", "link"] }
+    ],
+    "cors_origins": ["https://dash.example.net"]
+  },
+  "link": {
+    "id": "ingest-1",
+    "peers": [
+      {
+        "id": "partner",
+        "key": "${env:GAMMITY_LINK_KEY_PARTNER}",
+        "streams": { "categories": ["news"] },
+        "share": ["ts", "meta", "epg"],
+        "max_streams": 20
+      }
+    ],
+    "upstreams": [
+      {
+        "id": "origin-ams",
+        "url": "https://origin-ams.example.net:8443",
+        "peer": "ingest-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}"
+      }
+    ],
+    "mirrors": [{ "id": "origin-news", "from": ["origin-ams"], "include": { "categories": ["news"] } }]
+  },
+  "cluster": {
+    "id": "ingest-1",
+    "secret": "${env:GAMMITY_CLUSTER_SECRET}",
+    "allow_plaintext": true,
+    "nodes": [
+      { "id": "ingest-1", "url": "http://192.0.2.11:8443", "roles": ["controller", "ingest"], "zone": "ams" },
+      { "id": "edge-1", "url": "http://192.0.2.31:8443", "play_url": "https://edge1.example.net", "roles": ["deliver", "dvr"] }
+    ],
+    "groups": [
+      { "id": "edge", "nodes": ["edge-1"], "roles": ["deliver", "dvr"] }
+    ]
+  },
+  "ui": {
+    "servers": [
+      { "name": "Studio 2", "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" }
+    ]
+  }
+}
