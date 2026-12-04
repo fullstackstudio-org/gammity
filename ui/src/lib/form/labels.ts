@@ -448,6 +448,14 @@ export const KEY_LABELS: Record<string, string> = {
   transcoder: 'Transcoded stream',
   out_language: 'Language of the output',
   out_pid: 'PID of the output',
+  // Provisioning sources (the Provisioning page; the config file and Backup show the raw keys)
+  apply: 'New and changed channels',
+  fields: 'What the provider decides',
+  id_prefix: 'Start of the stream ids',
+  ignore: 'Channels to ignore',
+  max_missing_pct: 'Stop automatic changes when more than this many channels go',
+  on_missing: 'When a channel is no longer in the list',
+  missing: 'Channel gone from the list',
 };
 
 /** What one entry of a list of objects is called on its add button ("Add a rule"), by path. */
@@ -577,6 +585,10 @@ export const ENUM_WORDS: Record<string, string> = {
   digital_devices: 'Digital Devices', tbs: 'TBS', hides: 'HiDes', network: 'Network', self: 'This server', keep_last: 'Keep sending the last input',
   active: 'Automatic, with return', passive: 'Automatic, in turn', active_only: 'Only while active', on_demand: 'On demand',
   caller: 'Caller', listener: 'Listener', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
+  // Provisioning sources
+  review: 'Wait for my review', discover: 'A list of channels from a hook', disable: 'Turn its stream off', remove: 'Remove its stream', keep: 'Leave its stream alone',
+  name: 'Name', category: 'Category', logo: 'Logo', tvg_id: 'Guide id', inputs: 'Inputs', description: 'Description', tags: 'Tags', service_name: 'Service name', provider: 'Provider',
+  provisioning_pending: 'A provisioning source waits for review',
 };
 /** The word of an enum option: the setting's own, else the general one; undefined when there is none. */
 export const enumWord = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value] ?? ENUM_WORDS[value];

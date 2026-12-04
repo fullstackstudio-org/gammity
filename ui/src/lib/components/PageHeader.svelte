@@ -55,6 +55,7 @@
       case '/multiplexes':
       case '/transcoders':
       case '/media':
+      case '/provisioning':
         return { label: 'Streams sections', tabs: streamsTabs(router.path, transcodersTabShown(live.configRaw), multiplexesTabShown(live.configRaw)) };
       case '/sessions':
         return { label: 'Sessions sections', tabs: sessionsTabs(router.sessionsTab) };
