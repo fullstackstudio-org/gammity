@@ -38,7 +38,8 @@ use gammity_core::repeat::RepeatedFailure;
 use gammity_core::rtmp_play::RtmpPlayRegistry;
 use gammity_core::stats::Counter;
 use gammity_core::{
-    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus,
+    AddressGuard, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId,
+    OutputResolveGate, OutputResolveKind, OutputResolveOutcome, OutputStatus, ResolveReport,
     SessionRegistry, StreamId,
 };
 use gammity_rtmp::{ClientConfig, ClientRole, ClientSession, RtmpUrl, SessionEvent, VideoCodec};
@@ -48,6 +49,7 @@ use tokio::time::MissedTickBehavior;
 
 use self::convert::{Converter, Readiness, Tag};
 use crate::OutputBuildError;
+use crate::resolve::{Asked, CallerResolving, PushBinding, allowed_addrs};
 
 /// Longest TCP connect and TLS handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,9 +96,19 @@ pub struct RtmpOutputStats {
     /// SCTE-35 cue points sent (to the server, or to the players).
     pub cue_points: Counter,
     last_error: Mutex<Option<String>>,
+    resolve: Mutex<Option<Arc<ResolveReport>>>,
 }
 
 impl RtmpOutputStats {
+    /// The `output.resolve` state of an output bound to a hook (`resolve`), for the status.
+    #[must_use]
+    pub fn resolve_report(&self) -> Option<Arc<ResolveReport>> {
+        self.resolve
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Why the last attempt or connection failed (the key is not in it).
     #[must_use]
     pub fn last_error(&self) -> Option<String> {
@@ -129,6 +141,8 @@ pub struct RtmpOutputFactory {
     stream: StreamId,
     output: OutputId,
     stats: Arc<RtmpOutputStats>,
+    /// The hook binding of a push output with `resolve` (see [`Self::with_resolve`]).
+    binding: Option<Arc<PushBinding>>,
 }
 
 impl RtmpOutputFactory {
@@ -181,7 +195,37 @@ impl RtmpOutputFactory {
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             stats: Arc::new(RtmpOutputStats::default()),
+            binding: None,
         })
+    }
+
+    /// Binds a push output to its `resolve` hook (`output.resolve`) through `gate`: every
+    /// connection attempt asks for the address and the stream key. Nothing without `resolve`
+    /// (or in listener mode).
+    #[must_use]
+    pub fn with_resolve(mut self, gate: &OutputResolveGate) -> Self {
+        self.binding = self
+            .cfg
+            .resolve
+            .as_ref()
+            .filter(|_| self.url.is_some())
+            .map(|r| {
+                PushBinding::new(
+                    gate,
+                    self.stream.as_str(),
+                    self.output.as_str(),
+                    r,
+                    OutputResolveKind::Rtmp,
+                    &self.cfg.url,
+                )
+            });
+        *self
+            .stats
+            .resolve
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.binding.as_ref().map(|b| b.report());
+        self
     }
 
     /// Listener mode: registers the play name in `registry` while the output runs and
@@ -236,6 +280,7 @@ impl OutputFactory for RtmpOutputFactory {
             stream: self.stream.clone(),
             output: self.output.clone(),
             stats: Arc::clone(&self.stats),
+            binding: self.binding.clone(),
         }))
     }
 }
@@ -273,6 +318,33 @@ struct RtmpOutputTask {
     stream: StreamId,
     output: OutputId,
     stats: Arc<RtmpOutputStats>,
+    binding: Option<Arc<PushBinding>>,
+}
+
+/// Where one connection attempt goes.
+#[derive(Debug)]
+struct Target {
+    /// The server, application and stream name (with the key: never log it).
+    url: RtmpUrl,
+    /// Set for an answer of the hook: the addresses its guard allows are the only ones
+    /// connected to.
+    guard: Option<AddressGuard>,
+}
+
+/// Why an attempt failed before the publish started.
+struct Failed {
+    reason: String,
+    /// The server refused the `connect` or the `publish`: the credentials may be stale.
+    refused: bool,
+}
+
+impl From<String> for Failed {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            refused: false,
+        }
+    }
 }
 
 /// A byte stream to the server: TCP or TLS over TCP.
@@ -287,6 +359,9 @@ enum End {
     Unsupported,
     /// The connection was lost; `carried` tells whether it delivered frames.
     Lost { reason: String, carried: bool },
+    /// The server stopped the publish (`onStatus` rejected): like `Lost`, and the key may be
+    /// stale.
+    Refused { reason: String, carried: bool },
     /// The send gate stayed closed for [`SESSION_STOP`]: the publish was ended on purpose.
     Gated,
 }
@@ -298,8 +373,12 @@ impl Output for RtmpOutputTask {
         let mut delay = self.base_delay;
         let mut repeated = RepeatedFailure::new();
         let mut connected_before = false;
-        // The server and application, for logs.
+        // The server and application, for logs (a resolved destination is never shown).
         let label = self.url.tc_url();
+        let mut resolving = self
+            .binding
+            .as_ref()
+            .map(|b| CallerResolving::new(Arc::clone(b)));
         loop {
             if !self.wait_for_stream(&mut ctx, &mut conv).await {
                 return Ok(());
@@ -320,15 +399,33 @@ impl Output for RtmpOutputTask {
                 }
             }
             ctx.set_status(OutputStatus::Starting);
+            // `output.resolve`: the hook decides where the next attempt goes.
+            let target = match resolving.as_mut() {
+                None => Ok(Target {
+                    url: self.url.clone(),
+                    guard: None,
+                }),
+                Some(r) => match r.next(&ctx.cancel, &ctx.gate).await {
+                    Asked::Cancelled => return Ok(()),
+                    // The gate closed meanwhile: wait for it again, nothing was used.
+                    Asked::Gated => continue,
+                    Asked::Outcome(outcome) => self.target_for(outcome),
+                },
+            };
             self.stats.attempts.inc();
             let codec = conv.video_codec();
-            let attempt = tokio::select! {
-                biased;
-                () = ctx.cancel.cancelled() => return Ok(()),
-                r = self.connect(codec) => r,
+            let attempt = match target {
+                Err(reason) => Err(Failed::from(reason)),
+                Ok(target) => tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Ok(()),
+                    r = self.connect(&target, codec) => r.map(|(io, session)| (io, session, target.url)),
+                },
             };
+            let mut carried_data = false;
+            let mut refused = false;
             let reason = match attempt {
-                Ok((io, session)) => {
+                Ok((io, session, url)) => {
                     tracing::info!(stream = %self.stream, output = %self.output, "RTMP output publishing to {label}");
                     self.stats.connections.inc();
                     if connected_before {
@@ -336,7 +433,10 @@ impl Output for RtmpOutputTask {
                     }
                     connected_before = true;
                     ctx.set_status(OutputStatus::Running);
-                    match self.publish(io, session, codec, &mut ctx, &mut conv).await {
+                    match self
+                        .publish(io, session, codec, &url, &mut ctx, &mut conv)
+                        .await
+                    {
                         End::Stop => return Ok(()),
                         End::Unsupported => continue,
                         End::Gated => {
@@ -345,6 +445,17 @@ impl Output for RtmpOutputTask {
                         }
                         End::Lost { reason, carried } => {
                             self.stats.disconnects.inc();
+                            carried_data = carried;
+                            if carried {
+                                delay = self.base_delay;
+                                repeated.clear();
+                            }
+                            reason
+                        }
+                        End::Refused { reason, carried } => {
+                            self.stats.disconnects.inc();
+                            carried_data = carried;
+                            refused = true;
                             if carried {
                                 delay = self.base_delay;
                                 repeated.clear();
@@ -353,8 +464,15 @@ impl Output for RtmpOutputTask {
                         }
                     }
                 }
-                Err(reason) => reason,
+                Err(failed) => {
+                    refused = failed.refused;
+                    failed.reason
+                }
             };
+            if let Some(r) = resolving.as_mut() {
+                // A refusal by the server has no status of its own.
+                r.ended(carried_data, refused.then_some(0));
+            }
             self.stats.set_error(&reason);
             if repeated.is_new(&reason) {
                 tracing::warn!(stream = %self.stream, output = %self.output, "RTMP output to {label} lost ({reason}), retrying in {delay:?}");
@@ -387,9 +505,49 @@ impl Output for RtmpOutputTask {
 }
 
 impl RtmpOutputTask {
-    /// Text from the server or the stack with the stream name (the key) taken out.
-    fn clean(&self, text: &str) -> String {
-        clean(self.url.stream.as_deref(), text)
+    /// The target of the next attempt for what the hook answered: its `url` (the configured
+    /// one without) and its `key` as the stream name. Without a `key` the answer's own url
+    /// names the stream; failing that the configured stream name stays, but only on the
+    /// configured host (`same_host`): another host never gets it.
+    fn target_for(&self, outcome: OutputResolveOutcome) -> Result<Target, String> {
+        let t = match outcome {
+            OutputResolveOutcome::Configured => {
+                return Ok(Target {
+                    url: self.url.clone(),
+                    guard: None,
+                });
+            }
+            OutputResolveOutcome::Unavailable { reason } => return Err(reason),
+            OutputResolveOutcome::Resolved(t) => t,
+        };
+        let (mut url, own_stream) = match &t.url {
+            Some(raw) => {
+                let url = RtmpUrl::parse(raw)
+                    .map_err(|_| "the hook gave an invalid address".to_owned())?;
+                let stream = url.stream.clone();
+                (url, stream)
+            }
+            None => (self.url.clone(), None),
+        };
+        let name = t
+            .key
+            .clone()
+            .or(own_stream)
+            .or_else(|| {
+                // The configured key only with the configured host.
+                (t.url.is_none() || t.same_host)
+                    .then(|| self.url.stream.clone())
+                    .flatten()
+            })
+            .filter(|n| !n.is_empty());
+        let Some(name) = name else {
+            return Err("the hook gave no stream key".to_owned());
+        };
+        url.stream = Some(name);
+        Ok(Target {
+            url,
+            guard: Some(t.guard),
+        })
     }
 
     /// Reads the stream until it has codecs RTMP can carry. Returns false when the output
@@ -432,16 +590,26 @@ impl RtmpOutputTask {
     /// names none (most servers that predate enhanced RTMP) is tried anyway.
     async fn connect(
         &self,
+        target: &Target,
         codec: Option<VideoCodec>,
-    ) -> Result<(Box<dyn Io>, ClientSession), String> {
-        let url = &self.url;
-        let tcp = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            TcpStream::connect((url.host.as_str(), url.port)),
-        )
-        .await
-        .map_err(|_| format!("connect timed out after {CONNECT_TIMEOUT:?}"))?
-        .map_err(|e| format!("connect failed: {e}"))?;
+    ) -> Result<(Box<dyn Io>, ClientSession), Failed> {
+        let url = &target.url;
+        let open = async {
+            match target.guard {
+                // A resolved target: only the addresses its guard allows.
+                Some(guard) => {
+                    let addrs = allowed_addrs(&url.host, url.port, guard)
+                        .await
+                        .map_err(std::io::Error::other)?;
+                    TcpStream::connect(&addrs[..]).await
+                }
+                None => TcpStream::connect((url.host.as_str(), url.port)).await,
+            }
+        };
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, open)
+            .await
+            .map_err(|_| format!("connect timed out after {CONNECT_TIMEOUT:?}"))?
+            .map_err(|e| format!("connect failed: {e}"))?;
         let _ = tcp.set_nodelay(true);
         let mut io: Box<dyn Io> = if url.tls {
             use rustls_platform_verifier::ConfigVerifierExt as _;
@@ -472,7 +640,7 @@ impl RtmpOutputTask {
                 if !out.is_empty() {
                     io.write_all(&out)
                         .await
-                        .map_err(|e| format!("write failed: {e}"))?;
+                        .map_err(|e| Failed::from(format!("write failed: {e}")))?;
                 }
                 while let Some(event) = session.poll_event() {
                     match event {
@@ -481,7 +649,10 @@ impl RtmpOutputTask {
                                 (enhanced, session.server_video_codecs())
                                 && !server.accepts(c.fourcc_str())
                             {
-                                return Err(self.clean(&not_accepted(c, &server.names())));
+                                return Err(Failed::from(clean(
+                                    url.stream.as_deref(),
+                                    &not_accepted(c, &server.names()),
+                                )));
                             }
                         }
                         SessionEvent::Publishing { .. } => return Ok(()),
@@ -497,7 +668,10 @@ impl RtmpOutputTask {
                                     c.name()
                                 ));
                             }
-                            return Err(self.clean(&reason));
+                            return Err(Failed {
+                                reason: clean(url.stream.as_deref(), &reason),
+                                refused: true,
+                            });
                         }
                         _ => {}
                     }
@@ -505,18 +679,22 @@ impl RtmpOutputTask {
                 let n = io
                     .read(&mut buf)
                     .await
-                    .map_err(|e| format!("read failed: {e}"))?;
+                    .map_err(|e| Failed::from(format!("read failed: {e}")))?;
                 if n == 0 {
-                    return Err("connection closed during the handshake".to_owned());
+                    return Err(Failed::from(
+                        "connection closed during the handshake".to_owned(),
+                    ));
                 }
                 session
                     .push(&buf[..n])
-                    .map_err(|e| format!("protocol error: {e}"))?;
+                    .map_err(|e| Failed::from(format!("protocol error: {e}")))?;
             }
         };
         tokio::time::timeout(SETUP_TIMEOUT, setup)
             .await
-            .map_err(|_| "the server did not start the publish in time".to_owned())??;
+            .map_err(|_| {
+                Failed::from("the server did not start the publish in time".to_owned())
+            })??;
         Ok((io, session))
     }
 
@@ -526,6 +704,7 @@ impl RtmpOutputTask {
         io: Box<dyn Io>,
         mut session: ClientSession,
         codec: Option<VideoCodec>,
+        url: &RtmpUrl,
         ctx: &mut OutputCtx,
         conv: &mut Converter,
     ) -> End {
@@ -558,8 +737,8 @@ impl RtmpOutputTask {
                         }
                         while let Some(event) = session.poll_event() {
                             if let SessionEvent::Rejected { status } = event {
-                                let reason = self.clean(&format!("the server stopped the publish: {} {}", status.code, status.description));
-                                break 'conn End::Lost { reason, carried };
+                                let reason = clean(url.stream.as_deref(), &format!("the server stopped the publish: {} {}", status.code, status.description));
+                                break 'conn End::Refused { reason, carried };
                             }
                         }
                         enqueue(&mut pending, &session.take_output(), &mut last_progress);
@@ -687,6 +866,87 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()
+    }
+
+    fn task(url: &str, key: Option<&str>) -> RtmpOutputTask {
+        let mut cfg = serde_json::json!({ "id": "p", "url": url });
+        if let Some(key) = key {
+            cfg["key"] = key.into();
+        }
+        let cfg: RtmpOutput = serde_json::from_value(cfg).unwrap();
+        let factory = RtmpOutputFactory::new("s", &cfg).unwrap();
+        let mut url = factory.url.unwrap();
+        url.stream =
+            Some(key.map_or_else(|| url.stream.clone().unwrap_or_default(), str::to_owned));
+        RtmpOutputTask {
+            url,
+            cues: false,
+            base_delay: Duration::from_secs(1),
+            stream: StreamId::new("s"),
+            output: OutputId::new("p"),
+            stats: Arc::default(),
+            binding: None,
+        }
+    }
+
+    fn answer(url: Option<&str>, key: Option<&str>, same_host: bool) -> OutputResolveOutcome {
+        OutputResolveOutcome::Resolved(Arc::new(gammity_core::ResolvedPushTarget {
+            url: url.map(str::to_owned),
+            key: key.map(str::to_owned),
+            streamid: None,
+            passphrase: None,
+            headers: Vec::new(),
+            auth: None,
+            valid_until: None,
+            origin: gammity_core::TargetOrigin::Fresh,
+            guard: AddressGuard::any(),
+            same_host,
+        }))
+    }
+
+    #[test]
+    fn a_resolved_key_is_the_stream_name_and_the_configured_one_stays_on_its_host() {
+        let t = task("rtmp://a.example.net/live", Some("configured"));
+        let name = |o| t.target_for(o).unwrap().url.stream.unwrap();
+        // The key replaces the stream name, `name?query` included.
+        assert_eq!(name(answer(None, Some("k1?token=x"), true)), "k1?token=x");
+        // Without a key the configured one is kept on the configured host...
+        assert_eq!(name(answer(None, None, true)), "configured");
+        assert_eq!(
+            name(answer(Some("rtmp://a.example.net/other"), None, true)),
+            "configured"
+        );
+        // ...never on another one; the stream of the answer's own url counts there.
+        assert!(
+            t.target_for(answer(Some("rtmp://b.example.net/live"), None, false))
+                .is_err()
+        );
+        assert_eq!(
+            name(answer(Some("rtmp://b.example.net/live/own"), None, false)),
+            "own"
+        );
+        let other = t
+            .target_for(answer(
+                Some("rtmp://b.example.net:1936/live"),
+                Some("k2"),
+                false,
+            ))
+            .unwrap();
+        assert_eq!(
+            (other.url.host.as_str(), other.url.port),
+            ("b.example.net", 1936)
+        );
+        assert!(other.guard.is_some());
+        // A hook that has no destination fails the attempt with its reason.
+        let err = t
+            .target_for(OutputResolveOutcome::Unavailable {
+                reason: "hook down".into(),
+            })
+            .unwrap_err();
+        assert_eq!(err, "hook down");
+        // No opinion: the configured target, no guard.
+        let t = t.target_for(OutputResolveOutcome::Configured).unwrap();
+        assert!(t.guard.is_none());
     }
 
     #[test]

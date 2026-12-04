@@ -299,11 +299,13 @@ fn plain_factory(
         )?)),
         Output::Srt(o) => Ok(Arc::new(
             SrtOutputFactory::new(stream_id, o, play.sessions().clone())?
-                .with_shared_port(play.srt_shared().clone()),
+                .with_shared_port(play.srt_shared().clone())
+                .with_resolve(resolve),
         )),
         Output::Rtmp(o) => Ok(Arc::new(
             RtmpOutputFactory::new(stream_id, o)?
-                .with_play(play.rtmp().clone(), play.sessions().clone()),
+                .with_play(play.rtmp().clone(), play.sessions().clone())
+                .with_resolve(resolve),
         )),
         Output::Rtsp(o) => Ok(Arc::new(RtspOutputFactory::new(
             stream_id,

@@ -310,7 +310,6 @@ impl Drop for Refresh {
 /// # Errors
 ///
 /// A lookup failure, or "address not allowed" when the guard refuses every address.
-#[allow(dead_code)] // Used by the RTMP push and the SRT caller (task R2-5).
 pub(crate) async fn allowed_addrs(
     host: &str,
     port: u16,
