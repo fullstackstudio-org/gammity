@@ -1100,6 +1100,12 @@ export interface ClusterJobPending {
 
 /** One job and where it runs. */
 export interface ClusterJobView {
+  /** Why it got its node: `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`,
+   * `gpu_degraded` or `gpu_upgrade` (absent: adopted by a new controller). */
+  cause?: string | null;
+  /** A transcode ladder that asks for a GPU, as its node reports it: `gpu` (all of it on
+   * GPUs), `partial` (some renditions on the CPU) or `cpu` (all of it on the CPU). */
+  encoding?: string | null;
   /** Why it is exclusive (empty: it is not). */
   exclusive?: string[];
   /** The table generation in which it got that node. */
@@ -1166,7 +1172,8 @@ export interface ClusterLive {
 
 /** One job that moves. */
 export interface ClusterMove {
-  /** `placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`. */
+  /** `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`, `gpu_degraded` or
+   * `gpu_upgrade`. */
   cause: string;
   /** The node it leaves. */
   from?: string | null;
@@ -2925,6 +2932,10 @@ export interface JobReport {
   mbps?: number | null;
   /** Why the node cannot run it (`failed`). */
   reason?: string | null;
+  /** A transcode job whose ladder asks for a GPU encodes video on the CPU (no GPU had room
+   * when it started, or none is usable). The scheduler moves it once to a node where it
+   * fits on GPUs (`cluster.scheduler.gpu_upgrade`). */
+  software?: boolean;
   /** State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that
    * produces nothing exclusive on the node: no controller that sees it for `lease_ms`, or
    * the table took it away) or `failed` (the node cannot run it, see `reason`). */

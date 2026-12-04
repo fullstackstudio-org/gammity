@@ -83,6 +83,13 @@ All notable changes to gammity are documented in this file. The format is based 
   (`409 media_has_variants`: delete them first, they were made from the old content); a variant cannot be replaced
   (`409 media_is_variant`). A thumbnail address now carries `?v=` (the modified time of the file), so a replaced
   picture shows at once.
+- **Cluster: a ladder on the CPU moves to a GPU once one has room**: a transcode ladder the scheduler had to place on
+  the CPU (a GPU node that joined late after a cold start, or full GPUs) moves once, make-before-break, to a node where
+  the whole ladder fits on GPUs after that node has had the room for `cluster.scheduler.gpu_upgrade_after_s` (default
+  120 s). At most once per ladder in 10 minutes; ladders moved by hand, exclusive ones and those with
+  `placement.gpu_upgrade: false` stay; `cluster.scheduler.gpu_upgrade: false` switches it off. The jobs view shows where
+  a GPU ladder encodes and "Moved to GPU on n2", the event says the same (cause `gpu_upgrade`). Job reports carry
+  `software`. See [docs/gpu-upgrade.md](docs/gpu-upgrade.md).
 
 ### Changed
 
