@@ -1,0 +1,316 @@
+# Cluster alignment
+
+The same channel can run on several servers of a cluster, each with its own path to the source: a DVB server may be
+12 seconds behind another one, a CDN input 30 seconds behind both. A viewer or a balancer that moves from one server to
+another, or a failover from one server to the next, then sees a jump forward or a repeat.
+
+**Alignment** makes the servers you choose send the same picture of a channel at the same moment. Each server holds
+the channel back by what it needs and no more: the server that receives the content last plays it with the smallest
+delay you allow, every server that is ahead holds it for as much longer as it is ahead.
+
+```json
+{
+  "settings": { "align": { "min_s": 3, "max_s": 45 } },
+  "streams": [
+    { "id": "news", "align": {} },
+    { "id": "sport", "align": { "with": ["dvb-2", "cdn-1"], "min_s": 4, "max_s": 60, "retarget": "manual" } }
+  ]
+}
+```
+
+`align` on a stream turns it on; every key is optional and falls back to `settings.align`. The whole file is
+[examples/align.json](../examples/align.json) (documentation addresses only). Alignment needs a
+[cluster](cluster.md): a server that is alone in its set, or not in a cluster at all, plays with a plain fixed delay of
+`min_s` and says `alone`.
+
+## What it does
+
+A stream with `align` has a **playout buffer** at the end of its stream task, in front of everything that reads the
+stream: every output, the DVR and the pulls of other servers get the delayed stream. Because it sits behind the
+stages (descrambling, filtering, timestamps, program tables) it works for every input type, including a DVB adapter that
+several streams share.
+
+Every second the cluster's controller (the **decider**) talks to every member of an align set. It tells each member
+"the picture with this PTS goes out at this moment" (the **plan**) and reads back what the member sees: which
+keyframes arrived when, its buffer, its error against the plan. The members need no knowledge of each other; the
+buffer places each picture where the plan says, by content, so an outage, a switch of input, a late start and a
+change of the group's delay are all the same mechanism: wait for early content, skip content that is late, leave a gap
+where content is missing.
+
+Which servers belong together:
+
+- Servers share an **align key**: the stream id, unless `align.key` names another one (for node-local streams with
+  different ids).
+- `align.with` names the other servers and groups to align with, like `from` of a `gammity` input. Left out, every
+  server that runs the channel with `align` is in the set. Each server applies its own `min_s` and `max_s`; the
+  configs need not agree.
+- A server whose input on air pulls the channel from another member of the set (a `gammity` input) is downstream of
+  that member and cannot be aligned with it. It says `fed_by_member` and simply follows.
+
+## The minimum and the maximum
+
+Every server gets a **window** for its delay: from `min_s` (or the stable-mode delay of the input on air, when that is
+larger) up to `max_s`. The channel has a **lag** on each server: how much later than the earliest server it
+receives a given picture. A server whose lag is `L` and whose delay is `d` sends the picture `L + d` after the earliest
+server received it, so servers are aligned when `L + d` is the same on all of them. That common value is the group's
+**target** `T`, and each server's delay is `T - L`.
+
+Each server can follow the targets from `L + min` to `L + max`. The decider picks the smallest `T` that lies in as many
+of those ranges as possible, so the server that receives the content last buffers exactly its minimum and every other
+server buffers its minimum plus how far it is ahead.
+
+Worked example, `min_s` 3 and `max_s` 45: server DVB 2 has lag 0 s, DVB 1 has lag 12 s, the CDN server lag 30 s.
+
+| Server | Lag | Can follow `T` from | to | Delay at `T = 33 s` |
+| --- | --- | --- | --- | --- |
+| DVB 2 | 0 s | 3 s | 45 s | 33 s |
+| DVB 1 | 12 s | 15 s | 57 s | 21 s |
+| CDN | 30 s | 33 s | 75 s | 3 s |
+
+The smallest `T` all three can follow is 33 s, so DVB 2 buffers 33 s, DVB 1 21 s and the CDN server 3 s, and all three
+send the same picture at the same moment. Nobody buffers more than the alignment needs.
+
+A server that does not fit the chosen target is not hidden:
+
+- **Behind** (`too_far_behind`): the server receives the channel too late for the others to wait for it
+  (`T` is below `L + min`). It plays with its minimum and the state says by how many seconds it lacks.
+- **Ahead** (`max_reached`): the server would need more than its `max_s` to wait for the others (`T` is above
+  `L + max`). It buffers `max_s`, never more, and says how many seconds it would still need.
+
+Both rejoin by themselves when a later plan fits them. If the spread of the servers is larger than `max_s - min_s`, the
+decider keeps the largest group of servers that fit together; the others are reported, not silenced.
+
+**A buffer never exceeds `max_s`, on any server.** The one exception is a jump of the source's own clock of more than a
+second (an encoder restart): the buffer may briefly hold more to catch up in one step instead of dropping frames.
+
+### The target is sticky
+
+The target is not recomputed for every change; each move of it is visible to viewers (see below), so the rule that
+avoids moves is also the rule that keeps buffers.
+
+- While the current `T` fits as many servers as any other choice (tested with a margin of 250 ms), it stays. When the
+  latest server fails, leaves or becomes faster, the others keep their buffers; the server that returns with its old
+  lag fits again at once.
+- The last lag of a server that is away stays in the calculation (for 24 hours), so a restart of one server, or of the
+  whole cluster, lands on the same target.
+- With `retarget: auto` (the default) the target **rises by itself** when a server has been behind for `raise_after_s`
+  (60 s), a higher target fits more servers, and the target did not move in the last ten minutes. It never rises above
+  the smallest `max_s` of the servers that fit, so no server is asked for more than its maximum.
+- With `retarget: manual` the target never moves by itself.
+- The target **never falls by itself**. **Tighten** (stream page, the Alignment tab, `POST .../align/retarget`) computes
+  the smallest fitting target again for the servers that are present now, and moves the group to it.
+
+## What viewers see
+
+A transport stream cannot change its delay invisibly: raising the delay by x seconds is an x second pause, lowering it
+skips x seconds of content (stretching time would break receivers that lock on the PCR). That is why the target moves
+rarely, and why every move happens on **all members at the same picture and the same moment**:
+
+- A **rise** is a pause of the difference on every member, a **fall** (Tighten) is the same stretch skipped on every
+  member. The servers stay aligned with each other throughout; their viewers pause or skip together. The new target
+  holds from a picture 5 seconds ahead, so the change is planned, and the dashboard confirmation of Tighten names the
+  skip.
+- A **single server that deviates** (after an outage, a local input switch, a late start) is put back on the unchanged
+  group schedule by itself, with a wait or a skip at a keyframe. Nothing happens to the other servers.
+- **While a server starts** (the first alignment, a restart) it plays with its minimum until it has its plan, then
+  steps onto the schedule. Measured: a restarted server reported `aligned` 5.5 s after it was running again, but the
+  first keyframes it sent were about 175 ms off the other servers (see [Measured](#measured)).
+- Output timestamps stay continuous across every wait and skip (PCR, PTS, DTS and continuity counters are folded), so
+  receivers see a pause or a jump in content, not a timestamp error. This also means `processing.timestamps:
+  passthrough` is not kept through an aligned buffer (a validation warning says so).
+- During a gap in the input the program tables are repeated every 400 ms, so players keep the stream open.
+- Segments of HLS and DASH outputs are cut from the delayed stream; their numbers and cut points are still per
+  server, so only the moment of the content is aligned, not the segment names.
+
+## States and reasons
+
+The state of a stream on one server (`align.state` in the API, the first word on the stream page):
+
+| State | Meaning |
+| --- | --- |
+| `aligned` | On the plan, within `tolerance_ms` (100). |
+| `converging` | On a plan that fits, not within the tolerance yet: a step or the slow correction is under way. |
+| `behind` | Too late for the group: plays with its minimum. Reason `too_far_behind`, with the seconds it lacks. |
+| `ahead` | Too early for the group: holds its maximum. Reason `max_reached` (the seconds it would still need) or `byte_cap` (the `max_bitrate_mbps` cap leaves less room than the maximum). |
+| `alone` | Alone in its set, or no cluster: plays with its minimum. |
+| `no_plan` | No plan yet (a first start, or no decider): plays with its minimum. |
+| `different_source` | The content is not on the timeline of the plan (another encoder, a jump of the source). Reason `timeline_jump`. The server plays on without a step until the decider has a plan for the new timeline. |
+| `unsupported` | Stage 1 aligns video streams; a stream without video says `no_video`. |
+| `fed_by_member` | The input on air pulls the channel from another member of the set. |
+| `off` | `align` is off. |
+
+Next to the state the dashboard shows the delay, its distance to the target, the lag and the reason in words; every
+server of the set shows in a table (server, delay, lag, state). A member that did not answer the decider's last
+exchange shows as `absent`.
+
+`aligned` is within `tolerance_ms` of the plan. Steps at keyframes put a server on the plan exactly and a slow servo
+(`slew_ppm`, at most 200 ppm, so at most 0.2 ms per second) holds it there against oscillator drift; the servo is also
+what stops the buffer of a long-running channel from creeping empty or full. A server within the tolerance is not
+stepped, so with the default 100 ms two servers can be about 100 ms apart and both say `aligned`; for a tighter group
+lower `tolerance_ms` (see [Measured](#measured)).
+
+Events (see [alerts.md](alerts.md#events)): `align_lost` when a stream has been `behind`, `ahead`, `no_plan` or on
+`different_source` for 10 seconds, `align_restored` when it is back, and `align_retarget` when the decider moves the
+target. A stream that is `alone`, `off`, `unsupported` or `fed_by_member` never raises `align_lost`: those are
+deliberate setups, not faults.
+
+## Memory
+
+A server that is ahead holds the content for as long as it is ahead, so the buffer of a channel is `delay x bit
+rate`, bounded by `max_s x max_bitrate_mbps`. The fastest server of a set holds the whole spread for every channel:
+200 channels of 8 Mbit/s with a spread of 30 s is 6 GB on that server.
+
+- `max_bitrate_mbps` (default 20) is the cap of the bytes one channel's buffer may hold: where it leaves less room than
+  `max_s`, the buffer keeps within it, and the state is `ahead` with the reason `byte_cap`.
+- Validation estimates the worst case (`max_s` times `max_bitrate_mbps` per aligned stream) and warns on
+  `settings.align` when it is large next to what the machine has. Lower `max_s` for the channels that need no wide
+  window.
+- Defaults are 2 s and 30 s (1 to 60 and up to 120 are allowed). Raise `max_s` only as far as the real spread needs.
+
+## Stable mode and failover
+
+- **Stable mode** keeps its own buffer, in front of the failover, because that buffer is what hides a stalling source.
+  Its delay counts as the server's floor: the playout buffer adds only what the alignment still needs, so no second is
+  held twice. On an aligned stream an unwritten `stable.delay_s` follows `align.min_s` (but is at least 10 s, stable
+  mode's own default) and an unwritten `stable.max_delay_s` is twice that delay, kept below `align.max_s`. Written
+  values at or above `align.max_s` are errors. Changing
+  `align.min_s` or `align.max_s` can therefore restart a stable input, as a change of its own delay does. See
+  [inputs.md](inputs.md#stable-mode).
+- **Failover** between the inputs of one stream (see [failover.md](failover.md)) happens in front of the playout
+  buffer. A switch to an input that lags the first one is absorbed as a wait or a skip at the next keyframe, and the
+  server returns to the group schedule by itself. Making a failover invisible in the content itself is a later stage.
+- An **inline transcoder** is aligned on its input side: the stream in front of it carries `align`, and `align` on a
+  rendition stream is a validation error pointing at the source. Renditions of different servers then differ by the
+  difference in encoder latency, which is not corrected.
+- An `hls` input without `stable` on an aligned stream with `min_s` below 10 gets a warning, because HLS arrives in
+  bursts and the buffer can run dry between segments.
+- `align` on an on-demand stream is allowed, with a warning: its first byte comes one delay after the start.
+
+## Clocks
+
+Alignment does not use the wall clock, so NTP is not needed for it (it stays needed for signatures, logs and the DVR
+index). Every exchange between the decider and a member carries both servers' cluster clocks in microseconds. The
+decider keeps, per member, the offset of the exchange with the smallest round trip of the last 32 (the NTP method),
+accurate to half that round trip: well under a millisecond on a LAN, a few milliseconds between sites. Lags are
+converted with that offset and plans are converted back with the same offset. Drift is estimated from the older and the
+newer half of the last minutes, and a step of a clock is detected and refitted.
+
+A member whose best round trip is above 100 ms is still aligned but shown with the bound of its clock error
+(`clock_uncertain_ms`, a mark above 100 ms on the Alignment tab). The error against the plan is reported
+(`error_ms`), not promised.
+
+## What the cluster remembers
+
+- **Plans are fenced by the controller's term.** A member answers only the controller it believes in, in that term.
+- **A member that hears no decider keeps its plan.** Every server plays at the rate of the same source, so alignment
+  holds for hours. After ten minutes without a plan for a stream, it holds the delay it has.
+- **A new controller moves nothing.** It adopts the plan that most aligned members apply and rebuilds the targets from
+  what the members report; the sticky target and the last lags survive.
+- **Members persist the last plan and the lag table** in `<data_dir>/align/plans.json` (mode `0600`), written at most
+  once a minute and on a clean shutdown. A killed process can lose up to a minute of changes; the server then takes
+  the plan from the decider again.
+- **Mixed versions.** The exchange is one new signed route, `POST /cluster/v1/align/exchange`. A node that answers 404
+  is `unsupported`, left out of every set and retried after 30 seconds; upgrading it brings it in without a restart of
+  the others. Nothing else in the cluster protocol changed.
+- **Enabling or disabling `align` restarts the stream** (inserting a buffer is a pause anyway). Changing its values
+  (`min_s`, `max_s`, `with`, `key`, `retarget` and the advanced ones) applies live.
+
+## Settings
+
+`streams[].align` (its presence turns alignment on) and `settings.align` (defaults for every aligned stream, without
+`with` and `key`; shareable through the cluster's shared configuration as `settings.align`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `with` | empty | Nodes and groups to align with. Empty: every server that runs the channel with `align`. This server's own id is ignored. |
+| `key` | the stream id | Channels with the same key are the same channel. |
+| `min_s` | 2 (1 to 60) | The delay of the server that receives the channel last. |
+| `max_s` | 30 (`min_s` + 1 to 120) | The most any server holds the channel to wait for the others. |
+| `retarget` | `auto` | `auto`: the target may rise for a server that stays behind. `manual`: only on request. |
+| `max_bitrate_mbps` | 20 (1 to 200) | Memory bound of the buffer. |
+| `tolerance_ms` | 100 (50 to 2000) | Within this of the plan a server counts as aligned. |
+| `slew_ppm` | 200 (0 to 20000) | Limit of the correction that holds a server on the plan. |
+| `raise_after_s` | 60 (10 to 3600) | How long a server must be behind before the target rises. |
+
+Validation errors: ranges, `with` naming something that is no node or group (or a link upstream), `align` on a
+rendition stream, `max_s` not above `min_s`, a stable delay at or above `max_s`. Warnings: `with` that names no other
+server, no `cluster` section, on-demand, a bursty `hls` input, passthrough timestamps, a hot-standby pair (alignment
+has no effect there yet) and the memory estimate.
+
+## In the dashboard
+
+- **The stream page**, tab Cluster: the section **Align across servers**: one switch, **Align with** (all servers that
+  run this channel, or a pick of servers and groups), **Shortest delay** and **Longest delay** with the plain
+  explanation of who gets which, the rest under More options, and under it the live line (state, delay, distance to the
+  target, the reason in words) and the table of the servers of the set. **Tighten** asks first and names the skip.
+- **The streams list**: the bulk recipe **Align across servers** turns alignment on, changes the values or turns it
+  off for a selection.
+- **Settings, Link & cluster**: the group **Alignment defaults** (under More options).
+- **Nodes, Alignment**: every aligned channel of the cluster in one table (aligned count such as "3 of 3", target,
+  spread, worst error), a row opens the servers of the channel, a filter for the channels that are not aligned, bulk
+  **Tighten** for a selection and the clock bound of every server. A note names servers that run an older version
+  and do not know alignment yet.
+
+![The Alignment tab under Nodes](images/dashboard/cluster-alignment.png)
+
+See [dashboard.md](dashboard.md#alignment) for the screens.
+
+## API, metrics and events
+
+`GET /api/v1/streams/{id}/status` gains an `align` block, `GET /api/v1/streams/{id}/align` gives the whole set,
+`GET /api/v1/cluster/align` every set the server knows, and `POST .../align/retarget` (`tighten` or `fit`) is for
+operators and above, audited and forwarded to the decider. A WebSocket topic `align` carries the same as the Alignment
+tab shows. The full description is in [api.md](api.md#cluster-alignment); the metric families
+(`gammity_stream_align_*`, `gammity_cluster_align_clock_bound_seconds`) are in
+[operations.md](operations.md#prometheus-metrics-get-metrics).
+
+## Limits of stage 1
+
+Stage 1 aligns channels that come from **the same source**: the servers must cut at the same keyframes with the same
+timestamps, as when one encoder feeds several receivers, or one CDN several servers. A server recognises a member's
+timeline by a run of keyframes with the same PTS and the same digest of their picture data, at one constant lag.
+
+- **Video only, in the clear.** A stream without video (radio) says `unsupported`, and so does a stream that is passed
+  on scrambled. They come in a later stage.
+- **One program** per stream.
+- **Same encode.** A server that restamps or remuxes the stream on the way (another gammity with continuous
+  timestamps, a provider's remux), or another encoding of the same programme, is `different_source` until a later stage
+  matches by content digest alone or by an operator offset.
+- **The hot-standby pair** (`cluster.standby`) has no controller and no alignment yet.
+- **Failover between inputs** of one stream is a wait or a skip at the next keyframe, not seamless in content.
+- **HLS and DASH segments** are not interchangeable between servers; only the moment of the content is aligned.
+- **The balancer and the link** do not use alignment yet: a viewer that is moved between servers lands at the same
+  moment of the content, but nothing chooses the server by its alignment state.
+- The memory of all aligned channels on a node is checked per stream and warned about; a node-wide budget comes later.
+
+## Measured
+
+Figures from the end-to-end test `three_servers_send_the_same_keyframes_within_100_ms_for_the_whole_window`
+(`tests/e2e/tests/align.rs`). Only what the test measured is listed here.
+
+**Setup.** One live encode (ffmpeg, 640x360, 25 fps, H.264 with a keyframe every 2 s, AAC, MPEG-TS over UDP) goes
+through three relays that delay it by 0, 5 and 11 s (plus 0 to 15 ms of jitter, no reordering) to three gammity
+processes on one machine. Each has the stream `news` with `align` (`min_s` 2, `max_s` 30) and sends UDP to its own
+port. TSDuck (`tsp`, kernel receive timestamps) captures the three outputs. Keyframes are matched by a digest of the
+picture data, so the same keyframe is compared on all three servers; the spread is the latest minus the earliest
+arrival of that keyframe. Keyframes sent before all three were `aligned` are not counted. Environment: Linux aarch64
+VM shared with other jobs, debug build, TSDuck 3.45, ffmpeg 8.0.1.
+
+| Run | `tolerance_ms` | Window | Keyframes compared | Spread while all aligned (max / p95 / p50) |
+|---|---|---|---|---|
+| A | 50 | 600 s | 288 | 12.0 ms / 7.8 ms / 3.6 ms |
+| B | 250 | 240 s | 108 | 97.9 ms / 95.6 ms / 5.9 ms |
+
+- All three servers were `aligned` 22 s after the start; the target stayed at 13.17 s (13171 to 13176 ms in run A).
+- No keyframe on any output was foreign to the source, and the servers that were not restarted never left `aligned`.
+- **Tolerance.** In run B the third server settled about 38 ms early on average and sometimes 95 ms: it was within
+  the 250 ms tolerance, so it was not stepped and the servo (at most 0.2 ms per second) moves slowly. The spread of a
+  group stays below its `tolerance_ms`, which is why the default is 100 (it was 250 when run B was made); a group that
+  needs a tighter spread sets it lower; the test uses 50.
+- **Restart.** The slowest server was stopped (SIGKILL) at 40% of the window and started 8 s later; both runs
+  show `aligned` again 5.5 s after it was running. The other two servers did not move. While it started, the restarted server
+  sent 2 keyframes about 175 ms away from the others (177.7 ms in run A, 176.5 ms in run B). Those two are reported
+  separately from the spread above and the test allows up to 500 ms for them. Every keyframe after that was within the
+  steady-state spread.
+- Not measured: a restart of the fastest server or of the controller, runs on release builds or on separate machines
+  (the relays and the three servers share one VM clock), and real satellite or CDN input.

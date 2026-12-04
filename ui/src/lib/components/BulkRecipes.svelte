@@ -125,6 +125,8 @@
             </select>
           {:else if f.kind === 'softcams'}
             <TagList bind:items={() => items(f.key), (v) => (values[f.key] = (v ?? []).map(String))} id="rc-{f.key}" label={f.label} options={refOptions('softcam-ids', config)} placeholder="Pick a softcam" free={false} />
+          {:else if f.kind === 'servers'}
+            <TagList bind:items={() => items(f.key), (v) => (values[f.key] = (v ?? []).map(String))} id="rc-{f.key}" label={f.label} options={refOptions('align-peers', config)} placeholder="Pick a server or a group" free={false} />
           {:else if f.kind === 'tags'}
             <TagList bind:items={() => items(f.key), (v) => (values[f.key] = (v ?? []).map(String))} id="rc-{f.key}" label={f.label} options={refOptions('tag-ids', config)} placeholder="Type a tag or pick one" />
           {:else if f.kind === 'epg-source'}

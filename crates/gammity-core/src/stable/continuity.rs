@@ -71,6 +71,28 @@ impl Continuity {
         self.repairs
     }
 
+    /// The PIDs that carry SCTE-35 cues: their `pts_adjustment` follows every fold of the
+    /// timestamps, so splice times stay on the pictures they name.
+    pub fn set_scte35_pids(&mut self, pids: &[u16]) {
+        self.timeline.set_scte35_pids(pids);
+    }
+
+    /// Prepares a copy of a packet that went out before (a PAT or PMT repeated during an
+    /// output gap): it gets the next output counter of its PID, and the packets that follow
+    /// continue after it. Returns false (nothing to do) when nothing went out on the PID yet.
+    pub fn repeat(&mut self, packet: &mut [u8; TS_PACKET_SIZE]) -> bool {
+        let pid = usize::from(TsPacket::new(packet).pid());
+        let last_out = self.last_out[pid];
+        if last_out == UNSET {
+            return false;
+        }
+        let out = (last_out + 1) & 0x0F;
+        let _ = set_cc(packet, out);
+        self.last_out[pid] = out;
+        self.offset[pid] = (self.offset[pid] + 1) & 0x0F;
+        true
+    }
+
     /// The packets after this point start a new unit (or follow a jump).
     pub fn boundary(&mut self, b: Boundary) {
         if b.jump {

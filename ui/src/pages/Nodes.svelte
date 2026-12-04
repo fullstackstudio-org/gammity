@@ -44,6 +44,7 @@
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import './cluster/cluster.css';
+  import ClusterAlign from './ClusterAlign.svelte';
   import ClusterBalancer from './ClusterBalancer.svelte';
   import ClusterDvr from './ClusterDvr.svelte';
   import ClusterJobs from './ClusterJobs.svelte';
@@ -170,6 +171,7 @@
     jobs: 'What the scheduler placed and where it runs.',
     dvr: 'Archive copies per stream and node.',
     balancer: 'How viewers are spread over the delivery nodes.',
+    align: 'Channels that play at the same moment on several servers.',
     shared: 'Shared configuration: what the nodes take from the controller, and what stays local.',
     settings: 'Nodes, groups, scheduler, balancer and standby.',
   };
@@ -385,6 +387,8 @@
   <ClusterDvr />
 {:else if tab === 'balancer'}
   <ClusterBalancer />
+{:else if tab === 'align'}
+  <ClusterAlign />
 {:else if tab === 'shared'}
   <ClusterShared />
 {:else if tab === 'settings'}

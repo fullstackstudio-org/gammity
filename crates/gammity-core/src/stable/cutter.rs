@@ -122,6 +122,9 @@ pub struct Unit {
     pub jumps: Vec<usize>,
     /// When the unit was handed out.
     pub arrived: Instant,
+    /// When its first packet was pushed (before `arrived` by as long as the cutter held it,
+    /// waiting for the PCR after it).
+    pub received: Instant,
 }
 
 impl Unit {
@@ -169,12 +172,18 @@ pub struct Cutter {
     source: usize,
     streaming: bool,
     cap: usize,
+    /// Index of the first packet of every push not handed out yet, with its moment.
+    pushes: VecDeque<(u64, Instant)>,
     // PSI
     pat: SectionAssembler,
     pmt_pids: HashMap<u16, SectionAssembler>,
     /// The PMT PID the program is taken from.
     pmt_pid: Option<u16>,
     video: Option<(u16, KeyframeScanner)>,
+    /// The SCTE-35 PIDs of the program's PMT.
+    scte35: Vec<u16>,
+    /// Counts changes of `scte35`.
+    scte35_version: u64,
     /// PES starts on the video PID: scanner index, global index.
     video_starts: VecDeque<(u64, u64)>,
     /// PCR PID from the PMT.
@@ -233,10 +242,13 @@ impl Cutter {
             source,
             streaming: false,
             cap: MAX_UNIT_BYTES,
+            pushes: VecDeque::new(),
             pat: SectionAssembler::new(),
             pmt_pids: HashMap::new(),
             pmt_pid: None,
             video: None,
+            scte35: Vec::new(),
+            scte35_version: 0,
             video_starts: VecDeque::new(),
             pcr_pid: None,
             first_pcr_pid: None,
@@ -300,6 +312,37 @@ impl Cutter {
         self.data.len()
     }
 
+    /// The SCTE-35 PIDs of the program (from the PMT): their cues must follow every fold of
+    /// the timestamps ([`super::continuity::Continuity::set_scte35_pids`]).
+    #[must_use]
+    pub fn scte35_pids(&self) -> &[u16] {
+        &self.scte35
+    }
+
+    /// Changes whenever [`Cutter::scte35_pids`] does.
+    #[must_use]
+    pub fn scte35_version(&self) -> u64 {
+        self.scte35_version
+    }
+
+    /// The video PID of the program, once its PMT is known.
+    #[must_use]
+    pub fn video_pid(&self) -> Option<u16> {
+        self.video.as_ref().map(|(pid, _)| *pid)
+    }
+
+    /// The PID of the program's PMT, once seen.
+    #[must_use]
+    pub fn pmt_pid(&self) -> Option<u16> {
+        self.pmt_pid
+    }
+
+    /// Whether the PMT of the program has been seen.
+    #[must_use]
+    pub fn program_known(&self) -> bool {
+        self.psi_known
+    }
+
     /// Data was lost before the next chunk (the unit it falls in is not clean).
     pub fn gap(&mut self) {
         self.gap = true;
@@ -307,6 +350,13 @@ impl Cutter {
 
     /// Feeds aligned packets; complete units (or pieces, in streaming mode) go to `out`.
     pub fn push(&mut self, packets: &[u8], now: Instant, out: &mut Vec<Unit>) {
+        let index = self.index_of_next();
+        if self.pushes.back().is_none_or(|&(i, _)| i < index) {
+            self.pushes.push_back((index, now));
+        } else if let Some(last) = self.pushes.back_mut() {
+            // Nothing was counted since the last push (only markers): its packets come now.
+            last.1 = now;
+        }
         for packet in packets.as_chunks::<TS_PACKET_SIZE>().0 {
             if is_marker(packet) {
                 self.disc = true;
@@ -317,6 +367,13 @@ impl Cutter {
         self.time_by_rate();
         self.force_cut();
         self.emit(now, out);
+    }
+
+    /// Index of the next packet pushed (markers are not counted): units are handed out in
+    /// order and cover every counted packet, so a caller can tell where a unit starts.
+    #[must_use]
+    pub fn next_index(&self) -> u64 {
+        self.index_of_next()
     }
 
     fn index_of_next(&self) -> u64 {
@@ -498,6 +555,16 @@ impl Cutter {
             return;
         }
         self.pmt_pid = Some(pid);
+        let scte35: Vec<u16> = pmt
+            .streams
+            .iter()
+            .filter(|s| gammity_ts::scte35::is_scte35_stream(s))
+            .map(|s| s.pid)
+            .collect();
+        if scte35 != self.scte35 {
+            self.scte35 = scte35;
+            self.scte35_version += 1;
+        }
         self.psi_known = true;
         let pcr_pid = (pmt.pcr_pid != PID_NULL).then_some(pmt.pcr_pid);
         if pcr_pid != self.pcr_pid {
@@ -674,6 +741,10 @@ impl Cutter {
             let start = self.first;
             let end_index = start + len as u64;
             self.first = end_index;
+            while self.pushes.get(1).is_some_and(|&(i, _)| i <= start) {
+                self.pushes.pop_front();
+            }
+            let received = self.pushes.front().map_or(now, |&(_, at)| at);
 
             let mut clean = take_range(&mut self.dirty, start, end_index).is_empty();
             while let Some(e) = self.cc_errs.front().copied() {
@@ -723,6 +794,7 @@ impl Cutter {
                 unit_start,
                 jumps,
                 arrived: now,
+                received,
             });
         }
     }

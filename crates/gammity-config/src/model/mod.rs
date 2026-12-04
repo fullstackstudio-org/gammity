@@ -2,6 +2,7 @@
 //! schema. Everything is `Clone + PartialEq` so two configs can be diffed.
 
 mod adapter;
+mod align;
 mod auth;
 mod cas;
 mod clients;
@@ -46,6 +47,10 @@ pub use adapter::{
     PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, Satip,
     SatipTransport, TerrModulation, ToneBurst, TransmissionMode, Tune, Unicable, UnicableLetter,
     UnicablePosition, parse_hex_command,
+};
+pub use align::{
+    AlignDefaults, AlignRetarget, EffectiveAlign, StreamAlign, aligned_stable_delay_s,
+    aligned_stable_max_delay_s, effective_align, resolve_align_with,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend,

@@ -107,6 +107,8 @@ pub struct Engine {
     ladder_holds: HashMap<StreamId, Vec<gammity_core::DemandHold>>,
     /// Whether the loop that looks for a missing `ffmpeg` again was started.
     ffmpeg_watch: bool,
+    /// The aligned streams, for the cluster's alignment (see [`crate::align`]).
+    align: Arc<crate::align::AlignRegistry>,
     /// Where inputs with `resolve` ask for their address (`input.resolve`); without a
     /// resolver they open their configured address.
     resolve: gammity_core::ResolveGate,
@@ -203,6 +205,7 @@ impl Engine {
             boot: boot.clone(),
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
+            align: crate::align::AlignRegistry::new(),
             cam: None,
             simulcrypt: None,
             cas: gammity_cas::CasRegistry::new(),
@@ -320,6 +323,10 @@ impl Engine {
             self.ladder_holds.remove(&id);
             if self.supervisor.stop_stream(&id).await {
                 tracing::info!(stream = %id, "on-demand stream stopped: no viewers");
+                // Its alignment buffer would be stale by the next viewer.
+                if let Some(align) = self.align(&id) {
+                    align.discard_buffer();
+                }
                 // The stopped task cannot publish that its inputs stopped.
                 if let Some(extras) = self.extras.get(&id) {
                     extras.analyzers.backup.reset_status();
@@ -516,6 +523,33 @@ impl Engine {
         self.simulcrypt.as_ref()
     }
 
+    /// The aligned streams of this node, for the cluster (kept up to date by every apply).
+    #[must_use]
+    pub fn align_streams(&self) -> Arc<crate::align::AlignRegistry> {
+        Arc::clone(&self.align)
+    }
+
+    /// The alignment handle of an aligned stream (`None`: not aligned or not running).
+    #[must_use]
+    pub fn align(&self, id: &StreamId) -> Option<gammity_core::align::AlignHandle> {
+        self.extras.get(id)?.analyzers.align.clone()
+    }
+
+    /// Hands the cluster the aligned streams of `config` that have a handle.
+    fn sync_align_registry(&self, config: &Config) {
+        self.align
+            .set(config.streams.iter().filter(|s| s.enabled).filter_map(|s| {
+                let align = gammity_config::model::effective_align(s, &config.settings)?;
+                let handle = self
+                    .extras
+                    .get(&StreamId::new(&s.id))?
+                    .analyzers
+                    .align
+                    .clone()?;
+                Some((s.id.clone(), align, handle))
+            }));
+    }
+
     /// The config applied last.
     pub fn applied(&self) -> &Arc<Config> {
         &self.applied
@@ -701,6 +735,14 @@ impl Engine {
                     &config.adapters,
                     config.descramble.as_ref(),
                 ));
+                // `settings.align` and the cluster section apply live too: the window and
+                // whether there is anything to align with.
+                if let (Some(handle), Some(align)) = (
+                    &extras.analyzers.align,
+                    wiring::stream_align_config(stream, &config.settings, config.cluster.as_ref()),
+                ) {
+                    handle.set_config(align);
+                }
             }
         }
         self.apply_muxes(&config).await;
@@ -715,6 +757,7 @@ impl Engine {
             }
         }
         self.apply_ci(&config);
+        self.sync_align_registry(&config);
         self.applied = config;
         // The ladders of the running on-demand streams follow the config.
         let held: Vec<StreamId> = self.ladder_holds.keys().cloned().collect();
@@ -864,6 +907,8 @@ impl Engine {
             standby: self.standby.as_ref().map(|(g, _)| g.as_ref()),
             runtime: Some(&self.runtime),
             fallback: fallback.as_ref(),
+            config_settings: Some(&config.settings),
+            cluster: config.cluster.as_ref(),
         };
         // A hidden part of a stream transcoded inline goes by its parent's name (AD-75).
         let named;
@@ -1018,5 +1063,51 @@ mod tests {
         let mut held = held_streams(&lowered);
         held.sort();
         assert_eq!(held, ["tv", "tv~sd", "tv~source"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_align_and_the_cluster_reach_running_aligned_streams() {
+        let config = |settings: &str, cluster: &str| {
+            let file = gammity_config::parse_str(&format!(
+                r#"{{ "version": 1, "settings": {{ "align": {settings} }}{cluster},
+                  "streams": [
+                    {{ "id": "tv", "align": {{}},
+                      "inputs": [{{ "type": "file", "id": "f", "path": "/nonexistent/a.ts" }}] }}
+                  ] }}"#
+            ))
+            .expect("parses");
+            gammity_config::Effective::of_file(Arc::new(file)).config
+        };
+        let first = config(r#"{ "min_s": 2, "max_s": 30 }"#, "");
+        let mut engine = Engine::new(&first.settings, TaskTracker::new());
+        engine.apply(first).await;
+        let id = StreamId::new("tv");
+        let handle = engine.align(&id).expect("aligned");
+        assert_eq!(handle.config().min, Duration::from_secs(2));
+        assert!(handle.config().alone);
+        let starts = engine.view().stream(&id).map(|s| s.stats.starts.get());
+
+        // Other defaults: the running stream follows them without a restart.
+        let second = config(r#"{ "min_s": 5, "max_s": 40 }"#, "");
+        engine.apply(second).await;
+        let now = engine.align(&id).expect("aligned");
+        assert!(now.same(&handle));
+        assert_eq!(handle.config().min, Duration::from_secs(5));
+        assert_eq!(handle.config().max, Duration::from_secs(40));
+        assert_eq!(
+            engine.view().stream(&id).map(|s| s.stats.starts.get()),
+            starts
+        );
+
+        // A cluster with another node: there is something to align with now.
+        let cluster = r#", "cluster": { "id": "a1", "secret": "0123456789abcdef0123456789abcdef",
+            "allow_plaintext": true,
+            "nodes": [ { "id": "a1", "url": "http://192.0.2.1:8443" },
+                       { "id": "a2", "url": "http://192.0.2.2:8443" } ] }"#;
+        engine
+            .apply(config(r#"{ "min_s": 5, "max_s": 40 }"#, cluster))
+            .await;
+        assert!(!engine.align(&id).expect("aligned").config().alone);
+        engine.shutdown().await;
     }
 }

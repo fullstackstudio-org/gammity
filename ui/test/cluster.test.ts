@@ -127,6 +127,48 @@ test('capacity placeholder: the detected link speed of the node in that row', ()
   assert.equal(capacityPlaceholder('cluster.nodes[0].capacity.cpu', cfg, nodes as never), undefined);
 });
 
+// ---- the alignment view ----
+
+const mem = (node: string, extra: object = {}) => ({ node, present: true, state: 'aligned', lag_ms: 0, floor_ms: 3000, max_ms: 45000, delay_ms: 20000, ...extra });
+const sets = [
+  { key: 'b-news', generation: 1, target_ms: 30000, aligned: 3, present: 3, spread_ms: 40, worst_error_ms: 30, members: [mem('n1', { clock_uncertain_ms: 3 }), mem('n2', { clock_uncertain_ms: 12 }), mem('n3', { clock_uncertain_ms: 8 })] },
+  { key: 'a-sport', generation: 2, target_ms: 45000, aligned: 1, present: 2, spread_ms: 900, worst_error_ms: 700, members: [mem('n1'), mem('n2', { state: 'behind', clock_uncertain_ms: 140, lag_ms: 52000 }), { node: 'n3', present: false, state: 'absent', lag_ms: 30000 }] },
+] as never;
+
+test('alignment rows: not aligned first, counts include the absent members', async () => {
+  const { alignRows, alignedText } = await import('../src/lib/cluster.ts');
+  const rows = alignRows(sets);
+  assert.deepEqual(rows.map((r) => r.key), ['a-sport', 'b-news']);
+  assert.equal(alignedText(rows[0]), '1 of 3');
+  assert.equal(rows[0].absent, 1);
+  assert.equal(rows[0].notAligned, true);
+  assert.equal(alignedText(rows[1]), '3 of 3');
+  assert.equal(rows[1].notAligned, false);
+});
+
+test('clock bounds: the highest per server, marked above 100 ms', async () => {
+  const { clockBounds } = await import('../src/lib/cluster.ts');
+  const c = clockBounds(sets);
+  assert.deepEqual(c.map((x) => [x.node, x.boundMs, x.high]), [['n2', 140, true], ['n3', 8, false], ['n1', 3, false]]);
+});
+
+test('servers left out: members reported unsupported and cluster nodes in no set', async () => {
+  const { unsupportedServers } = await import('../src/lib/cluster.ts');
+  assert.deepEqual(unsupportedServers(sets, ['n1', 'n2', 'n3', 'n4']), ['n4']);
+  assert.deepEqual(unsupportedServers([], ['n4']), []);
+});
+
+test('tighten for a selection names the channels that skip picture', async () => {
+  const { alignRows, tightenSelection } = await import('../src/lib/cluster.ts');
+  const fine = [{ key: 'c', generation: 1, target_ms: 3000, members: [mem('n1'), mem('n2')] }] as never;
+  const none = tightenSelection(alignRows(fine));
+  assert.equal(none.title, 'Tighten this channel?');
+  assert.match(none.detail, /Nothing is skipped/);
+  const both = tightenSelection(alignRows(sets));
+  assert.equal(both.title, 'Tighten 2 channels?');
+  assert.match(both.detail, /2 channels skip picture.*a-sport \(42\.0 s\), b-news \(27\.0 s\)/);
+});
+
 test('encoding of a GPU ladder: on the CPU, partly, on a GPU, moved to a GPU', () => {
   const job = (extra: object) => ({ id: 'transcode:l', kind: 'transcode', subject: 'l', priority: 0, state: 'assigned', node: 'n2', ...extra });
   assert.equal(encodingText(job({}) as never), '');

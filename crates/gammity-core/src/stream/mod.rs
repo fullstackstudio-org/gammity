@@ -165,6 +165,9 @@ pub struct StreamSpec {
     pub outputs: Vec<OutputSpec>,
     /// Datapath tunables.
     pub settings: StreamSettings,
+    /// Cluster alignment (`streams[].align`): a playout buffer between the stages and the
+    /// stream bus. `None`: the stages publish straight to the bus.
+    pub align: Option<crate::align::AlignHandle>,
 }
 
 /// The inputs of a running stream as the supervisor hands them to its stream task, which
@@ -227,6 +230,11 @@ pub struct StageCtx {
     /// ([`stages::ProgramSelector`]) and read by the later stages. Replaced (never mutated)
     /// when the PSI changes.
     pub program: Option<Arc<stages::ProgramPlan>>,
+    /// `(output PTS, offset)` written by the timeline stage when the offset it adds to PTS
+    /// may have changed: from that picture of the clock stream on, source PTS = output PTS
+    /// minus offset. Drained by the stream task after every run of the stages (an aligned
+    /// stream reads it; see [`crate::align`]).
+    pub timeline_ledger: Vec<(u64, i64)>,
 }
 
 impl StageCtx {
@@ -239,6 +247,7 @@ impl StageCtx {
             splice: None,
             input_pnr: None,
             program: None,
+            timeline_ledger: Vec::new(),
         }
     }
 }

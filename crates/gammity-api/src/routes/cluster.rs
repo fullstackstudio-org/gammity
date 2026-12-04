@@ -14,7 +14,7 @@ use crate::ApiState;
 use crate::cluster::assignments::{self, StepError};
 use crate::cluster::scheduler::{MoveRequest, Requests};
 use crate::cluster::view::PROTOCOL;
-use crate::dto::{ClusterDvr, ClusterJobs, ClusterNodeView, ClusterOverview};
+use crate::dto::{ClusterAlign, ClusterDvr, ClusterJobs, ClusterNodeView, ClusterOverview};
 use crate::router::{fail, ok};
 
 /// `GET /cluster`.
@@ -307,6 +307,48 @@ pub(crate) async fn jobs(State(api): State<ApiState>) -> Response {
     };
     let config = api.config().config();
     ok(&api, &assignments::jobs_view(c, &config))
+}
+
+/// `?state=` of `GET /cluster/align`.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct AlignQuery {
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// The `align` view without a cluster: nothing is exchanged, so nothing is known of sets.
+fn empty_align() -> ClusterAlign {
+    ClusterAlign {
+        node: None,
+        controller: None,
+        decider: false,
+        streams: Vec::new(),
+        sets: Vec::new(),
+    }
+}
+
+/// What `GET /cluster/align` and the `align` topic answer; `state` keeps only what is in it.
+pub(crate) fn align_view(api: &ApiState, state: Option<&str>) -> ClusterAlign {
+    match api.cluster() {
+        Some(c) => crate::cluster::align::view::cluster_align(c, state),
+        None => empty_align(),
+    }
+}
+
+/// `GET /cluster/align[?state=]`: the aligned streams of this server and their sets.
+pub(crate) async fn align(State(api): State<ApiState>, Query(q): Query<AlignQuery>) -> Response {
+    let state = q.state.as_deref().filter(|s| !s.is_empty());
+    if let Some(s) = state
+        && !crate::cluster::align::view::is_state_name(s)
+    {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            &format!("unknown align state {s:?}"),
+            &[],
+        );
+    }
+    ok(&api, &align_view(&api, state))
 }
 
 async fn set_drain(api: &ApiState, id: &str, draining: bool) -> Response {

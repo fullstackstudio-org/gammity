@@ -1,0 +1,66 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8100", "roles": ["play"] },
+      { "bind": "192.0.2.11:8443", "roles": ["cluster"] }
+    ]
+  },
+  "cluster": {
+    "id": "dvb-1",
+    "secret": "${env:GAMMITY_CLUSTER_SECRET}",
+    "allow_plaintext": true,
+    "groups": [
+      { "id": "headends", "nodes": ["dvb-1", "dvb-2", "cdn-1"], "roles": ["ingest", "deliver"] }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "dvb-1",
+      "relation": "neighbor",
+      "url": "http://192.0.2.11:8443",
+      "roles": ["controller", "ingest", "deliver"],
+      "zone": "ams"
+    },
+    {
+      "id": "dvb-2",
+      "relation": "neighbor",
+      "url": "http://192.0.2.12:8443",
+      "roles": ["controller", "ingest", "deliver"],
+      "zone": "ams"
+    },
+    {
+      "id": "cdn-1",
+      "relation": "neighbor",
+      "url": "http://198.51.100.21:8443",
+      "roles": ["controller", "ingest", "deliver"],
+      "zone": "fra"
+    }
+  ],
+  "settings": {
+    "align": { "min_s": 3, "max_s": 45 }
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "inputs": [{ "type": "udp", "id": "main", "address": "233.252.0.1", "port": 5000 }],
+      "outputs": [{ "type": "hls", "id": "hls", "path": "/news" }],
+      "align": {}
+    },
+    {
+      "id": "sport",
+      "name": "Sport",
+      "inputs": [{ "type": "http", "id": "cdn", "url": "https://cdn.example.net/sport/live.ts" }],
+      "outputs": [{ "type": "hls", "id": "hls", "path": "/sport" }],
+      "align": {
+        "with": ["dvb-2", "cdn-1"],
+        "min_s": 4,
+        "max_s": 60,
+        "retarget": "manual"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1659 @@
+//! Tests of the playout buffer on synthetic sources with a simulated clock: every moment is
+//! an explicit [`Instant`], so runs are deterministic and a simulated day takes seconds.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use gammity_ts::TsPacket;
+use gammity_ts::packet::TS_PACKET_SIZE;
+use proptest::prelude::*;
+use tokio::time::Instant;
+
+use super::schedule::{PTS_WRAP, pts_add};
+use super::*;
+use crate::stable::synth::{SynthTs, VIDEO_PID, cc_errors};
+
+/// Frames per GOP (one second at 25 fps).
+const GOP: u64 = 25;
+/// Frame duration.
+const FRAME: Duration = Duration::from_millis(40);
+/// Video packets per frame.
+const PPF: usize = 3;
+/// Where the frame number goes in every video packet that does not start a PES.
+const TAG_AT: usize = 180;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// One encoder: frame `n` with its number written into its video packets, so the output can
+/// be checked frame by frame. Two encoders made alike give byte-identical elementary streams.
+struct Encoder {
+    ts: SynthTs,
+}
+
+impl Encoder {
+    fn new() -> Self {
+        Self::with_base(900_000)
+    }
+
+    fn with_base(base: u64) -> Self {
+        Self {
+            ts: SynthTs::new(GOP, PPF).with_pts_base(base),
+        }
+    }
+
+    fn pts_of(&self, n: u64) -> u64 {
+        self.ts.pts_of(n)
+    }
+
+    fn frame(&mut self, n: u64) -> Vec<u8> {
+        self.frame_tagged(n, n)
+    }
+
+    /// Frame `n` of the encoder, tagged as frame `tag` of the feed (a looping source plays
+    /// the same frames again under new tags).
+    fn frame_tagged(&mut self, n: u64, tag: u64) -> Vec<u8> {
+        if self.ts.next_frame() != n {
+            self.ts.seek(n);
+        }
+        let mut data = self.ts.frames(1);
+        for p in data.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+            let t = TsPacket::new(p);
+            if t.pid() == VIDEO_PID && !t.pusi() {
+                p[TAG_AT..TAG_AT + 4].copy_from_slice(&(tag as u32).to_be_bytes());
+            }
+        }
+        data
+    }
+}
+
+/// The frame number of an emitted video packet that does not start a PES.
+fn tag(p: &[u8]) -> Option<u64> {
+    let t = TsPacket::from_slice(p)?;
+    (t.pid() == VIDEO_PID && !t.pusi()).then(|| {
+        u64::from(u32::from_be_bytes([
+            p[TAG_AT],
+            p[TAG_AT + 1],
+            p[TAG_AT + 2],
+            p[TAG_AT + 3],
+        ]))
+    })
+}
+
+/// PTS of a packet that starts a video PES.
+fn video_pts(p: &[u8]) -> Option<u64> {
+    let t = TsPacket::from_slice(p)?;
+    if t.pid() != VIDEO_PID || !t.pusi() {
+        return None;
+    }
+    let h = t.payload()?;
+    if h.len() < 14 || h[..3] != [0, 0, 1] {
+        return None;
+    }
+    let b = &h[9..14];
+    Some(
+        (u64::from(b[0] >> 1 & 0x07) << 30)
+            | (u64::from(b[1]) << 22)
+            | (u64::from(b[2] >> 1) << 15)
+            | (u64::from(b[3]) << 7)
+            | u64::from(b[4] >> 1),
+    )
+}
+
+/// A feed: when each frame arrives at one server.
+#[derive(Debug, Clone)]
+struct Feed {
+    /// `(arrival, frame number, encoder index)`.
+    frames: Vec<(Instant, u64, usize)>,
+    /// Moments of input switches (in order): the frames from then on come from another input.
+    switches: Vec<Instant>,
+}
+
+impl Feed {
+    fn new(frames: Vec<(Instant, u64, usize)>) -> Self {
+        Self {
+            frames,
+            switches: Vec::new(),
+        }
+    }
+
+    /// Frames `from..to` arriving `lag` after `t0` plus their content time.
+    fn live(t0: Instant, lag: Duration, from: u64, to: u64) -> Self {
+        Self::new(
+            (from..to)
+                .map(|n| (t0 + lag + FRAME * n as u32, n, 0))
+                .collect(),
+        )
+    }
+
+    /// Without the frames `from..to` (an outage of the input).
+    fn without(mut self, from: u64, to: u64) -> Self {
+        self.frames.retain(|&(_, n, _)| n < from || n >= to);
+        self
+    }
+
+    /// Frames from `from` on come from encoder 1 (another timeline).
+    fn switch_encoder(mut self, from: u64) -> Self {
+        for f in &mut self.frames {
+            if f.1 >= from {
+                f.2 = 1;
+            }
+        }
+        self
+    }
+}
+
+/// One simulated server: a playout buffer fed from a [`Feed`].
+struct Sim {
+    p: Playout,
+    t0: Instant,
+    encoders: Vec<Encoder>,
+    feed: Feed,
+    next: usize,
+    next_switch: usize,
+    /// The encoder frame that frame `n` of the feed carries (the identity, or a loop).
+    content: Box<dyn Fn(u64) -> u64>,
+    /// `(frame, moment)` of the first emitted packet of every frame, in order.
+    out: Vec<(u64, Instant)>,
+    bytes: Vec<u8>,
+    keep_bytes: bool,
+    /// Largest time a frame was held: its first emitted packet minus its arrival.
+    held_max: Duration,
+    arrivals: BTreeMap<u64, Instant>,
+    max_bytes_seen: usize,
+    /// Moments a PAT packet and a PCR went out.
+    pats: Vec<Instant>,
+    pcrs: Vec<Instant>,
+}
+
+impl Sim {
+    fn new(settings: PlayoutSettings, t0: Instant, feed: Feed) -> Self {
+        Self::with_encoders(settings, t0, feed, vec![Encoder::new()])
+    }
+
+    fn with_encoders(
+        settings: PlayoutSettings,
+        t0: Instant,
+        feed: Feed,
+        encoders: Vec<Encoder>,
+    ) -> Self {
+        Self {
+            p: Playout::new(settings, t0),
+            t0,
+            encoders,
+            feed,
+            next: 0,
+            next_switch: 0,
+            content: Box::new(|n| n),
+            out: Vec::new(),
+            bytes: Vec::new(),
+            keep_bytes: true,
+            held_max: Duration::ZERO,
+            arrivals: BTreeMap::new(),
+            max_bytes_seen: 0,
+            pats: Vec::new(),
+            pcrs: Vec::new(),
+        }
+    }
+
+    /// Runs every event up to `until`.
+    fn run(&mut self, until: Instant) {
+        loop {
+            let tf = self.feed.frames.get(self.next).map(|f| f.0);
+            let t = match (tf, self.p.next_due()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let Some(t) = t.filter(|&t| t <= until) else {
+                break;
+            };
+            while let Some(&(at, n, e)) = self.feed.frames.get(self.next) {
+                if at != t {
+                    break;
+                }
+                while self
+                    .feed
+                    .switches
+                    .get(self.next_switch)
+                    .is_some_and(|&s| s <= at)
+                {
+                    self.p.input_switched();
+                    self.next_switch += 1;
+                }
+                let content = (self.content)(n);
+                let data = self.encoders[e].frame_tagged(content, n);
+                self.arrivals.insert(n, at);
+                self.p.push(&data, at, &mut |_| 0);
+                self.next += 1;
+            }
+            self.max_bytes_seen = self.max_bytes_seen.max(self.p.bytes());
+            self.play(t);
+        }
+    }
+
+    fn play(&mut self, t: Instant) {
+        let Self {
+            p,
+            out,
+            bytes,
+            keep_bytes,
+            held_max,
+            arrivals,
+            pats,
+            pcrs,
+            ..
+        } = self;
+        p.play(t, |run| {
+            if *keep_bytes {
+                bytes.extend_from_slice(run);
+            }
+            for packet in run.as_chunks::<TS_PACKET_SIZE>().0 {
+                let view = TsPacket::new(packet);
+                if view.pid() == 0 {
+                    pats.push(t);
+                }
+                if view.pcr().is_some() {
+                    pcrs.push(t);
+                }
+                if let Some(n) = tag(packet)
+                    && out.last().is_none_or(|&(last, _)| last != n)
+                {
+                    out.push((n, t));
+                    if let Some(&a) = arrivals.get(&n) {
+                        *held_max = (*held_max).max(t.saturating_duration_since(a));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Moment of the first packet of every keyframe that was played.
+    fn keyframes(&self) -> BTreeMap<u64, Instant> {
+        self.out
+            .iter()
+            .filter(|(n, _)| n % GOP == 0)
+            .map(|&(n, t)| (n, t))
+            .collect()
+    }
+
+    fn frames(&self) -> Vec<u64> {
+        self.out.iter().map(|&(n, _)| n).collect()
+    }
+}
+
+fn settings(floor_s: f64, max_s: u64) -> PlayoutSettings {
+    PlayoutSettings::new(
+        Duration::from_secs_f64(floor_s),
+        secs(max_s),
+        20_000_000,
+        ms(250),
+        200,
+    )
+}
+
+/// The schedule that sends frame 0 (of `enc`) at `at`.
+fn plan(generation: u64, enc: &Encoder, at: Instant) -> Schedule {
+    Schedule::new(
+        generation,
+        Anchor {
+            pts: enc.pts_of(0),
+            at,
+            rate_ppb: 0,
+        },
+    )
+}
+
+/// Every keyframe both played went out within `tol` of each other; returns how many.
+fn assert_aligned(a: &Sim, b: &Sim, from: u64, tol: Duration) -> usize {
+    let ka = a.keyframes();
+    let kb = b.keyframes();
+    let mut n = 0;
+    for (frame, ta) in ka.range(from..) {
+        if let Some(tb) = kb.get(frame) {
+            let d = if ta > tb { *ta - *tb } else { *tb - *ta };
+            assert!(d <= tol, "keyframe {frame}: {d:?} apart");
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Output frames strictly increase, every discontinuity lands on a keyframe, PTS never goes
+/// back and continuity counters never break.
+/// The PCRs of the output, each with the frames of the last tagged packet before it and the
+/// first one after it.
+fn pcr_trace(bytes: &[u8]) -> Vec<(Option<u64>, Option<u64>, gammity_ts::Pcr)> {
+    let mut frame = None;
+    let mut out: Vec<(Option<u64>, Option<u64>, gammity_ts::Pcr)> = Vec::new();
+    let mut open = 0;
+    for p in bytes.as_chunks::<TS_PACKET_SIZE>().0 {
+        if let Some(n) = tag(p) {
+            frame = Some(n);
+            for o in &mut out[open..] {
+                o.1 = Some(n);
+            }
+            open = out.len();
+        }
+        if let Some(pcr) = TsPacket::new(p).pcr() {
+            out.push((frame, None, pcr));
+        }
+    }
+    out
+}
+
+/// Video PTS steps of the output that do not go forward.
+fn pts_backward(bytes: &[u8]) -> Option<(u64, u64)> {
+    let pts: Vec<u64> = bytes
+        .as_chunks::<TS_PACKET_SIZE>()
+        .0
+        .iter()
+        .filter_map(|p| video_pts(p))
+        .collect();
+    pts.windows(2)
+        .find(|w| super::schedule::pts_diff(w[1], w[0]) <= 0)
+        .map(|w| (w[0], w[1]))
+}
+
+fn assert_clean_output(s: &Sim) {
+    let frames = s.frames();
+    for w in frames.windows(2) {
+        assert!(w[1] > w[0], "frame {} after {}", w[1], w[0]);
+        if w[1] != w[0] + 1 {
+            assert_eq!(
+                w[1] % GOP,
+                0,
+                "jump from {} to {} not at a keyframe",
+                w[0],
+                w[1]
+            );
+        }
+    }
+    assert_eq!(cc_errors(&s.bytes), 0, "continuity errors in the output");
+    assert_eq!(pts_backward(&s.bytes), None, "video PTS went back");
+    for w in pcr_trace(&s.bytes).windows(2) {
+        let step = w[1].2.signed_ticks_since(w[0].2);
+        assert!(step > 0, "PCR went back after frame {:?}", w[0].0);
+    }
+}
+
+#[test]
+fn without_a_plan_the_buffer_plays_with_its_floor() {
+    let t0 = Instant::now();
+    let mut s = Sim::new(settings(2.0, 30), t0, Feed::live(t0, secs(0), 0, 500));
+    s.run(t0 + secs(25));
+    // Frame 100 arrived at 4 s; it goes out 2 s after the live edge (one frame interval
+    // after its own arrival, when the cutter hands it out).
+    let k = s.keyframes();
+    let at = k[&100] - t0;
+    assert!(
+        at >= ms(6000) && at <= ms(6060),
+        "frame 100 played at {at:?}"
+    );
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::NoPlan);
+    let delay = f.delay.unwrap();
+    assert!(delay >= ms(1990) && delay <= ms(2010), "{delay:?}");
+    assert_clean_output(&s);
+}
+
+#[test]
+fn two_servers_with_lags_0_and_12_s_send_every_keyframe_together() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut fast = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(0), 0, 2000));
+    let mut slow = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(12), 0, 2000));
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    // The samples of the same keyframes, seen by each server once they arrived there.
+    fast.run(t0 + secs(40));
+    slow.run(t0 + secs(52));
+    let (a, b) = (fast.p.facts().samples, slow.p.facts().samples);
+    let end = t0 + secs(70);
+    fast.run(end);
+    slow.run(end);
+    let n = assert_aligned(&fast, &slow, 0, ms(5));
+    assert!(n >= 50, "only {n} keyframes compared");
+    for (s, delay) in [(&fast, 15_500), (&slow, 3_500)] {
+        let f = s.p.facts();
+        assert_eq!(f.state, AlignState::Aligned, "{f:?}");
+        let d = f.delay.unwrap().as_millis() as i64;
+        assert!((d - delay).abs() <= 50, "delay {d} ms, expected {delay}");
+        assert!(f.error_ns.unwrap().abs() < 5_000_000);
+        assert_eq!(s.p.counters().steps_wait + s.p.counters().steps_drop, 0);
+        assert_clean_output(s);
+    }
+    // Both report samples of the same keyframes with the same digests and live edges 12 s
+    // apart.
+    let common: Vec<_> = a
+        .iter()
+        .filter_map(|x| b.iter().find(|y| y.pts == x.pts).map(|y| (x, y)))
+        .collect();
+    assert!(!common.is_empty());
+    for (x, y) in common {
+        assert_eq!(x.digest, y.digest);
+        let lag = y.arrival - x.arrival;
+        assert!(lag.abs_diff(secs(12)) < ms(5), "{lag:?}");
+    }
+}
+
+#[test]
+fn an_input_outage_leaves_a_gap_of_its_length_and_alignment_after_it() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    // Fast loses frames 410..490 (3.2 s, from the middle of one GOP into another); slow has
+    // all of them.
+    let mut fast = Sim::new(
+        settings(3.0, 45),
+        t0,
+        Feed::live(t0, secs(0), 0, 1500).without(410, 490),
+    );
+    let mut slow = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(12), 0, 1500));
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    let end = t0 + secs(60);
+    fast.run(end);
+    slow.run(end);
+    assert_aligned(&fast, &slow, 0, ms(5));
+    let frames = fast.frames();
+    // Up to the outage, then nothing until the next keyframe after it.
+    assert!(frames.contains(&409));
+    assert!(!frames.iter().any(|n| (410..500).contains(n)));
+    assert!(frames.contains(&500));
+    // The gap: from frame 409 to frame 500 as long as their content distance.
+    let t = |n: u64| fast.out.iter().find(|x| x.0 == n).unwrap().1;
+    let gap = t(500) - t(409);
+    assert!(gap.abs_diff(FRAME * 91) < ms(5), "{gap:?}");
+    assert_eq!(fast.p.facts().state, AlignState::Aligned);
+    assert_eq!(fast.p.counters().gaps, 1);
+    assert_clean_output(&fast);
+}
+
+#[test]
+fn a_late_start_joins_on_schedule() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut fast = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(0), 0, 1500));
+    // Slow starts 10 s into the content, late.
+    let mut slow = Sim::new(
+        settings(3.0, 45),
+        t0 + secs(22),
+        Feed::live(t0, secs(12), 250, 1500),
+    );
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    let end = t0 + secs(60);
+    fast.run(end);
+    slow.run(end);
+    assert_eq!(slow.keyframes().keys().next(), Some(&250));
+    let n = assert_aligned(&fast, &slow, 0, ms(5));
+    assert!(n >= 30);
+    assert_eq!(slow.p.facts().state, AlignState::Aligned);
+    assert_clean_output(&slow);
+}
+
+#[test]
+fn a_plan_that_arrives_later_is_met_with_one_step() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut fast = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(0), 0, 1500));
+    let mut slow = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(12), 0, 1500));
+    // Both play with their floor until the plan comes at 30 s.
+    fast.run(t0 + secs(30));
+    slow.run(t0 + secs(30));
+    assert_eq!(fast.p.facts().state, AlignState::NoPlan);
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    fast.run(t0 + secs(70));
+    slow.run(t0 + secs(70));
+    // The fast one waited once for 12.5 s, the slow one for half a second.
+    assert_eq!(fast.p.counters().steps_wait, 1);
+    assert_eq!(slow.p.counters().steps_wait, 1);
+    let n = assert_aligned(&fast, &slow, 1000, ms(5));
+    assert!(n >= 10);
+    assert_eq!(fast.p.facts().state, AlignState::Aligned);
+    assert_clean_output(&fast);
+    assert_clean_output(&slow);
+}
+
+/// A change of the target through `next`: every member pauses (or skips) at the same picture.
+fn coordinated_change(shift_ms: i64) -> (Sim, Sim) {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let base = t0 + ms(20_000);
+    let mut schedule = plan(1, &enc, base);
+    let later = Anchor {
+        pts: enc.pts_of(0),
+        at: if shift_ms >= 0 {
+            base + ms(shift_ms as u64)
+        } else {
+            base - ms((-shift_ms) as u64)
+        },
+        rate_ppb: 0,
+    };
+    let mut fast = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(0), 0, 3000));
+    let mut slow = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(12), 0, 3000));
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    fast.run(t0 + secs(30));
+    slow.run(t0 + secs(30));
+    // At 30 s the decider announces the change from frame 1500 (60 s into the content) on.
+    schedule.generation = 2;
+    schedule.next = Some((enc.pts_of(1500), later));
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    let end = t0 + secs(110);
+    fast.run(end);
+    slow.run(end);
+    (fast, slow)
+}
+
+#[test]
+fn a_rise_of_the_target_pauses_every_member_at_the_same_picture() {
+    let (fast, slow) = coordinated_change(2000);
+    assert_eq!(fast.frames(), slow.frames()[..fast.frames().len()].to_vec());
+    let n = assert_aligned(&fast, &slow, 0, ms(5));
+    assert!(n >= 60);
+    for s in [&fast, &slow] {
+        let t = |n: u64| s.out.iter().find(|x| x.0 == n).unwrap().1;
+        let pause = t(1500) - t(1499);
+        assert!(pause.abs_diff(ms(2040)) < ms(5), "{pause:?}");
+        assert_eq!(s.p.counters().steps_wait, 1);
+        assert_eq!(s.p.facts().state, AlignState::Aligned);
+        assert_clean_output(s);
+    }
+}
+
+#[test]
+fn a_fall_of_the_target_skips_the_same_stretch_on_every_member() {
+    let (fast, slow) = coordinated_change(-2000);
+    let n = assert_aligned(&fast, &slow, 0, ms(5));
+    assert!(n >= 60);
+    for s in [&fast, &slow] {
+        let frames = s.frames();
+        // Frames 1500..1550 (2 s) are skipped; 1550 follows 1499 without a pause.
+        assert!(frames.contains(&1499) && frames.contains(&1550));
+        assert!(!frames.iter().any(|n| (1500..1550).contains(n)));
+        let t = |n: u64| s.out.iter().find(|x| x.0 == n).unwrap().1;
+        assert!((t(1550) - t(1499)).abs_diff(FRAME) < ms(5));
+        assert_eq!(s.p.counters().steps_drop, 1);
+        assert_eq!(s.p.facts().state, AlignState::Aligned);
+        assert_clean_output(s);
+    }
+    let common = fast.frames().len().min(slow.frames().len());
+    assert_eq!(fast.frames()[..common], slow.frames()[..common]);
+}
+
+#[test]
+fn alignment_holds_across_the_pts_wrap() {
+    let t0 = Instant::now();
+    // The PTS wraps 20 s into the content.
+    let base = PTS_WRAP - 90_000 * 20;
+    let enc = Encoder::with_base(base);
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut fast = Sim::with_encoders(
+        settings(3.0, 45),
+        t0,
+        Feed::live(t0, secs(0), 0, 1500),
+        vec![Encoder::with_base(base)],
+    );
+    let mut slow = Sim::with_encoders(
+        settings(3.0, 45),
+        t0,
+        Feed::live(t0, secs(12), 0, 1500),
+        vec![Encoder::with_base(base)],
+    );
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    fast.run(t0 + secs(60));
+    slow.run(t0 + secs(60));
+    let n = assert_aligned(&fast, &slow, 0, ms(5));
+    assert!(n >= 40);
+    for s in [&fast, &slow] {
+        assert_eq!(s.p.facts().state, AlignState::Aligned);
+        assert_eq!(s.p.counters().steps_wait + s.p.counters().steps_drop, 0);
+        // Every frame after the first keyframe went out.
+        let frames = s.frames();
+        assert!(frames.windows(2).all(|w| w[1] == w[0] + 1));
+    }
+}
+
+#[test]
+fn a_timeline_jump_keeps_both_playing_aligned_until_a_new_plan() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    // At frame 750 (30 s) the encoder restarts with timestamps an hour further on.
+    let restart = || vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 3600)];
+    let mut fast = Sim::with_encoders(
+        settings(3.0, 45),
+        t0,
+        Feed::live(t0, secs(0), 0, 2500).switch_encoder(750),
+        restart(),
+    );
+    let mut slow = Sim::with_encoders(
+        settings(3.0, 45),
+        t0,
+        Feed::live(t0, secs(12), 0, 2500).switch_encoder(750),
+        restart(),
+    );
+    fast.p.set_schedule(Some(schedule));
+    slow.p.set_schedule(Some(schedule));
+    fast.run(t0 + secs(60));
+    slow.run(t0 + secs(60));
+    for s in [&fast, &slow] {
+        let f = s.p.facts();
+        assert_eq!(f.state, AlignState::DifferentSource, "{f:?}");
+        assert_eq!(f.reason, Some(AlignReason::TimelineJump));
+        // Played on without a pause or a skip: 749 then 750, one frame apart.
+        let t = |n: u64| s.out.iter().find(|x| x.0 == n).unwrap().1;
+        assert!((t(750) - t(749)).abs_diff(FRAME) < ms(5));
+        assert_clean_output(s);
+    }
+    assert_aligned(&fast, &slow, 0, ms(5));
+    // The decider issues a plan for the new timeline: the same moment for frame 1500.
+    let new = Encoder::with_base(900_000 + 90_000 * 3600);
+    let k = fast.keyframes();
+    let at = *k.get(&1000).unwrap() + secs(20);
+    let plan2 = Schedule::new(
+        2,
+        Anchor {
+            pts: new.pts_of(1500),
+            at,
+            rate_ppb: 0,
+        },
+    );
+    fast.p.set_schedule(Some(plan2));
+    slow.p.set_schedule(Some(plan2));
+    fast.run(t0 + secs(100));
+    slow.run(t0 + secs(100));
+    for s in [&fast, &slow] {
+        assert_eq!(s.p.facts().state, AlignState::Aligned);
+        assert_eq!(s.p.counters().steps_wait + s.p.counters().steps_drop, 0);
+    }
+    assert_aligned(&fast, &slow, 0, ms(5));
+}
+
+#[test]
+fn a_drift_of_100_ppm_holds_the_delay_for_a_day() {
+    let t0 = Instant::now();
+    // The source clock runs 100 ppm fast: 25.0025 frames per local second.
+    let frame_ns = 40_000_000u64 * 1_000_000 / 1_000_100;
+    let day = 24 * 3600 * 25;
+    let frames: Vec<(Instant, u64, usize)> = (0..day)
+        .map(|n| (t0 + Duration::from_nanos(n * frame_ns), n, 0))
+        .collect();
+    let mut s = Sim::new(settings(2.0, 30), t0, Feed::new(frames));
+    s.keep_bytes = false;
+    let mut worst = Duration::ZERO;
+    let mut hour = t0;
+    while hour < t0 + secs(24 * 3600) {
+        hour += secs(600);
+        s.run(hour);
+        s.out.clear();
+        let d = s.p.facts().delay.unwrap();
+        worst = worst.max(d.abs_diff(secs(2)));
+    }
+    assert!(worst < ms(20), "delay off by {worst:?}");
+    // About the delay of content in memory, never creeping up.
+    assert!(s.max_bytes_seen < 400_000, "{} bytes", s.max_bytes_seen);
+    assert_eq!(s.p.counters().steps_wait + s.p.counters().steps_drop, 0);
+}
+
+#[test]
+fn the_byte_cap_holds_and_reports_the_server_ahead() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    // Planned 25 s after the live edge; the cap (50 kbit/s for 30 s, the stream is about
+    // 150 kbit/s with these frames) leaves room for about 9 s.
+    let schedule = plan(1, &enc, t0 + secs(25));
+    let s = PlayoutSettings::new(secs(2), secs(30), 50_000, ms(250), 200);
+    let mut sim = Sim::new(s, t0, Feed::live(t0, secs(0), 0, 2000));
+    sim.p.set_schedule(Some(schedule));
+    sim.run(t0 + secs(75));
+    let f = sim.p.facts();
+    assert_eq!(f.state, AlignState::Ahead, "{f:?}");
+    assert_eq!(f.reason, Some(AlignReason::ByteCap));
+    let gop_bytes = (PPF + 1) * TS_PACKET_SIZE * GOP as usize + 4 * TS_PACKET_SIZE;
+    assert!(
+        sim.max_bytes_seen <= s.max_bytes + gop_bytes,
+        "{} > {}",
+        sim.max_bytes_seen,
+        s.max_bytes
+    );
+    assert_clean_output(&sim);
+}
+
+#[test]
+fn the_maximum_is_never_exceeded_and_the_server_reports_ahead() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    // The plan asks for 40 s; this server may hold 30 at most.
+    let schedule = plan(1, &enc, t0 + secs(40));
+    let mut s = Sim::new(settings(2.0, 30), t0, Feed::live(t0, secs(0), 0, 2000));
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(75));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::Ahead);
+    assert_eq!(f.reason, Some(AlignReason::MaxReached));
+    let need = f.reason_ms.unwrap();
+    assert!((9_990..=10_200).contains(&need), "{need}");
+    assert!(s.held_max <= secs(30), "held {:?}", s.held_max);
+    // A server too late for its plan plays with its floor.
+    let schedule = plan(1, &enc, t0 + secs(1));
+    let mut late = Sim::new(settings(2.0, 30), t0, Feed::live(t0, secs(0), 0, 500));
+    late.p.set_schedule(Some(schedule));
+    late.run(t0 + secs(15));
+    let f = late.p.facts();
+    assert_eq!(f.state, AlignState::Behind);
+    assert_eq!(f.reason, Some(AlignReason::TooFarBehind));
+    assert!(f.delay.unwrap().abs_diff(secs(2)) < ms(10));
+}
+
+#[test]
+fn a_plan_a_hair_before_the_floor_is_on_the_edge_not_behind() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    // The plan asks for 2 s less 5 ms: what the slowest server of a group gets when the
+    // decider's lag is a few milliseconds off the server's own.
+    let schedule = plan(1, &enc, t0 + secs(2) - ms(5));
+    let mut s = Sim::new(settings(2.0, 30), t0, Feed::live(t0, secs(0), 0, 2000));
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(30));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::Aligned, "{f:?}");
+    assert!(f.delay.unwrap().abs_diff(secs(2)) < ms(10));
+}
+
+#[test]
+fn lowering_the_maximum_while_holding_more_skips_at_a_keyframe() {
+    let t0 = Instant::now();
+    let mut s = Sim::new(settings(20.0, 30), t0, Feed::live(t0, secs(0), 0, 2000));
+    s.run(t0 + secs(40));
+    s.p.set_settings(settings(2.0, 10));
+    s.run(t0 + secs(70));
+    assert!(s.p.counters().steps_drop >= 1);
+    let d = s.p.facts().delay.unwrap();
+    assert!(d.abs_diff(secs(2)) < ms(20), "{d:?}");
+    assert_clean_output(&s);
+}
+
+#[test]
+fn a_switch_to_an_input_that_lags_does_not_repeat_content() {
+    let t0 = Instant::now();
+    // From frame 500 on the frames come 3 s later (a backup input that lags): with a delay
+    // of 10 s that still fits, so nothing is lost and nothing repeats.
+    let mut feed = Feed::live(t0, secs(0), 0, 1500);
+    for f in &mut feed.frames {
+        if f.1 >= 500 {
+            f.0 += secs(3);
+        }
+    }
+    // The switch delivers the 3 s before it again (the backup's own live edge).
+    let mut again: Vec<(Instant, u64, usize)> = (425..500)
+        .map(|n| (t0 + secs(3) + FRAME * n as u32, n, 0))
+        .collect();
+    feed.frames.append(&mut again);
+    feed.frames.sort_by_key(|f| (f.0, f.1));
+    feed.switches.push(t0 + secs(20));
+    let mut s = Sim::new(settings(10.0, 30), t0, feed);
+    s.run(t0 + secs(70));
+    let frames = s.frames();
+    assert!(
+        frames.windows(2).all(|w| w[1] == w[0] + 1),
+        "lost or repeated frames"
+    );
+    assert!(s.p.counters().overlaps >= 3);
+    assert_clean_output(&s);
+}
+
+#[test]
+fn late_content_on_a_plan_is_dropped_until_the_plan_is_met() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(5_500));
+    // Frames 500..550 arrive 4 s late (a backlog), the rest on time.
+    let mut feed = Feed::live(t0, secs(0), 0, 1500);
+    for f in &mut feed.frames {
+        if (500..550).contains(&f.1) {
+            f.0 = t0 + FRAME * 550;
+        }
+    }
+    feed.frames.sort_by_key(|f| (f.0, f.1));
+    let mut s = Sim::new(settings(3.0, 30), t0, feed);
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(60));
+    let frames = s.frames();
+    // Late but within the 5.5 s delay: everything plays, on time.
+    assert!(frames.windows(2).all(|w| w[1] == w[0] + 1));
+    assert_eq!(s.p.counters().late, 0);
+    // The input stalls at frame 500 until 28 s and then delivers the backlog at once: the
+    // GOPs whose moment passed (500, 525, 550) are dropped, the plan stays.
+    let mut feed = Feed::live(t0, secs(0), 0, 1500);
+    for f in &mut feed.frames {
+        if (500..700).contains(&f.1) {
+            f.0 = t0 + FRAME * 700;
+        }
+    }
+    feed.frames.sort_by_key(|f| (f.0, f.1));
+    let mut s = Sim::new(settings(3.0, 30), t0, feed);
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(60));
+    let frames = s.frames();
+    assert!(!frames.iter().any(|n| (500..575).contains(n)));
+    assert!(frames.contains(&575));
+    assert_eq!(s.p.counters().late, 3);
+    assert_eq!(s.p.counters().steps_wait, 0);
+    assert_eq!(s.p.facts().state, AlignState::Aligned);
+    assert_clean_output(&s);
+}
+
+#[test]
+fn an_audio_only_stream_is_unsupported_but_plays() {
+    use crate::stable::synth::PcrMode;
+    let t0 = Instant::now();
+    // A program whose PMT has no video: the synthetic generator's PMT always lists video,
+    // so take a stream of only its audio packets and a PMT without video.
+    let mut ts = SynthTs::new(GOP, 1).with_pcr(PcrMode::Audio);
+    let mut p = Playout::new(settings(2.0, 30), t0);
+    let mut emitted = 0usize;
+    for n in 0..500u64 {
+        let data = ts.frames(1);
+        let audio: Vec<u8> = data
+            .as_chunks::<TS_PACKET_SIZE>()
+            .0
+            .iter()
+            .filter(|p| {
+                let t = TsPacket::new(p);
+                t.pid() != VIDEO_PID && t.pid() != crate::stable::synth::PMT_PID
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let mut chunk = audio_pmt();
+        chunk.extend_from_slice(&audio);
+        let at = t0 + FRAME * n as u32;
+        p.push(&chunk, at, &mut |_| 0);
+        p.play(at, |run| emitted += run.len());
+    }
+    assert!(emitted > 0);
+    assert_eq!(p.facts().state, AlignState::Unsupported);
+    assert_eq!(p.facts().reason, Some(AlignReason::NoVideo));
+}
+
+/// A PMT (on the synthetic PMT PID) with only the audio stream, PCR on audio.
+fn audio_pmt() -> Vec<u8> {
+    use gammity_ts::{Pmt, PmtStream, SectionPacketizer};
+    let pmt = Pmt {
+        program_number: 1,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: crate::stable::synth::AUDIO_PID,
+        program_descriptors: Vec::new(),
+        streams: vec![PmtStream {
+            stream_type: 0x03,
+            pid: crate::stable::synth::AUDIO_PID,
+            descriptors: Vec::new(),
+        }],
+    };
+    let mut out = Vec::new();
+    if let (Ok(section), Ok(packetizer)) = (
+        pmt.to_section(),
+        SectionPacketizer::new(crate::stable::synth::PMT_PID),
+    ) {
+        packetizer.packetize(&section, 0, &mut out);
+    }
+    out
+}
+
+#[test]
+fn source_offsets_map_output_pts_back_to_the_source() {
+    // The stream's timeline stage added 7 s to every timestamp: the plan, which is in source
+    // PTS, still applies.
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(5_500));
+    let mut shifted = Encoder::with_base(pts_add(900_000, 90_000 * 7));
+    let mut p = Playout::new(settings(3.0, 30), t0);
+    p.set_schedule(Some(schedule));
+    let mut first_key = None;
+    for n in 0..300u64 {
+        let at = t0 + FRAME * n as u32;
+        p.push(&shifted.frame(n), at, &mut |_| 90_000 * 7);
+        p.play(at, |run| {
+            for packet in run.as_chunks::<TS_PACKET_SIZE>().0 {
+                if first_key.is_none() && tag(packet) == Some(0) {
+                    first_key = Some(at);
+                }
+            }
+        });
+        if first_key.is_none() && n > 200 {
+            break;
+        }
+    }
+    assert_eq!(p.facts().state, AlignState::Aligned, "{:?}", p.facts());
+    // The samples are in source PTS.
+    assert!(p.facts().samples.iter().all(|s| {
+        let k = super::schedule::pts_diff(s.pts, enc.pts_of(0));
+        k >= 0 && k % (90_000) == 0
+    }));
+}
+
+/// One random scenario for the properties.
+#[derive(Debug, Clone)]
+struct Scenario {
+    lag_ms: u64,
+    floor_s: u64,
+    max_s: u64,
+    /// Plan: delay after the earliest arrival (`None`: no plan).
+    plan_ms: Option<u64>,
+    outages: Vec<(u64, u64)>,
+    /// A coordinated change: frame and shift.
+    change: Option<(u64, i64)>,
+    /// Byte cap (bit/s).
+    cap_bps: u64,
+    jitter: Vec<u64>,
+    /// From this frame on the input lags this much more (negative: less), as after a switch
+    /// to another input of the same content.
+    lag_change: Option<(u64, i64)>,
+    /// From this frame on the encoder runs on another timeline.
+    timeline_jump: Option<u64>,
+    /// After this many frames on the other timeline it comes back on the first (a backup that
+    /// covered for the primary): the buffer returns to the plan.
+    timeline_back: Option<u64>,
+    /// The source clock runs this many ppm fast.
+    drift_ppm: u64,
+    /// The source loops every this many GOPs (a looping file), without an input switch.
+    loop_gops: Option<u64>,
+}
+
+fn scenario() -> impl Strategy<Value = Scenario> {
+    (
+        0u64..15_000,
+        1u64..6,
+        8u64..40,
+        proptest::option::of(0u64..50_000),
+        proptest::collection::vec((25u64..1400, 1u64..150), 0..3),
+        proptest::option::of((400u64..1400, -5_000i64..5_000)),
+        prop_oneof![Just(20_000_000u64), 200_000u64..2_000_000],
+        proptest::collection::vec(0u64..30, 40),
+        proptest::option::of((100u64..1400, -8_000i64..8_000)),
+        proptest::option::of((100u64..1400, proptest::option::of(100u64..600))),
+        0u64..300,
+        proptest::option::of(4u64..40),
+    )
+        .prop_map(
+            |(
+                lag_ms,
+                floor_s,
+                extra,
+                plan_ms,
+                outages,
+                change,
+                cap_bps,
+                jitter,
+                lag_change,
+                timeline,
+                drift_ppm,
+                loop_gops,
+            )| Scenario {
+                lag_ms,
+                floor_s,
+                max_s: floor_s + extra.min(40),
+                plan_ms,
+                outages,
+                change,
+                cap_bps,
+                jitter,
+                lag_change,
+                timeline_jump: timeline.map(|t| t.0),
+                timeline_back: timeline.and_then(|t| t.1),
+                drift_ppm,
+                loop_gops,
+            },
+        )
+}
+
+fn run_scenario(sc: &Scenario) -> Sim {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let mut feed = Feed::live(t0, ms(sc.lag_ms), 0, 1600);
+    for &(from, len) in &sc.outages {
+        feed = feed.without(from, from + len);
+    }
+    if let Some(from) = sc.timeline_jump {
+        feed = feed.switch_encoder(from);
+        if let Some(len) = sc.timeline_back {
+            for f in &mut feed.frames {
+                if f.1 >= from + len {
+                    f.2 = 0;
+                }
+            }
+        }
+    }
+    // Drift, a change of the lag (another input), and arrival jitter of up to 30 ms (order
+    // kept).
+    let mut last = t0;
+    for (k, f) in feed.frames.iter_mut().enumerate() {
+        let content = (f.0 - t0).as_nanos() as u64;
+        f.0 = t0 + Duration::from_nanos(content - content / 1_000_000 * sc.drift_ppm);
+        if let Some((from, delta)) = sc.lag_change
+            && f.1 >= from
+        {
+            f.0 = if delta >= 0 {
+                f.0 + ms(delta as u64)
+            } else {
+                f.0.checked_sub(ms((-delta) as u64)).unwrap_or(t0)
+            };
+        }
+        f.0 += ms(sc.jitter[k % sc.jitter.len()]);
+        f.0 = f.0.max(last);
+        if sc.lag_change.is_some_and(|(from, _)| f.1 == from) {
+            // The switch falls between this frame and the one before, also when the new
+            // input delivers it at the same moment.
+            f.0 = f.0.max(last + Duration::from_nanos(1));
+            feed.switches.push(f.0);
+        }
+        last = f.0;
+    }
+    let settings = PlayoutSettings::new(secs(sc.floor_s), secs(sc.max_s), sc.cap_bps, ms(250), 200);
+    let encoders = vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 7200)];
+    let mut s = Sim::with_encoders(settings, t0, feed, encoders);
+    if let Some(gops) = sc.loop_gops {
+        s.content = Box::new(move |n| n % (gops * GOP));
+    }
+    if let Some(plan_ms) = sc.plan_ms {
+        let mut schedule = plan(1, &enc, t0 + ms(plan_ms));
+        s.p.set_schedule(Some(schedule));
+        s.run(t0 + secs(20));
+        if let Some((frame, shift)) = sc.change {
+            let base = schedule.anchor.at;
+            let at = if shift >= 0 {
+                base + ms(shift as u64)
+            } else {
+                base.checked_sub(ms((-shift) as u64)).unwrap_or(base)
+            };
+            schedule.generation = 2;
+            schedule.next = Some((
+                enc.pts_of(frame),
+                Anchor {
+                    pts: enc.pts_of(0),
+                    at,
+                    rate_ppb: 0,
+                },
+            ));
+            s.p.set_schedule(Some(schedule));
+        }
+    }
+    s.run(t0 + secs(120));
+    s
+}
+
+/// On a plan that fits the window, with a source without gaps or loops, the keyframes on the
+/// planned timeline go out within the tolerance of the plan once it is met (after the first
+/// 20 s), also after a stretch on another timeline (10 s after the return).
+fn on_plan_keyframes(sc: &Scenario, s: &Sim) -> Result<(), TestCaseError> {
+    let delay_ms = sc.plan_ms.map(|p| p as i64 - sc.lag_ms as i64);
+    let fits = delay_ms.is_some_and(|d| {
+        d >= (sc.floor_s * 1000 + 500) as i64 && d <= (sc.max_s * 1000 - 1000) as i64
+    });
+    let steady = sc.outages.is_empty()
+        && sc.change.is_none()
+        && sc.lag_change.is_none()
+        && sc.loop_gops.is_none()
+        && sc.cap_bps == 20_000_000;
+    if let (Some(plan_ms), true, true) = (sc.plan_ms, fits, steady) {
+        let back = match (sc.timeline_jump, sc.timeline_back) {
+            (Some(from), Some(len)) => Some(from + len),
+            _ => None,
+        };
+        let on_plan = |n: u64| match (sc.timeline_jump, back) {
+            (Some(from), Some(back)) => n < from || n >= back + 250,
+            (Some(from), None) => n < from,
+            _ => true,
+        };
+        for (n, t) in s.keyframes() {
+            if n < 500 || !on_plan(n) {
+                continue;
+            }
+            let planned = s.t0 + ms(plan_ms) + FRAME * n as u32;
+            let error = if t > planned {
+                t - planned
+            } else {
+                planned - t
+            };
+            prop_assert!(
+                error <= ms(300),
+                "keyframe {} off the plan by {:?}",
+                n,
+                error
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Scenarios on a plan that fits the window, without gaps, loops or changes: only the
+/// timeline (and a return to it), drift and jitter vary.
+fn steady_scenario() -> impl Strategy<Value = Scenario> {
+    (scenario(), 0u64..30_000).prop_map(|(mut sc, x)| {
+        sc.outages.clear();
+        sc.change = None;
+        sc.lag_change = None;
+        sc.loop_gops = None;
+        sc.cap_bps = 20_000_000;
+        let room = (sc.max_s - sc.floor_s) * 1000 - 1500;
+        sc.plan_ms = Some(sc.lag_ms + sc.floor_s * 1000 + 500 + x % room);
+        sc
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_buffer_exceeds_max_only_by_1s_at_a_source_jump_never_reorders_and_changes_only_at_keyframes(sc in scenario()) {
+        let s = run_scenario(&sc);
+        let lost = |n: u64| sc.outages.iter().any(|&(f, l)| n >= f && n < f + l);
+        // Never held longer than the maximum, with one exception (a product decision): the
+        // frame right before a source jump of more than 1 s (an outage, a switch to an input
+        // that lags) may be held up to a second more. The cutter holds its last packets until
+        // the PCR after the gap, and the buffer catches up in one step instead of dropping
+        // frames.
+        for &(n, t) in &s.out {
+            let arrived = s.arrivals[&n];
+            let before_gap = lost(n + 1)
+                || s.arrivals.get(&(n + 1)).is_some_and(|&a| a - arrived > ms(500));
+            let max = secs(sc.max_s) + if before_gap { secs(1) } else { Duration::ZERO };
+            let held = t - arrived;
+            prop_assert!(
+                held <= max,
+                "frame {} held {:?} > {:?} (max, + 1 s only before a source jump)",
+                n,
+                held,
+                max
+            );
+        }
+        // Never more than the byte cap (plus the GOP being received and played).
+        let gop_bytes = 2 * ((PPF + 1) * TS_PACKET_SIZE * GOP as usize + 4 * TS_PACKET_SIZE);
+        prop_assert!(s.max_bytes_seen <= s.p.settings().max_bytes + gop_bytes);
+        // In order, whole GOPs, continuous counters and timestamps.
+        let frames = s.frames();
+        for w in frames.windows(2) {
+            prop_assert!(w[1] > w[0], "frame {} after {}", w[1], w[0]);
+            // A change of content lands on a keyframe, unless the input itself lost the
+            // frames in between.
+            if w[1] != w[0] + 1 && !(w[0] + 1..w[1]).all(lost) {
+                prop_assert_eq!(w[1] % GOP, 0, "change from {} to {} not at a keyframe", w[0], w[1]);
+            }
+        }
+        prop_assert_eq!(cc_errors(&s.bytes), 0);
+        // Timestamps continuous: video PTS always forward, PCR always forward, in steps of at
+        // most a second where the content continues, and never further than the content
+        // left out (lost by the input, or skipped to keep the delay) where it does not.
+        prop_assert_eq!(pts_backward(&s.bytes), None);
+        let played: std::collections::BTreeSet<u64> = frames.iter().copied().collect();
+        for w in pcr_trace(&s.bytes).windows(2) {
+            let step = w[1].2.signed_ticks_since(w[0].2);
+            prop_assert!(step > 0, "PCR went back after frame {:?}", w[0].0);
+            let left_out = match (w[0].0, w[1].1) {
+                (Some(a), Some(b)) if b > a => (a + 1..b).filter(|n| !played.contains(n)).count(),
+                _ => 0,
+            };
+            let limit = 27_000_000 * 11 / 10 + left_out as i64 * 1_080_000;
+            prop_assert!(
+                step <= limit,
+                "PCR step of {} ms after frame {:?} (next {:?})",
+                step / 27_000,
+                w[0].0,
+                w[1].1
+            );
+        }
+        // Nothing lost but whole GOPs (or the rest of a GOP the input lost frames of): every
+        // GOP that went out starts at its keyframe (unless the input lost it), and is complete
+        // when its input was.
+        let last = frames.last().copied().unwrap_or(0);
+        for &n in &frames {
+            let gop = n - n % GOP;
+            prop_assert!(played.contains(&gop) || lost(gop), "frame {} without its keyframe", n);
+        }
+        // GOPs cut short to stay within the maximum are counted.
+        let mut cut_short = 0;
+        for gop in played.iter().filter(|n| *n % GOP == 0) {
+            if gop + GOP > last {
+                continue;
+            }
+            // A jump of the source timeline inside a GOP ends it there, like a loss.
+            let jumps = [
+                sc.timeline_jump,
+                sc.timeline_jump.zip(sc.timeline_back).map(|(f, l)| f + l),
+            ];
+            let jumped = jumps.iter().flatten().any(|&j| j > *gop && j < gop + GOP);
+            let complete_in = !jumped && (*gop..gop + GOP).all(|n| !lost(n));
+            if complete_in && !(*gop..gop + GOP).all(|n| played.contains(&n)) {
+                cut_short += 1;
+            }
+        }
+        prop_assert!(cut_short <= s.p.counters().max_cuts, "{} GOPs incomplete", cut_short);
+        // The output never stops for good (a loop, a jump, an overlap): what arrived early
+        // enough to be played within the maximum went out, or something at most 12 s of
+        // arrivals before it (or the maximum and 2 s: a drop step onto the plan skips the
+        // input for as long as the queue in front of it plays, and the feed may end first).
+        // Not checked when the first keyframe after the input switch is a loop point: that
+        // looks exactly like a switch to an input that lags by the loop, and such an overlap
+        // is dropped for up to the maximum.
+        let ambiguous = match (sc.loop_gops, sc.lag_change) {
+            (Some(gops), Some((from, _))) => (from.div_ceil(GOP) * GOP).is_multiple_of(gops * GOP),
+            _ => false,
+        };
+        let horizon = s.t0 + secs(120 - sc.max_s - 2);
+        let last_in = s
+            .arrivals
+            .iter()
+            .filter(|&(&n, &a)| a <= horizon && !lost(n))
+            .map(|(_, &a)| a)
+            .max();
+        let last_out = s.out.iter().filter_map(|(n, _)| s.arrivals.get(n)).max();
+        if let Some(last_in) = last_in.filter(|_| !ambiguous) {
+            prop_assert!(
+                last_out.is_some_and(|&o| o + secs(12).max(secs(sc.max_s + 2)) >= last_in),
+                "output stopped: last played arrived {:?}, last in {:?}",
+                last_out.map(|&o| o - s.t0),
+                last_in - s.t0
+            );
+        }
+        on_plan_keyframes(&sc, &s)?;
+    }
+
+    #[test]
+    fn keyframes_on_the_planned_timeline_go_out_on_the_plan(sc in steady_scenario()) {
+        let s = run_scenario(&sc);
+        on_plan_keyframes(&sc, &s)?;
+        assert_clean_output(&s);
+    }
+}
+
+/// A source that loops (a file input, a looping fallback) every 10 s, without an input
+/// switch, for 100 s.
+fn looping(plan_at: Option<Duration>) -> Sim {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let mut s = Sim::new(settings(2.0, 30), t0, Feed::live(t0, secs(0), 0, 2500));
+    s.content = Box::new(|n| n % 250);
+    if let Some(at) = plan_at {
+        s.p.set_schedule(Some(plan(1, &enc, t0 + at)));
+    }
+    s.run(t0 + secs(110));
+    s
+}
+
+/// Every frame of every loop went out, in order, each loop right after the one before.
+fn assert_loops_play_through(s: &Sim) {
+    let frames = s.frames();
+    assert_eq!(frames.first(), Some(&0));
+    assert_eq!(frames.last(), Some(&2498), "output stopped");
+    assert!(
+        frames.windows(2).all(|w| w[1] == w[0] + 1),
+        "lost or repeated frames"
+    );
+    let t = |n: u64| s.out.iter().find(|x| x.0 == n).unwrap().1;
+    for k in 1..10 {
+        let pause = t(250 * k) - t(250 * k - 1);
+        assert!(pause.abs_diff(FRAME) < ms(5), "loop {k}: {pause:?}");
+    }
+    assert_eq!(s.p.counters().timeline_jumps, 9);
+    assert_eq!(s.p.counters().overlaps, 0);
+    assert_clean_output(s);
+}
+
+#[test]
+fn a_looping_source_keeps_playing() {
+    let s = looping(None);
+    assert_loops_play_through(&s);
+    assert_eq!(s.p.facts().state, AlignState::NoPlan);
+}
+
+#[test]
+fn a_looping_source_keeps_playing_with_a_plan() {
+    let s = looping(Some(ms(5_000)));
+    assert_loops_play_through(&s);
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::DifferentSource, "{f:?}");
+    assert_eq!(f.reason, Some(AlignReason::TimelineJump));
+}
+
+#[test]
+fn an_input_that_lags_more_than_the_maximum_plays_on_at_once() {
+    // At 40 s the stream switches to an input 30 s behind: its content was played already
+    // and, with a maximum of 8 s, it could never catch up. Rather than leave the output
+    // silent, it is played on as another timeline at once.
+    let t0 = Instant::now();
+    let mut feed = Feed::live(t0, secs(0), 0, 2000);
+    feed.switches.push(t0 + secs(40));
+    let mut s = Sim::new(settings(2.0, 8), t0, feed);
+    s.content = Box::new(|n| if n < 1000 { n } else { n - 750 });
+    s.run(t0 + secs(85));
+    let c = s.p.counters();
+    assert_eq!((c.overlaps, c.timeline_jumps), (0, 1), "{c:?}");
+    let frames = s.frames();
+    assert_eq!(frames.first(), Some(&0));
+    assert!(frames.windows(2).all(|w| w[1] == w[0] + 1));
+    assert!(frames.contains(&1998));
+    assert_clean_output(&s);
+}
+
+#[test]
+fn an_overlap_that_lasts_longer_than_the_maximum_is_played_on() {
+    // At 40 s the stream switches to an input 6 s behind that delivers at half speed: the
+    // overlap would last 12 s of arrival. It is dropped for the maximum (8 s), then played
+    // on as another timeline.
+    let t0 = Instant::now();
+    let mut feed = Feed::live(t0, secs(0), 0, 1000);
+    feed.frames
+        .extend((1000..1500u64).map(|n| (t0 + secs(40) + ms(80) * (n - 1000) as u32, n, 0)));
+    feed.switches.push(t0 + secs(40));
+    let mut s = Sim::new(settings(2.0, 8), t0, feed);
+    s.content = Box::new(|n| if n < 1000 { n } else { n - 150 });
+    s.run(t0 + secs(85));
+    let c = s.p.counters();
+    assert_eq!((c.overlaps, c.timeline_jumps), (5, 1), "{c:?}");
+    let frames = s.frames();
+    assert!(frames.contains(&999) && frames.contains(&1125) && frames.contains(&1498));
+    assert!(!frames.iter().any(|n| (1000..1125).contains(n)));
+    assert_clean_output(&s);
+}
+
+#[test]
+fn back_on_the_planned_timeline_after_a_backup_on_another() {
+    // Frames 750..1250 come from a backup on another timeline (an hour further on), then the
+    // primary is back: the buffer steps onto the unchanged plan by itself.
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let frames: Vec<(Instant, u64, usize)> = (0..2500u64)
+        .map(|k| {
+            (
+                t0 + FRAME * k as u32,
+                k,
+                usize::from((750..1250).contains(&k)),
+            )
+        })
+        .collect();
+    let mut feed = Feed::new(frames);
+    feed.switches = vec![t0 + FRAME * 750, t0 + FRAME * 1250];
+    let mut s = Sim::with_encoders(
+        settings(3.0, 45),
+        t0,
+        feed,
+        vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 3600)],
+    );
+    let schedule = plan(1, &enc, t0 + ms(5_500));
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(30));
+    assert_eq!(s.p.facts().state, AlignState::Aligned);
+    s.run(t0 + secs(45));
+    assert_eq!(s.p.facts().state, AlignState::DifferentSource);
+    s.run(t0 + secs(100));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::Aligned, "{f:?}");
+    assert!(f.error_ns.unwrap().abs() < 5_000_000);
+    // Every keyframe of the primary after its return goes out on the plan: as far from
+    // keyframe 0 (which went out on the plan) as their content.
+    let k = s.keyframes();
+    for (n, t) in k.range(1250..) {
+        let d = (*t - k[&0]).abs_diff(FRAME * *n as u32);
+        assert!(d < ms(1), "keyframe {n} off the plan by {d:?}");
+    }
+    assert_eq!(s.p.counters().timeline_jumps, 2);
+    assert!(s.frames().windows(2).all(|w| w[1] == w[0] + 1));
+    assert_clean_output(&s);
+}
+
+/// PID of the SCTE-35 cues in [`scte35_cues_follow_the_fold_of_a_loop`].
+const CUE_PID: u16 = 0x1F4;
+
+/// The synthetic program's PMT with an SCTE-35 stream added.
+fn pmt_with_cues() -> Vec<u8> {
+    use gammity_ts::{Pmt, PmtStream, SectionPacketizer};
+    let stream = |stream_type, pid| PmtStream {
+        stream_type,
+        pid,
+        descriptors: Vec::new(),
+    };
+    let pmt = Pmt {
+        program_number: 1,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: VIDEO_PID,
+        program_descriptors: Vec::new(),
+        streams: vec![
+            stream(0x1B, VIDEO_PID),
+            stream(0x03, crate::stable::synth::AUDIO_PID),
+            stream(0x86, CUE_PID),
+        ],
+    };
+    let mut out = Vec::new();
+    let section = pmt.to_section().expect("PMT");
+    SectionPacketizer::new(crate::stable::synth::PMT_PID)
+        .expect("PID")
+        .packetize(&section, 0, &mut out);
+    out
+}
+
+/// One packet with a `time_signal` cue for source PTS `pts`.
+fn cue_packet(pts: u64) -> Vec<u8> {
+    use gammity_ts::scte35::{SpliceCommand, SpliceInfoSection};
+    let section = SpliceInfoSection::new(SpliceCommand::TimeSignal(Some(pts)))
+        .to_bytes()
+        .expect("cue");
+    let mut p = vec![0xFF; TS_PACKET_SIZE];
+    p[..4].copy_from_slice(&[0x47, 0x40 | (CUE_PID >> 8) as u8, CUE_PID as u8, 0x10]);
+    p[4] = 0;
+    p[5..5 + section.len()].copy_from_slice(&section);
+    p
+}
+
+#[test]
+fn scte35_cues_follow_the_fold_of_a_loop() {
+    // A 10 s loop: from frame 250 on the output timestamps are folded. A cue sent with frame
+    // 300 names the picture of frame 310 (content frame 60 of the loop): after the fold it
+    // must still name that picture.
+    let t0 = Instant::now();
+    let mut enc = Encoder::new();
+    let mut p = Playout::new(settings(2.0, 30), t0);
+    let mut out = Vec::new();
+    for n in 0..600u64 {
+        let frame = enc.frame_tagged(n % 250, n);
+        let mut data = Vec::new();
+        let mut pmt_done = false;
+        for packet in frame.as_chunks::<TS_PACKET_SIZE>().0 {
+            if TsPacket::new(packet).pid() == crate::stable::synth::PMT_PID {
+                if !pmt_done {
+                    data.extend_from_slice(&pmt_with_cues());
+                    pmt_done = true;
+                }
+            } else {
+                data.extend_from_slice(packet);
+            }
+        }
+        if n == 300 {
+            data.extend_from_slice(&cue_packet(enc.pts_of(60)));
+        }
+        let at = t0 + FRAME * n as u32;
+        p.push(&data, at, &mut |_| 0);
+        p.play(at, |run| out.extend_from_slice(run));
+    }
+    p.play(t0 + secs(60), |run| out.extend_from_slice(run));
+    assert_eq!(p.counters().timeline_jumps, 2);
+    // The output PTS of every frame, and the cue.
+    let mut pts_of = BTreeMap::new();
+    let mut last_pts = None;
+    let mut splice = None;
+    for packet in out.as_chunks::<TS_PACKET_SIZE>().0 {
+        if let Some(pts) = video_pts(packet) {
+            last_pts = Some(pts);
+        }
+        if let (Some(n), Some(pts)) = (tag(packet), last_pts) {
+            pts_of.entry(n).or_insert(pts);
+        }
+        let t = TsPacket::new(packet);
+        if t.pid() == CUE_PID {
+            let payload = t.payload().expect("payload");
+            let section = gammity_ts::scte35::SpliceInfoSection::parse(&payload[1..])
+                .expect("a valid cue (CRC)");
+            splice = section.splice_pts();
+        }
+    }
+    let target = pts_of[&310];
+    assert_ne!(target, enc.pts_of(60), "the timestamps were folded");
+    assert_eq!(splice, Some(target), "the cue names the picture it named");
+}
+
+#[test]
+fn pat_and_pmt_go_out_during_an_output_gap() {
+    // An outage of 3.6 s (frames 410..500): the output pauses for as long, and the PAT and
+    // PMT go out every 400 ms in between (counters continuing), without a PCR.
+    let t0 = Instant::now();
+    let mut s = Sim::new(
+        settings(3.0, 30),
+        t0,
+        Feed::live(t0, secs(0), 0, 1000).without(410, 490),
+    );
+    s.run(t0 + secs(45));
+    let t = |n: u64| s.out.iter().find(|x| x.0 == n).unwrap().1;
+    let (from, to) = (t(409), t(500));
+    let in_gap: Vec<Instant> = s
+        .pats
+        .iter()
+        .copied()
+        .filter(|&a| a > from && a < to)
+        .collect();
+    assert!(in_gap.len() >= 7, "{} PATs in the gap", in_gap.len());
+    // The first one 400 ms after the last packet of frame 409 (timed up to a PCR interval
+    // after its first), then every 400 ms.
+    assert!(in_gap[0] - from <= ms(700), "{:?}", in_gap[0] - from);
+    let mut last = in_gap[0];
+    for &a in &in_gap {
+        assert!(a - last <= ms(450), "{:?} without a PAT", a - last);
+        last = a;
+    }
+    assert!(to - last <= ms(850));
+    assert!(s.p.counters().psi_repeats >= 7);
+    // No PCR was invented: none between the last packets of 409 and frame 500.
+    assert!(
+        !s.pcrs
+            .iter()
+            .any(|&a| a > from + ms(100) && a < to - ms(100)),
+        "a PCR in the gap"
+    );
+    assert_clean_output(&s);
+}
+
+#[test]
+fn a_gop_cut_short_is_not_played_again_when_it_comes_again() {
+    // A switch to an input 1.09 s ahead lands on the loop point of a 14 s loop, with a
+    // maximum of 14 s: GOP 325 is cut short at the maximum after two frames, and when the
+    // loop brings that GOP again its keyframe overlaps what went out by less than the
+    // contiguity tolerance. It still counts as an overlap: the output never goes back.
+    let sc = Scenario {
+        lag_ms: 0,
+        floor_s: 1,
+        max_s: 14,
+        plan_ms: Some(13_818),
+        outages: vec![],
+        change: None,
+        cap_bps: 20_000_000,
+        jitter: vec![0; 40],
+        lag_change: Some((326, -1090)),
+        timeline_jump: None,
+        timeline_back: None,
+        drift_ppm: 259,
+        loop_gops: Some(14),
+    };
+    let s = run_scenario(&sc);
+    assert!(s.p.counters().max_cuts >= 1, "{:?}", s.p.counters());
+    assert_clean_output(&s);
+}
+
+#[test]
+fn what_the_cutter_held_through_a_gap_longer_than_the_maximum_is_dropped() {
+    // An outage of 12 s with a maximum of 8 s: the cutter holds the last packets before it
+    // until the PCR after it. They never go out later than the maximum plus the 1 s exception
+    // at a source jump after they arrived.
+    for (from, to) in [(410, 710), (400, 700), (424, 724)] {
+        let t0 = Instant::now();
+        let mut s = Sim::new(
+            settings(2.0, 8),
+            t0,
+            Feed::live(t0, secs(0), 0, 1200).without(from, to),
+        );
+        s.run(t0 + secs(60));
+        for &(n, t) in &s.out {
+            let held = t - s.arrivals[&n];
+            assert!(
+                held <= secs(9),
+                "frame {n} held {held:?} > max + 1 s jump exception"
+            );
+        }
+        let frames = s.frames();
+        assert!(frames.contains(&(from - 2)) && frames.contains(&(to.div_ceil(GOP) * GOP)));
+        assert_clean_output(&s);
+    }
+}
+
+#[test]
+fn zz_probe() {
+    let sc = Scenario {
+        lag_ms: 0,
+        floor_s: 1,
+        max_s: 22,
+        plan_ms: Some(32998),
+        outages: vec![],
+        change: None,
+        cap_bps: 20_000_000,
+        jitter: vec![0; 40],
+        lag_change: None,
+        timeline_jump: Some(276),
+        timeline_back: Some(180),
+        drift_ppm: 40,
+        loop_gops: Some(32),
+    };
+    let s = run_scenario(&sc);
+    for (n, t) in s.keyframes() {
+        eprintln!("key {n} at {:?} arr {:?}", t - s.t0, s.arrivals[&n] - s.t0);
+    }
+    eprintln!("{:?}", s.p.counters());
+}
+
+#[test]
+fn a_forward_jump_below_far_is_another_source_too() {
+    // At frame 750 the encoder restarts with timestamps 50 s further on: not far (the far
+    // threshold is the maximum and a minute), but more than the maximum and a forward jump
+    // the cutter saw. That is another source, not a plan the buffer is ahead of.
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let mut s = Sim::with_encoders(
+        settings(3.0, 30),
+        t0,
+        Feed::live(t0, secs(0), 0, 1500).switch_encoder(750),
+        vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 50)],
+    );
+    s.p.set_schedule(Some(plan(1, &enc, t0 + ms(5_500))));
+    s.run(t0 + secs(50));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::DifferentSource, "{f:?}");
+    assert_eq!(f.reason, Some(AlignReason::TimelineJump));
+    assert_eq!(s.p.counters().timeline_jumps, 1);
+    assert_clean_output(&s);
+}

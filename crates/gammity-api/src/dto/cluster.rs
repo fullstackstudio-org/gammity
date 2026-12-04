@@ -1007,3 +1007,204 @@ pub struct ClusterBalancerDecision {
     /// Why.
     pub reason: String,
 }
+
+/// `GET /api/v1/cluster/align`: the streams of this server that align with others and the sets
+/// they belong to, as this server knows them (on the controller every set is complete). The
+/// first cut of the alignment API: the stream pages and the cluster view build on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterAlign {
+    /// The controller this server knows of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// This server's node id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Whether this server runs the decider.
+    pub decider: bool,
+    /// The aligned streams that run here.
+    pub streams: Vec<AlignStreamView>,
+    /// The sets (one per align key), from the last plan this server received or, on the
+    /// decider, as the decider has them.
+    pub sets: Vec<AlignSetView>,
+}
+
+/// One aligned stream of this server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignStreamView {
+    /// The stream id.
+    pub stream: String,
+    /// The input on air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// How the stream holds the plan (the `align` block of the stream status).
+    #[serde(flatten)]
+    pub align: StreamAlign,
+}
+
+/// One set of servers that carry the same channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignSetView {
+    /// The align key.
+    pub key: String,
+    /// The generation of the plan.
+    pub generation: u64,
+    /// How long after the earliest member the group sends, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_ms: Option<i64>,
+    /// Members that are present and aligned.
+    #[serde(default)]
+    pub aligned: u32,
+    /// Members that are present.
+    #[serde(default)]
+    pub present: u32,
+    /// How far apart the present members send the same picture, milliseconds (largest error
+    /// against the plan minus the smallest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_ms: Option<i64>,
+    /// The largest error against the plan of any present member, milliseconds (absolute).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst_error_ms: Option<i64>,
+    /// The members.
+    pub members: Vec<AlignMemberView>,
+}
+
+/// One member of a set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignMemberView {
+    /// The node id.
+    pub node: String,
+    /// Its state as the decider sees it.
+    pub state: String,
+    /// Why it is not aligned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How much later than the earliest member it receives the content, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_ms: Option<i64>,
+    /// Its buffer, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<i64>,
+    /// Its error against the plan, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_ms: Option<i64>,
+    /// Whether it answered the decider's last exchange. A member that did not shows state
+    /// `absent`, with its lag when the decider knows it.
+    pub present: bool,
+    /// Its smallest buffer, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_ms: Option<i64>,
+    /// Its largest buffer, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ms: Option<i64>,
+    /// The bound of the error of its clock against the decider's, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_uncertain_ms: Option<i64>,
+}
+
+/// The `align` block of `GET /streams/{id}/status`: how this stream holds the plan of its
+/// group. Only streams with `align` that run on this server have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamAlign {
+    /// The align key.
+    pub key: String,
+    /// `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
+    /// `unsupported`, `fed_by_member` or `off`.
+    pub state: String,
+    /// Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
+    /// `timeline_jump`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The time behind or beyond, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_ms: Option<u64>,
+    /// The generation of the plan it applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// The buffer now, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    /// The buffer the plan asks, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_delay_ms: Option<u64>,
+    /// Against the plan, milliseconds (positive: later).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_ms: Option<i64>,
+    /// The smallest buffer of this server, milliseconds.
+    pub floor_ms: u64,
+    /// The largest buffer of this server, milliseconds.
+    pub max_ms: u64,
+    /// How much later than the earliest member of the set this server receives the content,
+    /// milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_ms: Option<i64>,
+    /// Bytes held.
+    pub buffer_bytes: u64,
+    /// The bound of the error of this server's clock against the decider's, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_uncertain_ms: Option<i64>,
+    /// The node that runs the decider this server follows (this server's own id on the
+    /// decider).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decider: Option<String>,
+    /// How long ago the last plan came in, milliseconds (0 on the decider).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_age_ms: Option<u64>,
+    /// Steps that made the output wait.
+    pub steps_wait: u64,
+    /// Steps that skipped content.
+    pub steps_drop: u64,
+    /// Gaps of missing content.
+    pub gaps: u64,
+    /// Moves of the group target this server was told of since it started.
+    pub retargets: u64,
+    /// When the state last changed, Unix milliseconds (absent before this server saw it
+    /// change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_change: Option<u64>,
+}
+
+/// `GET /streams/{id}/align`: the set this stream belongs to, with every member as the plan's
+/// member table has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamAlignSet {
+    /// The stream id.
+    pub stream: String,
+    /// This server's view of the stream (the same as `align` in the stream status).
+    pub align: StreamAlign,
+    /// The set; absent while no plan has come in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<AlignSetView>,
+}
+
+/// The body of `POST /cluster/align/retarget` and `POST /streams/{id}/align/retarget`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlignRetargetRequest {
+    /// Stream ids of this server whose align sets are meant (or align keys the table of this
+    /// server knows). Ignored by `POST /streams/{id}/align/retarget`.
+    #[serde(default)]
+    pub ids: Vec<String>,
+    /// `tighten`: the smallest target inside the most intervals (it may fall); `fit`: the
+    /// target inside the most intervals, the current one on a tie.
+    pub action: AlignRetargetAction,
+}
+
+/// What an operator asks of a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignRetargetAction {
+    /// The smallest target inside the most intervals; it may fall.
+    Tighten,
+    /// The target inside the most intervals, the current one on a tie.
+    Fit,
+}
+
+/// The answer of a retarget request: it is queued at the decider and carried out at its next
+/// step (within a second).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignRetargetResult {
+    /// The align keys asked for.
+    pub keys: Vec<String>,
+    /// What was asked.
+    pub action: AlignRetargetAction,
+}

@@ -380,6 +380,127 @@ export interface AitApplicationDef {
   organization_id: number;
 }
 
+/** One member of a set. */
+export interface AlignMemberView {
+  /** The bound of the error of its clock against the decider's, milliseconds. */
+  clock_uncertain_ms?: number | null;
+  /** Its buffer, milliseconds. */
+  delay_ms?: number | null;
+  /** Its error against the plan, milliseconds. */
+  error_ms?: number | null;
+  /** Its smallest buffer, milliseconds. */
+  floor_ms?: number | null;
+  /** How much later than the earliest member it receives the content, milliseconds. */
+  lag_ms?: number | null;
+  /** Its largest buffer, milliseconds. */
+  max_ms?: number | null;
+  /** The node id. */
+  node: string;
+  /** Whether it answered the decider's last exchange. A member that did not shows state
+   * `absent`, with its lag when the decider knows it. */
+  present: boolean;
+  /** Why it is not aligned. */
+  reason?: string | null;
+  /** Its state as the decider sees it. */
+  state: string;
+}
+
+/** What an operator asks of a set. */
+export type AlignRetargetAction = "tighten" | "fit";
+
+/** The body of `POST /cluster/align/retarget` and `POST /streams/{id}/align/retarget`. */
+export interface AlignRetargetRequest {
+  /** `tighten`: the smallest target inside the most intervals (it may fall); `fit`: the
+   * target inside the most intervals, the current one on a tie. */
+  action: AlignRetargetAction;
+  /** Stream ids of this server whose align sets are meant (or align keys the table of this
+   * server knows). Ignored by `POST /streams/{id}/align/retarget`. */
+  ids?: string[];
+}
+
+/** The answer of a retarget request: it is queued at the decider and carried out at its next
+ * step (within a second). */
+export interface AlignRetargetResult {
+  /** What was asked. */
+  action: AlignRetargetAction;
+  /** The align keys asked for. */
+  keys: string[];
+}
+
+/** One set of servers that carry the same channel. */
+export interface AlignSetView {
+  /** Members that are present and aligned. */
+  aligned?: number;
+  /** The generation of the plan. */
+  generation: number;
+  /** The align key. */
+  key: string;
+  /** The members. */
+  members: AlignMemberView[];
+  /** Members that are present. */
+  present?: number;
+  /** How far apart the present members send the same picture, milliseconds (largest error
+   * against the plan minus the smallest). */
+  spread_ms?: number | null;
+  /** How long after the earliest member the group sends, milliseconds. */
+  target_ms?: number | null;
+  /** The largest error against the plan of any present member, milliseconds (absolute). */
+  worst_error_ms?: number | null;
+}
+
+/** One aligned stream of this server. */
+export interface AlignStreamView {
+  /** Bytes held. */
+  buffer_bytes: number;
+  /** The bound of the error of this server's clock against the decider's, milliseconds. */
+  clock_uncertain_ms?: number | null;
+  /** The node that runs the decider this server follows (this server's own id on the
+   * decider). */
+  decider?: string | null;
+  /** The buffer now, milliseconds. */
+  delay_ms?: number | null;
+  /** Against the plan, milliseconds (positive: later). */
+  error_ms?: number | null;
+  /** The smallest buffer of this server, milliseconds. */
+  floor_ms: number;
+  /** Gaps of missing content. */
+  gaps: number;
+  /** The generation of the plan it applies. */
+  generation?: number | null;
+  /** The input on air. */
+  input?: string | null;
+  /** The align key. */
+  key: string;
+  /** How much later than the earliest member of the set this server receives the content,
+   * milliseconds. */
+  lag_ms?: number | null;
+  /** When the state last changed, Unix milliseconds (absent before this server saw it
+   * change). */
+  last_change?: number | null;
+  /** The largest buffer of this server, milliseconds. */
+  max_ms: number;
+  /** How long ago the last plan came in, milliseconds (0 on the decider). */
+  plan_age_ms?: number | null;
+  /** Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
+   * `timeline_jump`. */
+  reason?: string | null;
+  /** The time behind or beyond, milliseconds. */
+  reason_ms?: number | null;
+  /** Moves of the group target this server was told of since it started. */
+  retargets: number;
+  /** `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
+   * `unsupported`, `fed_by_member` or `off`. */
+  state: string;
+  /** Steps that skipped content. */
+  steps_drop: number;
+  /** Steps that made the output wait. */
+  steps_wait: number;
+  /** The stream id. */
+  stream: string;
+  /** The buffer the plan asks, milliseconds. */
+  target_delay_ms?: number | null;
+}
+
 /** Numbers of one analyzer (an input or the outgoing stream). */
 export interface AnalyzerInfo {
   /** Total bitrate over the last second, bits per second. */
@@ -1014,6 +1135,23 @@ export type ClientMessage = {
 } | {
   type: "ping";
 };
+
+/** `GET /api/v1/cluster/align`: the streams of this server that align with others and the sets
+ * they belong to, as this server knows them (on the controller every set is complete). The
+ * first cut of the alignment API: the stream pages and the cluster view build on it. */
+export interface ClusterAlign {
+  /** The controller this server knows of. */
+  controller?: string | null;
+  /** Whether this server runs the decider. */
+  decider: boolean;
+  /** This server's node id. */
+  node?: string | null;
+  /** The sets (one per align key), from the last plan this server received or, on the
+   * decider, as the decider has them. */
+  sets: AlignSetView[];
+  /** The aligned streams that run here. */
+  streams: AlignStreamView[];
+}
 
 /** `GET /api/v1/cluster/balancer`: how the balancer of this node weighs the
  * delivery nodes now, its counters and the last decisions. */
@@ -6721,6 +6859,10 @@ export type ServerMessage = (Hello & {
   type: "cluster.snapshot";
 }) | (ClusterLive & {
   type: "cluster.update";
+}) | (ClusterAlign & {
+  type: "align.snapshot";
+}) | (ClusterAlign & {
+  type: "align.update";
 }) | (ProvisioningChanged & {
   type: "provisioning.changed";
 }) | (NodesOverview & {
@@ -7400,6 +7542,67 @@ export interface Stepwise {
   step_width: number;
 }
 
+/** The `align` block of `GET /streams/{id}/status`: how this stream holds the plan of its
+ * group. Only streams with `align` that run on this server have it. */
+export interface StreamAlign {
+  /** Bytes held. */
+  buffer_bytes: number;
+  /** The bound of the error of this server's clock against the decider's, milliseconds. */
+  clock_uncertain_ms?: number | null;
+  /** The node that runs the decider this server follows (this server's own id on the
+   * decider). */
+  decider?: string | null;
+  /** The buffer now, milliseconds. */
+  delay_ms?: number | null;
+  /** Against the plan, milliseconds (positive: later). */
+  error_ms?: number | null;
+  /** The smallest buffer of this server, milliseconds. */
+  floor_ms: number;
+  /** Gaps of missing content. */
+  gaps: number;
+  /** The generation of the plan it applies. */
+  generation?: number | null;
+  /** The align key. */
+  key: string;
+  /** How much later than the earliest member of the set this server receives the content,
+   * milliseconds. */
+  lag_ms?: number | null;
+  /** When the state last changed, Unix milliseconds (absent before this server saw it
+   * change). */
+  last_change?: number | null;
+  /** The largest buffer of this server, milliseconds. */
+  max_ms: number;
+  /** How long ago the last plan came in, milliseconds (0 on the decider). */
+  plan_age_ms?: number | null;
+  /** Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
+   * `timeline_jump`. */
+  reason?: string | null;
+  /** The time behind or beyond, milliseconds. */
+  reason_ms?: number | null;
+  /** Moves of the group target this server was told of since it started. */
+  retargets: number;
+  /** `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
+   * `unsupported`, `fed_by_member` or `off`. */
+  state: string;
+  /** Steps that skipped content. */
+  steps_drop: number;
+  /** Steps that made the output wait. */
+  steps_wait: number;
+  /** The buffer the plan asks, milliseconds. */
+  target_delay_ms?: number | null;
+}
+
+/** `GET /streams/{id}/align`: the set this stream belongs to, with every member as the plan's
+ * member table has it. */
+export interface StreamAlignSet {
+  /** This server's view of the stream (the same as `align` in the stream status). */
+  align: StreamAlign;
+  /** The set; absent while no plan has come in. */
+  set?: AlignSetView | null;
+  /** The stream id. */
+  stream: string;
+}
+
 /** Datapath counters of a stream. */
 export interface StreamCounters {
   /** Input chunks missed because the stream task lagged. */
@@ -7679,6 +7882,8 @@ export type StreamState = "onair" | "error" | "off" | "starting" | "idle" | "no_
 
 /** Everything about one stream (`GET /streams/{id}/status`). */
 export interface StreamStatus {
+  /** How the stream holds the plan of its align group, when it has `align` and runs here. */
+  align?: StreamAlign | null;
   /** Failover state. */
   backup: BackupInfo;
   /** Datapath counters. */

@@ -288,6 +288,9 @@ pub struct StreamStats {
     pub panics: Counter,
     /// Index of the active input slot (gauge).
     pub active_input: Counter,
+    /// Packets that went through the playout buffer (aligned streams only; stays zero on
+    /// every other stream).
+    pub aligned_packets: Counter,
 }
 
 /// Plain copy of [`StreamStats`].
@@ -305,6 +308,7 @@ pub struct StreamStatsSnapshot {
     pub restarts: u64,
     pub panics: u64,
     pub active_input: u64,
+    pub aligned_packets: u64,
 }
 
 impl StreamStats {
@@ -323,6 +327,7 @@ impl StreamStats {
             restarts: self.restarts.get(),
             panics: self.panics.get(),
             active_input: self.active_input.get(),
+            aligned_packets: self.aligned_packets.get(),
         }
     }
 }

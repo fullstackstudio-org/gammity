@@ -194,6 +194,7 @@ mod tests {
             pipeline: Arc::new(PassthroughPipeline),
             outputs,
             settings: StreamSettings::default(),
+            align: None,
         }
     }
 

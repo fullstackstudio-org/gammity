@@ -409,6 +409,9 @@ pub async fn render(api: &ApiState) -> String {
         }
     }
     render_link(api, &mut out);
+    if let Some(align) = api.hub().align() {
+        render_align(&align.streams(), &align.clock_bounds(), &mut out);
+    }
     render_hooks(api, &mut out);
     render_provisioning(api, &mut out);
     let sides: Vec<Tr101290Sides> = api
@@ -551,6 +554,108 @@ fn render_link(api: &ApiState, out: &mut String) {
         fetches.add(&labels, u.descriptor_fetches);
     }
     for family in [&sessions, &bytes, &refused, &up, &skew, &fetches] {
+        family.render(out);
+    }
+}
+
+/// Alignment families (label `stream`, `state`, `kind` or `node`; all bounded by the config):
+/// one sample per aligned stream of this server, and the clock bound of every node the plans
+/// of this server name.
+fn render_align(
+    streams: &[(String, crate::dto::StreamAlign)],
+    clock_bounds_us: &[(String, i64)],
+    out: &mut String,
+) {
+    use gammity_core::align::AlignState;
+    #[allow(clippy::cast_precision_loss)]
+    fn secs(ms: i64) -> f64 {
+        ms as f64 / 1000.0
+    }
+    const STATES: [AlignState; 10] = [
+        AlignState::Aligned,
+        AlignState::Converging,
+        AlignState::Behind,
+        AlignState::Ahead,
+        AlignState::Alone,
+        AlignState::NoPlan,
+        AlignState::DifferentSource,
+        AlignState::Unsupported,
+        AlignState::FedByMember,
+        AlignState::Off,
+    ];
+    let mut state = gauge(
+        "gammity_stream_align_state",
+        "1 for the alignment state a stream is in, 0 for the others.",
+    );
+    let mut delay = gauge(
+        "gammity_stream_align_delay_seconds",
+        "How long an aligned stream holds the content now.",
+    );
+    let mut target = gauge(
+        "gammity_stream_align_target_delay_seconds",
+        "How long the plan of the group asks an aligned stream to hold the content.",
+    );
+    let mut error = gauge(
+        "gammity_stream_align_error_seconds",
+        "When an aligned stream sends against the plan (positive: later).",
+    );
+    let mut lag = gauge(
+        "gammity_stream_align_lag_seconds",
+        "How much later than the earliest member of its set an aligned stream receives the content.",
+    );
+    let mut buffer = gauge(
+        "gammity_stream_align_buffer_bytes",
+        "Bytes held by the playout buffer of an aligned stream.",
+    );
+    let mut steps = counter(
+        "gammity_stream_align_steps_total",
+        "Steps and gaps of the playout buffer of an aligned stream, by kind (wait, drop, gap).",
+    );
+    let mut retargets = counter(
+        "gammity_stream_align_retargets_total",
+        "Moves of the group target an aligned stream was told of.",
+    );
+    for (id, a) in streams {
+        let l = [("stream", id.as_str())];
+        for s in STATES {
+            state.add(
+                &[("stream", id.as_str()), ("state", s.as_str())],
+                flag(a.state == s.as_str()),
+            );
+        }
+        if let Some(ms) = a.delay_ms {
+            delay.add(&l, secs(i64::try_from(ms).unwrap_or(i64::MAX)));
+        }
+        if let Some(ms) = a.target_delay_ms {
+            target.add(&l, secs(i64::try_from(ms).unwrap_or(i64::MAX)));
+        }
+        if let Some(ms) = a.error_ms {
+            error.add(&l, secs(ms));
+        }
+        if let Some(ms) = a.lag_ms {
+            lag.add(&l, secs(ms));
+        }
+        buffer.add(&l, a.buffer_bytes);
+        for (kind, n) in [
+            ("wait", a.steps_wait),
+            ("drop", a.steps_drop),
+            ("gap", a.gaps),
+        ] {
+            steps.add(&[("stream", id.as_str()), ("kind", kind)], n);
+        }
+        retargets.add(&l, a.retargets);
+    }
+    let mut bound = gauge(
+        "gammity_cluster_align_clock_bound_seconds",
+        "Bound of the error of the cluster clock of a node against the alignment decider's.",
+    );
+    for (node, us) in clock_bounds_us {
+        #[allow(clippy::cast_precision_loss)]
+        bound.add(&[("node", node.as_str())], *us as f64 / 1_000_000.0);
+    }
+    for family in [
+        &state, &delay, &target, &error, &lag, &buffer, &steps, &retargets, &bound,
+    ] {
         family.render(out);
     }
 }
@@ -2364,5 +2469,104 @@ mod tests {
         assert_eq!(c.gap_buckets[3], 1);
         assert_eq!(c.gap_buckets[9], 1);
         assert!((c.gap_sum_s - 2.0153).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod align_tests {
+    use super::*;
+    use crate::dto::StreamAlign;
+
+    fn block(state: &str) -> StreamAlign {
+        StreamAlign {
+            key: "news".to_owned(),
+            state: state.to_owned(),
+            reason: None,
+            reason_ms: None,
+            generation: Some(3),
+            delay_ms: Some(11_000),
+            target_delay_ms: Some(11_000),
+            error_ms: Some(-40),
+            floor_ms: 2000,
+            max_ms: 30_000,
+            lag_ms: Some(4000),
+            buffer_bytes: 1_000_000,
+            clock_uncertain_ms: Some(2),
+            decider: Some("n0".to_owned()),
+            plan_age_ms: Some(300),
+            steps_wait: 5,
+            steps_drop: 2,
+            gaps: 1,
+            retargets: 3,
+            last_change: None,
+        }
+    }
+
+    #[test]
+    fn the_alignment_families_have_the_specified_names_and_labels() {
+        let mut out = String::new();
+        render_align(
+            &[("news".to_owned(), block("converging"))],
+            &[("n1".to_owned(), 2500)],
+            &mut out,
+        );
+        for line in [
+            "gammity_stream_align_state{stream=\"news\",state=\"converging\"} 1",
+            "gammity_stream_align_state{stream=\"news\",state=\"aligned\"} 0",
+            "gammity_stream_align_state{stream=\"news\",state=\"fed_by_member\"} 0",
+            "gammity_stream_align_delay_seconds{stream=\"news\"} 11",
+            "gammity_stream_align_target_delay_seconds{stream=\"news\"} 11",
+            "gammity_stream_align_error_seconds{stream=\"news\"} -0.04",
+            "gammity_stream_align_lag_seconds{stream=\"news\"} 4",
+            "gammity_stream_align_buffer_bytes{stream=\"news\"} 1000000",
+            "gammity_stream_align_steps_total{stream=\"news\",kind=\"wait\"} 5",
+            "gammity_stream_align_steps_total{stream=\"news\",kind=\"drop\"} 2",
+            "gammity_stream_align_steps_total{stream=\"news\",kind=\"gap\"} 1",
+            "gammity_stream_align_retargets_total{stream=\"news\"} 3",
+            "gammity_cluster_align_clock_bound_seconds{node=\"n1\"} 0.0025",
+        ] {
+            assert!(
+                out.lines().any(|l| l == line),
+                "missing {line:?} in:\n{out}"
+            );
+        }
+        for kind in [
+            ("gammity_stream_align_state", "gauge"),
+            ("gammity_stream_align_steps_total", "counter"),
+            ("gammity_stream_align_retargets_total", "counter"),
+            ("gammity_cluster_align_clock_bound_seconds", "gauge"),
+        ] {
+            assert!(
+                out.contains(&format!("# TYPE {} {}", kind.0, kind.1)),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_without_a_plan_prints_no_value_it_does_not_have() {
+        let mut a = block("no_plan");
+        a.delay_ms = None;
+        a.target_delay_ms = None;
+        a.error_ms = None;
+        a.lag_ms = None;
+        let mut out = String::new();
+        render_align(&[("news".to_owned(), a)], &[], &mut out);
+        assert!(out.contains("gammity_stream_align_state{stream=\"news\",state=\"no_plan\"} 1"));
+        for name in [
+            "delay_seconds",
+            "target_delay_seconds",
+            "error_seconds",
+            "lag_seconds",
+        ] {
+            assert!(
+                !out.contains(&format!("gammity_stream_align_{name}")),
+                "{name}"
+            );
+        }
+        assert!(!out.contains("clock_bound"));
+        let mut none = String::new();
+        render_align(&[], &[], &mut none);
+        assert!(none.is_empty());
     }
 }

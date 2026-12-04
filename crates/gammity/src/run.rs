@@ -260,7 +260,15 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     );
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
     let cluster = start_cluster(&store, &api, &mut listeners, &cancel)?;
+    // The `align` block of the stream status and the alignment metrics.
+    api.hub()
+        .set_align(gammity_api::cluster::align::view::AlignSource::new(
+            engine.align_streams(),
+            cluster.clone(),
+        ));
     if let Some(c) = &cluster {
+        // The aligned streams of this node: plans go in, facts come out (cluster alignment).
+        c.align().set_streams(Some(engine.align_streams()));
         // The push outputs of placed streams send through the cluster's gates (task 15.7).
         engine.set_gates(c.placement().gates());
         // A hot-standby pair (task 15.12): the outputs that send only on the active node
@@ -440,6 +448,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .wait_stopped(Duration::from_secs(10))
         .await;
     tokio::join!(engine.shutdown(), listeners.shutdown());
+    // The plans this node remembers (cluster alignment) are written once more.
+    if let Some(c) = &cluster {
+        c.align().persist(true);
+    }
     // Sessions whose task has not noticed the shutdown yet are written as ended by it, then
     // the record files are flushed and closed.
     engine

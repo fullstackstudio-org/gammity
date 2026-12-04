@@ -57,6 +57,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::align::AlignHandle;
+use crate::align::stream::AlignRun;
 use crate::batch::TsBatch;
 use crate::bus::{RecvError, SourceBusRx, StreamBusTx, TryRecvError};
 use crate::chunk::TsChunk;
@@ -112,6 +114,9 @@ pub(crate) struct StreamCore {
     last_ingest: Option<Instant>,
     /// When the last chunk of the input on air arrived (also when the feed held it back).
     last_input: Option<Instant>,
+    /// The playout buffer of an aligned stream: what the stages produce goes through it, and
+    /// what it plays goes to the stream bus.
+    align: Option<AlignRun>,
 }
 
 impl Drop for StreamCore {
@@ -172,7 +177,14 @@ impl StreamCore {
             carry: None,
             last_ingest: None,
             last_input: None,
+            align: None,
         }
+    }
+
+    /// Sends what the stages produce through a playout buffer (an aligned stream).
+    pub(crate) fn with_align(mut self, run: AlignRun) -> Self {
+        self.align = Some(run);
+        self
     }
 
     /// When the last chunk of the input on air arrived (`None`: never).
@@ -250,6 +262,9 @@ impl StreamCore {
         drop(old);
         self.ctx = StageCtx::new(now, input);
         self.ctx.input_pnr = pnr;
+        if let Some(align) = &mut self.align {
+            align.pipeline_replaced();
+        }
         if let Some(carry) = &self.carry {
             let ctx = &mut self.ctx;
             let stages = &mut self.pipeline.stages;
@@ -284,6 +299,9 @@ impl StreamCore {
         self.ctx.input = input;
         self.ctx.input_psi = psi;
         self.ctx.splice = splice;
+        if let Some(align) = &mut self.align {
+            align.input_switched();
+        }
         self.pipeline.input_switch(&mut self.ctx);
         self.ctx.input_psi = None;
         self.ctx.splice = None;
@@ -333,6 +351,18 @@ impl StreamCore {
             stage.process(&mut self.batch, ctx);
         }
         self.batch.commit();
+        if !self.ctx.timeline_ledger.is_empty() {
+            match &mut self.align {
+                Some(align) => align.ledger(&mut self.ctx.timeline_ledger),
+                None => self.ctx.timeline_ledger.clear(),
+            }
+        }
+        if self.align.is_some() {
+            // The buffer takes everything at once: it paces the output itself.
+            self.flush_pending();
+            self.play_due(now);
+            return;
+        }
         if self.batch.committed_len() > 0 && self.pending_recv.is_none() {
             self.pending_recv = Some(recv);
         }
@@ -381,6 +411,38 @@ impl StreamCore {
         }
     }
 
+    /// When the playout buffer of an aligned stream has packets due (`None` without one).
+    pub(crate) fn play_deadline(&self) -> Option<Instant> {
+        self.align.as_ref().and_then(AlignRun::next_wake)
+    }
+
+    /// Plays what the playout buffer of an aligned stream has due at `now`.
+    pub(crate) fn play_due(&mut self, now: Instant) {
+        let Some(align) = &mut self.align else {
+            return;
+        };
+        let chunk_packets = self.settings.chunk_packets;
+        let (out, stats, psi) = (&self.out, &self.stats, &mut self.psi);
+        align.play(now, |run| {
+            let recv = std::time::Instant::now();
+            for part in run.chunks(chunk_packets * gammity_ts::packet::TS_PACKET_SIZE) {
+                let chunk = TsChunk::new_unchecked(bytes::Bytes::copy_from_slice(part), recv);
+                stats.output_chunks.inc();
+                stats.output_packets.add(chunk.packet_count() as u64);
+                psi.observe(&chunk);
+                out.send(chunk);
+            }
+        });
+    }
+
+    /// Follows the alignment settings, the plan and the input on air (`input`), and publishes
+    /// the alignment status. Nothing without a playout buffer.
+    pub(crate) fn align_poll(&mut self, now: Instant, input: Option<&str>) {
+        if let Some(align) = &mut self.align {
+            align.poll(now, input);
+        }
+    }
+
     /// The next instant the stream task has to wake up without input (flush or tick).
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         match (self.flush_deadline(), self.tick_deadline()) {
@@ -418,6 +480,13 @@ impl StreamCore {
 
     fn publish(&mut self, packets: usize, recv: std::time::Instant) {
         if let Some(data) = self.batch.take_chunk(packets) {
+            if let Some(align) = &mut self.align {
+                self.stats
+                    .aligned_packets
+                    .add((data.len() / gammity_ts::packet::TS_PACKET_SIZE) as u64);
+                align.push(&data, self.ctx.now);
+                return;
+            }
             let chunk = TsChunk::new_unchecked(data, recv);
             self.stats.output_chunks.inc();
             self.stats.output_packets.add(chunk.packet_count() as u64);
@@ -495,6 +564,8 @@ pub(crate) struct StreamTaskCtx {
     pub cancel: CancellationToken,
     /// New input sets from the supervisor (`None`: the inputs never change while it runs).
     pub live: Option<LiveLink>,
+    /// The alignment of the stream (`None`: not aligned, today's path).
+    pub align: Option<AlignHandle>,
 }
 
 /// The supervisor's side channel to a running stream task: new input sets, and the flag the
@@ -755,6 +826,13 @@ impl Failover {
 
     fn input_id(&self, i: usize) -> String {
         self.inputs.get(i).map(|s| s.id.clone()).unwrap_or_default()
+    }
+
+    /// The id of the input on air.
+    fn on_air_id(&self) -> Option<&str> {
+        self.on_air
+            .and_then(|i| self.inputs.get(i))
+            .map(|s| s.id.as_str())
     }
 
     fn set_manual(&mut self, manual: Option<String>) {
@@ -1371,6 +1449,7 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         carry,
         cancel,
         mut live,
+        align,
     } = ctx;
     stats.active_input.set(NO_INPUT);
     if inputs.is_empty() {
@@ -1392,7 +1471,11 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
     let mut core = StreamCore::new(pipeline, out, Arc::clone(&stats), settings)
         .with_psi_snapshot(psi)
         .with_carry(carry);
+    if let Some(handle) = &align {
+        core = core.with_align(handle.run(Instant::now()));
+    }
     failover.step(&mut core, Instant::now())?;
+    core.align_poll(Instant::now(), failover.on_air_id());
 
     let timer = tokio::time::sleep_until(Instant::now());
     tokio::pin!(timer);
@@ -1405,8 +1488,15 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
     control.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let result = loop {
-        // No input on air: no timer-driven stages either (no PSI without an input).
-        let deadline = failover.on_air.and(core.next_deadline());
+        // No input on air: no timer-driven stages either (no PSI without an input). The
+        // playout buffer of an aligned stream plays on regardless.
+        let deadline = match (
+            failover.on_air.and(core.next_deadline()),
+            core.play_deadline(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if deadline != armed {
             if let Some(d) = deadline {
                 timer.as_mut().reset(d);
@@ -1420,6 +1510,7 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
                 let now = Instant::now();
                 core.tick_due(now);
                 core.flush_due(now);
+                core.play_due(now);
                 // Re-arm from the new deadlines even if they equal the old value.
                 armed = None;
             }
@@ -1427,6 +1518,7 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
                 if let Err(e) = failover.step(&mut core, Instant::now()) {
                     break Err(e);
                 }
+                core.align_poll(Instant::now(), failover.on_air_id());
             }
             changed = policy_rx.changed() => {
                 if changed.is_ok() {
@@ -1738,6 +1830,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         assert!(mock::wait_until(Duration::from_secs(1), || source.is_running()).await);
@@ -1787,6 +1880,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         assert!(mock::wait_until(Duration::from_secs(1), || source.is_running()).await);
@@ -1829,6 +1923,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -2132,6 +2227,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
 
@@ -2252,6 +2348,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         let mut sa = Synth::new(0, 0);
@@ -2335,6 +2432,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         let mut sa = Synth::new(0, 0);
@@ -2425,6 +2523,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         let mut sa = Synth::new(0, 0);
@@ -2452,5 +2551,345 @@ mod tests {
         cancel.cancel();
         assert_eq!(task.await.expect("join"), Ok(()));
         registry.shutdown().await;
+    }
+
+    // --- Alignment: the playout buffer in the stream task (task 3 of the cluster-align plan).
+
+    /// An aligned stream's handle: window `min_ms`..30 s, no stable inputs.
+    fn align_handle(min_ms: u64) -> crate::align::AlignHandle {
+        crate::align::AlignHandle::new(crate::align::AlignConfig {
+            min: Duration::from_millis(min_ms),
+            max: Duration::from_secs(30),
+            max_bitrate_bps: 20_000_000,
+            tolerance: Duration::from_millis(250),
+            slew_ppm: 200,
+            stable: std::collections::HashMap::new(),
+            fed_from: std::collections::HashMap::new(),
+            alone: false,
+        })
+    }
+
+    /// Content time (ms) of a packet id of [`Synth`] (three ids per 20 ms step).
+    fn content_ms(id: u64) -> u64 {
+        (id % B_BASE) / 3 * 20
+    }
+
+    struct AlignRig {
+        task: tokio::task::JoinHandle<Result<(), StreamError>>,
+        rx: crate::bus::BusRx,
+        cancel: CancellationToken,
+        registry: SourceRegistry,
+        backup: BackupHandle,
+        stats: Arc<StreamStats>,
+        a: mock::MockSourceFactory,
+        b: mock::MockSourceFactory,
+    }
+
+    /// A stream with two inputs `a` and `b` (b second in priority), aligned with `handle`.
+    fn align_rig(handle: &crate::align::AlignHandle, pipeline: Pipeline) -> AlignRig {
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker);
+        let a = mock::MockSourceFactory::new("mock://align-a");
+        let b = mock::MockSourceFactory::new("mock://align-b");
+        let out = BusTx::new(16384);
+        let rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let backup = BackupHandle::default();
+        let stats = Arc::new(StreamStats::default());
+        let ctx = StreamTaskCtx {
+            id: StreamId::new("aligned"),
+            inputs: vec![
+                InputSlotSpec::new("a", a.as_factory(), crate::Demand::all()).with_priority(1),
+                InputSlotSpec::new("b", b.as_factory(), crate::Demand::all()).with_priority(2),
+            ],
+            backup: backup.clone(),
+            pipeline,
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::clone(&stats),
+            psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
+            cancel: cancel.clone(),
+            live: None,
+            align: Some(handle.clone()),
+        };
+        AlignRig {
+            task: tokio::spawn(run_stream(ctx)),
+            rx,
+            cancel,
+            registry,
+            backup,
+            stats,
+            a,
+            b,
+        }
+    }
+
+    /// Feeds both inputs with the same content, `b` `lag_ms` behind `a`, for `ms`, switching
+    /// to the inputs of `switches` (time, input) on the way; returns what came out.
+    async fn run_aligned(
+        rig: &mut AlignRig,
+        lag_ms: u64,
+        ms: u64,
+        switches: &[(u64, &str)],
+    ) -> Seen {
+        let mut sa = Synth::new(0, 900_000);
+        let mut sb = Synth::new(0, 900_000);
+        let mut seen = Seen::default();
+        for step in 0..(ms / 20) {
+            let t = step * 20;
+            if let Some((_, input)) = switches.iter().find(|(at, _)| *at == t) {
+                rig.backup.select(Some((*input).to_owned()));
+            }
+            rig.a.feed(sa.step());
+            if t >= lag_ms {
+                rig.b.feed(sb.step());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, t + 20, &mut seen);
+        }
+        seen
+    }
+
+    impl AlignRig {
+        async fn stop(self) {
+            self.cancel.cancel();
+            assert_eq!(self.task.await.expect("join"), Ok(()));
+            self.registry.shutdown().await;
+        }
+    }
+
+    /// The plan: the keyframe of content 0 of [`Synth`] (PTS clock0 + 2 frames) goes out at
+    /// `t0 + delay_ms`.
+    fn synth_plan(t0: Instant, delay_ms: u64) -> crate::align::Schedule {
+        crate::align::Schedule::new(
+            1,
+            crate::align::Anchor {
+                pts: 900_000 + 7200,
+                at: t0 + Duration::from_millis(delay_ms),
+                rate_ppb: 0,
+            },
+        )
+    }
+
+    /// Video went out in content order, never twice, and every packet at its planned moment
+    /// (`delay_ms` after its content time, within the spread of packets between two PCRs).
+    /// Returns the longest stretch of content missing.
+    fn check_on_schedule(seen: &Seen, delay_ms: u64) -> u64 {
+        let mut longest = 0;
+        for w in seen.video.windows(2) {
+            let (a, b) = (w[0].1 % B_BASE, w[1].1 % B_BASE);
+            assert!(b > a, "content {b} after {a}: out of order or repeated");
+            longest = longest.max(content_ms(b) - content_ms(a));
+        }
+        for &(t, id, _) in &seen.video {
+            let planned = content_ms(id) + delay_ms;
+            assert!(
+                t.abs_diff(planned) <= 60,
+                "content {} ms out at {t} ms, planned {planned} ms",
+                content_ms(id)
+            );
+        }
+        // Counters continue and timestamps never go back.
+        for w in seen.video.windows(2) {
+            assert_eq!(w[1].2, (w[0].2 + 1) & 0x0F, "CC break at {:?}", w[1]);
+        }
+        for w in seen.frames.windows(2) {
+            assert!(
+                crate::stream::splice::pts_diff(w[1].4, w[0].4) > 0,
+                "DTS back from {:?} to {:?}",
+                w[0],
+                w[1]
+            );
+        }
+        longest
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_aligned_stream_without_a_plan_plays_with_its_floor() {
+        let handle = align_handle(2000);
+        let mut rig = align_rig(&handle, processor());
+        let seen = run_aligned(&mut rig, 0, 8_000, &[]).await;
+        assert!(!seen.video.is_empty());
+        // Nothing before the floor; then every packet 2 s (and one PCR interval, the time the
+        // buffer's cutter needs) after it arrived.
+        let first = seen.video.first().expect("video");
+        assert!(first.0 >= 2_000, "first packet at {} ms", first.0);
+        for &(t, id, _) in &seen.video {
+            let arrived = content_ms(id);
+            assert!(
+                t >= arrived + 2_000 && t <= arrived + 2_100,
+                "content {arrived} ms out at {t} ms"
+            );
+        }
+        assert!(rig.stats.aligned_packets.get() > 0);
+        let status = handle.status();
+        assert_eq!(status.facts.state, crate::align::AlignState::NoPlan);
+        assert_eq!(status.input.as_deref(), Some("a"));
+        rig.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_without_align_never_takes_the_playout_path() {
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let a = mock::MockSourceFactory::new("mock://plain");
+        let out = BusTx::new(8192);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let stats = Arc::new(StreamStats::default());
+        let ctx = StreamTaskCtx {
+            id: StreamId::new("plain"),
+            inputs: vec![InputSlotSpec::new(
+                "a",
+                a.as_factory(),
+                crate::Demand::all(),
+            )],
+            backup: BackupHandle::default(),
+            pipeline: processor(),
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::clone(&stats),
+            psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
+            cancel: cancel.clone(),
+            live: None,
+            align: None,
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        let mut sa = Synth::new(0, 900_000);
+        let mut seen = Seen::default();
+        for step in 0..100u64 {
+            a.feed(sa.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rx, step * 20 + 20, &mut seen);
+        }
+        assert!(!seen.video.is_empty());
+        assert_eq!(stats.aligned_packets.get(), 0);
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
+        registry.shutdown().await;
+    }
+
+    /// A switch to an input of the same content that lags 1.3 s (not a whole GOP, so a wrong
+    /// timeline offset would show): the output stays on the plan, nothing repeats, and the
+    /// content skipped is at most one GOP.
+    async fn switch_to_a_lagging_input_stays_on_schedule(pipeline: Pipeline) {
+        let handle = align_handle(2000);
+        handle.set_schedule(Some(synth_plan(Instant::now(), 3_500)));
+        let mut rig = align_rig(&handle, pipeline);
+        let seen = run_aligned(&mut rig, 1_300, 16_000, &[(6_000, "b")]).await;
+        let longest = check_on_schedule(&seen, 3_500);
+        assert!(longest <= 1_020, "{longest} ms of content skipped");
+        assert!(seen.video.iter().any(|v| content_ms(v.1) > 9_000));
+        let status = handle.status();
+        assert_eq!(status.input.as_deref(), Some("b"));
+        assert_eq!(
+            status.facts.state,
+            crate::align::AlignState::Aligned,
+            "{status:?}"
+        );
+        assert!(status.facts.counters.overlaps >= 1);
+        rig.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_to_a_lagging_input_stays_on_schedule_with_continuous_timestamps() {
+        switch_to_a_lagging_input_stays_on_schedule(processor()).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_to_a_lagging_input_stays_on_schedule_with_passthrough_timestamps() {
+        use crate::stream::PipelineFactory;
+        let pipeline = crate::ProcessorFactory::new(crate::ProcessingSpec {
+            timestamps: crate::Timestamps::Passthrough,
+            ..crate::ProcessingSpec::default()
+        })
+        .build();
+        switch_to_a_lagging_input_stays_on_schedule(pipeline).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_source_pts_survives_three_switches() {
+        let handle = align_handle(2000);
+        handle.set_schedule(Some(synth_plan(Instant::now(), 3_500)));
+        let mut rig = align_rig(&handle, processor());
+        let mut samples = Vec::new();
+        let mut seen = Seen::default();
+        let mut sa = Synth::new(0, 900_000);
+        let mut sb = Synth::new(0, 900_000);
+        let switches = [(5_000u64, "b"), (10_000, "a"), (15_000, "b")];
+        for step in 0..(24_000 / 20) {
+            let t = step * 20;
+            if let Some((_, input)) = switches.iter().find(|(at, _)| *at == t) {
+                rig.backup.select(Some((*input).to_owned()));
+            }
+            rig.a.feed(sa.step());
+            if t >= 1_300 {
+                rig.b.feed(sb.step());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, t + 20, &mut seen);
+            samples.extend(handle.status().facts.samples.iter().map(|s| s.pts));
+        }
+        // Three switches happened; the output timeline was rebased on each.
+        let status = rig.backup.status();
+        assert_eq!(status.on_air.as_deref(), Some("b"));
+        // Every keyframe sample is a keyframe of the input: PTS of content step 50 k.
+        samples.sort_unstable();
+        samples.dedup();
+        assert!(samples.len() >= 15, "{} samples", samples.len());
+        for pts in samples {
+            let rel = pts - (900_000 + 7200);
+            assert_eq!(rel % 90_000, 0, "sample PTS {pts} is not a source keyframe");
+        }
+        // On the plan throughout (a switch to the faster input skips its lead).
+        let longest = check_on_schedule(&seen, 3_500);
+        assert!(longest <= 1_300 + 1_020, "{longest} ms of content skipped");
+        rig.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_buffer_survives_a_restart_of_the_stream_task() {
+        let handle = align_handle(2000);
+        handle.set_schedule(Some(synth_plan(Instant::now(), 3_000)));
+        let mut sa = Synth::new(0, 900_000);
+        let mut seen = Seen::default();
+        let mut rig = align_rig(&handle, processor());
+        for step in 0..(4_000 / 20) {
+            rig.a.feed(sa.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, step * 20 + 20, &mut seen);
+        }
+        assert!(handle.status().facts.buffer_bytes > 0);
+        // The task stops; a new run of it takes the buffer over, and the input goes on where
+        // it was.
+        rig.stop().await;
+        let mut rig = align_rig(&handle, processor());
+        for step in (4_000 / 20)..(10_000 / 20) {
+            rig.a.feed(sa.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, step * 20 + 20, &mut seen);
+        }
+        // What the buffer held went out after the restart, on the plan, nothing twice, the
+        // counters and timestamps continuous across the restart.
+        assert!(
+            seen.video
+                .iter()
+                .any(|v| v.0 > 4_020 && content_ms(v.1) < 3_900)
+        );
+        // The only content missing is what the input sent while the new run was starting it.
+        for w in seen.video.windows(2) {
+            let (a, b) = (content_ms(w[0].1), content_ms(w[1].1));
+            assert!(
+                b - a <= 20 || (3_900..=4_000).contains(&a),
+                "{a} ms to {b} ms"
+            );
+        }
+        let longest = check_on_schedule(&seen, 3_000);
+        assert!(longest <= 200, "{longest} ms of content skipped");
+        rig.stop().await;
     }
 }

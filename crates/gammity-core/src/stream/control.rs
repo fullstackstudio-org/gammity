@@ -119,6 +119,15 @@ pub enum StreamEventKind {
     /// was refused, or an unconfirmed listener change was rolled back (the stream is empty;
     /// `input` names the listener, `reason` what happened).
     ListenerFailed,
+    /// A stream with `align` has not held the plan of its group for 10 s (`reason` names the
+    /// state and why).
+    AlignLost,
+    /// A stream reported with [`StreamEventKind::AlignLost`] is aligned again.
+    AlignRestored,
+    /// The decider moved the group target of an align set (`reason` has the old and new
+    /// target, the pause or skip and who asked; the stream is empty when the controller has
+    /// none with that key, `input` then names the key).
+    AlignRetarget,
 }
 
 impl StreamEventKind {
@@ -163,6 +172,9 @@ impl StreamEventKind {
             Self::DvrSyncLag => "dvr_sync_lag",
             Self::TlsCertExpiring => "tls_cert_expiring",
             Self::ListenerFailed => "listener_failed",
+            Self::AlignLost => "align_lost",
+            Self::AlignRestored => "align_restored",
+            Self::AlignRetarget => "align_retarget",
         }
     }
 

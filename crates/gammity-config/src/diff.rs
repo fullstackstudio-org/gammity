@@ -7,11 +7,11 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `epg`, `backup`, `quality` or
-//!   `processing.service` differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
+//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `epg`, `backup`, `quality`,
+//!   the values of `align` or `processing.service` differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
 //!   `backup` values reach the running failover controller)
 //!   (the datapath keeps running; a changed `epg` only re-points the stream's EIT generator,
-//!   but adding or removing `epg` restarts the stream, see [`datapath`]);
+//!   but adding or removing `epg` or `align` restarts the stream, see [`datapath`]);
 //! - only `outputs` differ (possibly together with the fields above):
 //!   [`StreamChange::ReconcileOutputs`];
 //! - only inputs differ (added, removed or changed inputs, a new priority, the appended
@@ -41,7 +41,8 @@
 //! force is an input appended at runtime ([`crate::fallback`]), so the streams whose fallback
 //! changes (by that setting or by `backup.fallback`) are [`StreamChange::ReconcileInputs`]
 //! (a stream that descrambles restarts), and no other stream is touched; `settings.service` is applied live (the streams that
-//! inherit its provider are [`StreamChange::UpdateMeta`]); `settings.threads` and the bus sizes
+//! inherit its provider are [`StreamChange::UpdateMeta`]); `settings.align` is applied live (the
+//! alignment values of aligned streams follow, nothing restarts); `settings.threads` and the bus sizes
 //! need a process restart.
 //!
 //! A changed `dvr` section of a stream restarts only its recorder (an output with the reserved id
@@ -83,7 +84,7 @@
 
 use std::fmt;
 
-use crate::model::{Adapter, Config, Input, Settings, Stream};
+use crate::model::{Adapter, Config, Input, Settings, Stream, StreamAlign};
 
 mod mux;
 
@@ -750,6 +751,8 @@ fn datapath(s: &Stream) -> Stream {
         // timeout without viewers, starts again with the next one).
         on_demand: None,
         backup: crate::model::Backup::default(),
+        // Switching alignment on or off restarts the stream; its values are live.
+        align: s.align.as_ref().map(|_| StreamAlign::default()),
         quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
         processing,
@@ -1288,6 +1291,8 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     );
     // The streams that inherit it update their SDT live (see `diff`).
     field(old.service != new.service, "service", &mut live);
+    // The alignment controllers read the new values; nothing restarts.
+    field(old.align != new.align, "align", &mut live);
     // Read once at start (the file-only switch for hook scripts, AD-H2): never applied live.
     field(
         old.hook_scripts != new.hook_scripts,

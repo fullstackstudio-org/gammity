@@ -143,6 +143,12 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
         ...zonesOf(cfg).map((z) => ({ value: `zone:${z.name}`, detail: `every node in zone ${z.name}` })),
       ];
     }
+    case 'align-peers': {
+      // The servers and groups a channel can align with: this server itself is left out.
+      const cl = (c.cluster ?? {}) as Row;
+      const own = text(cl.id);
+      return [...byId(cl.nodes, () => 'server').filter((o) => o.value !== own), ...byId(cl.groups, () => 'group')];
+    }
     case 'tag-ids': {
       const seen = new Set<string>();
       for (const s of rows(c.streams)) for (const t of ((s.tags as string[] | undefined) ?? [])) seen.add(t);

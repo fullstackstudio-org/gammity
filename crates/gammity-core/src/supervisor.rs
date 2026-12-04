@@ -560,6 +560,7 @@ impl StreamRunner {
                     reconfigure: Arc::clone(&self.reconfigure),
                     processing: current.processing,
                 }),
+                align: self.spec.align.clone(),
             };
             let started = Instant::now();
             let handle = self.tracker.spawn(run_stream(ctx));
@@ -627,6 +628,7 @@ mod tests {
                 gate: crate::gate::SendGate::open(),
             }],
             settings: StreamSettings::default(),
+            align: None,
         }
     }
 
