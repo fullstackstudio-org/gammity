@@ -1513,6 +1513,16 @@ export interface ControllerView {
   voted_term: number;
 }
 
+/** Body of `POST /access/signed`: a new signed backend with a generated key. */
+export interface CreateSignedBackend {
+  /** Algorithm of the first key; default `hs256`. */
+  alg?: SigningAlg | null;
+  /** Backend id; default `viewers` (or `viewers-2`, ... when taken). */
+  id?: string | null;
+  /** Also make it the backend of the default play policy (`auth.play.backend`). */
+  use_for_play?: boolean;
+}
+
 /** `POST /users` request body. The password is hashed on the server. */
 export interface CreateUserRequest {
   /** Networks the user may log in from. Default: anywhere. */
@@ -5136,11 +5146,27 @@ export interface ResolveInfo {
   state: string;
 }
 
+/** Body of `POST /access/signed/{id}/revoke`. */
+export interface RevokeToken {
+  /** The token id (`jti`) to refuse from now on. */
+  jti: string;
+}
+
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
 /** Roll-off factor. */
 export type Rolloff = "auto" | "35" | "25" | "20";
+
+/** Body of `POST /access/signed/{id}/keys`: a key rotation. */
+export interface RotateSigningKey {
+  /** Algorithm of the new key; default that of the current signing key. */
+  alg?: SigningAlg | null;
+  /** How long the keys in use until now keep checking tokens, in seconds (default 86400, at
+   * most 31536000). Make it at least the lifetime of the tokens you issue; `0` retires them
+   * at once (every issued token stops working). */
+  overlap_s?: number | null;
+}
 
 /** One listener of the RTMP server. */
 export interface RtmpListenerInfo {
@@ -5827,6 +5853,9 @@ export interface SessionInfo {
   user?: string | null;
   /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+  /** The viewer id of the signed token that admitted the session (`sub`): the per-viewer
+   * stream limit counts sessions by it. */
+  viewer?: string | null;
 }
 
 /** One query parameter of the request that opened a session. */
@@ -5857,7 +5886,10 @@ export interface SessionRecord {
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
-   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`. */
+   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,
+   * `replaced_by_newer_session` (a newer session of the same viewer took its place),
+   * `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),
+   * `token_bound` (the token is bound to a session of another client) or `other`. */
   end_reason: string;
   /** End, RFC 3339 in UTC with milliseconds. */
   ended_at: string;
@@ -5885,6 +5917,8 @@ export interface SessionRecord {
   user?: string | null;
   /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+  /** The viewer id of the signed token that admitted the session (`sub`). */
+  viewer?: string | null;
 }
 
 /** One page of `GET /stats/sessions`. */
@@ -5969,6 +6003,101 @@ export interface SharedSync {
   /** The revision that was refused, while `out_of_sync`. */
   refused?: SharedRev | null;
 }
+
+/** Body of `POST /access/signed/{id}/sign`. */
+export interface SignTokenRequest {
+  /** Bind the token to one play session (claim `bind: "session"`): the first session binds
+   * it to its client and every other client is refused. */
+  bind_session?: boolean | null;
+  /** Bind the token to this client address, network or range. */
+  ip?: string | null;
+  /** Token id (`jti`) for revocation; default a random one. */
+  jti?: string | null;
+  /** Most streams the viewer may watch at once. */
+  max_streams?: number | null;
+  /** The streams the token opens (ids, `*`, or prefixes like `sport-*`); absent: all. */
+  streams?: string[] | null;
+  /** Lifetime in seconds (default 3600, at most 31536000). */
+  ttl_s?: number | null;
+  /** The viewer id (`sub`). */
+  viewer?: string | null;
+}
+
+/** A signed backend as `GET /access/signed` lists it. */
+export interface SignedBackendInfo {
+  /** Backend id. */
+  id: string;
+  /** Its keys, in config order. */
+  keys: SigningKeyInfo[];
+  /** Why the backend cannot be used, when it cannot (for example an unresolvable secret):
+   * every client is then refused. */
+  problem?: string | null;
+  /** Number of revoked token ids. */
+  revoked: number;
+  /** The policies that use it (`auth.play`, `streams[news].play`, ...). */
+  used_by: string[];
+}
+
+/** Answer of a key change: the backend as it is now. */
+export interface SignedBackendWrite {
+  /** The backend. */
+  backend: SignedBackendInfo;
+  /** The new short config revision. */
+  revision: string;
+}
+
+/** Answer of `POST /access/signed/{id}/sign`. */
+export interface SignedToken {
+  /** Expiry, Unix seconds. */
+  expires: number;
+  /** The token id. */
+  jti: string;
+  /** The key that signed it. */
+  kid: string;
+  /** The token: put it in `?token=` (HTTP, RTMP, RTSP) or in the `s` field of an SRT stream
+   * id. */
+  token: string;
+}
+
+/** Signing algorithm of a viewer token key. */
+export type SigningAlg = "hs256" | "ed25519";
+
+/** A key of a signed backend, without its secret. */
+export interface SigningKeyInfo {
+  /** The algorithm. */
+  alg: SigningAlg;
+  /** Whether gammity holds the secret (or private key) and can sign with it. */
+  can_sign: boolean;
+  /** Created, Unix seconds. */
+  created?: number | null;
+  /** The JWT `alg` of its tokens: `HS256` or `EdDSA`. */
+  jwt_alg: string;
+  /** Key id (the `kid` header of the tokens it signs). */
+  kid: string;
+  /** The Ed25519 public key, base64url (absent for `hs256`). */
+  public_key?: string | null;
+  /** From this Unix time (seconds) the key no longer checks tokens. */
+  retire_at?: number | null;
+  /** Where the key stands now. */
+  state: SigningKeyState;
+}
+
+/** Answer of `POST /access/signed/{id}/keys/{kid}/secret`. */
+export interface SigningKeySecret {
+  /** The algorithm. */
+  alg: SigningAlg;
+  /** Key id. */
+  kid: string;
+  /** `ed25519`: the private key as PKCS#8 PEM, for libraries that read PEM (PHP sodium
+   * takes the seed, PyJWT and openssl take PEM). */
+  private_key_pem?: string | null;
+  /** `hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private
+   * key, the 32-byte seed in base64url. */
+  secret: string;
+}
+
+/** The state of a key at the moment of the answer. */
+export type SigningKeyState = "signing" | "active" | "retiring" | "retired";
 
 /** ECM numbers of a softcam (all its connections). */
 export interface SoftcamEcmStats {

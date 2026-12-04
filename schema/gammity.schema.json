@@ -6527,6 +6527,191 @@
         },
         {
           "additionalProperties": false,
+          "description": "RIST (simple, main or advanced profile), as caller or listener.",
+          "properties": {
+            "aes": {
+              "$ref": "#/$defs/RistAes",
+              "default": "128",
+              "description": "AES key length with `secret`: `128` (default) or `256`."
+            },
+            "bandwidth_kbps": {
+              "description": "Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "buffer_ms": {
+              "default": 1000,
+              "description": "Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use\nabout 4 to 8 times the round-trip time, and the same value on the sender.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "cname": {
+              "description": "Name this side gives in its RTCP reports (CNAME). Default: librist's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Remote host (caller), or local address or multicast group to bind (listener;\ndefault all IPv4 addresses).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RistMode",
+              "description": "`listener` waits for the sender on `port`, `caller` connects to a sender that\nlistens on `host:port`."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
+            "peers": {
+              "description": "Further paths (bonding or redundancy): what arrives on any of them is merged.",
+              "items": {
+                "$ref": "#/$defs/RistPeer"
+              },
+              "type": "array"
+            },
+            "pnr": {
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener). Even for the simple profile.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "priority": {
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "profile": {
+              "$ref": "#/$defs/RistProfile",
+              "default": "main",
+              "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
+            },
+            "publish": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it\nauthenticated as reach the backend. Checked once the sender has connected; its data is\ndropped until then and for good when refused."
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "rist",
+              "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "RTSP (IP cameras): MPEG-TS or H.264/H.265 and AAC over RTP, muxed into TS.",
           "properties": {
             "connect_timeout_s": {
@@ -10345,6 +10530,179 @@
         },
         {
           "additionalProperties": false,
+          "description": "RIST (simple, main or advanced profile), as caller or listener.",
+          "properties": {
+            "aes": {
+              "$ref": "#/$defs/RistAes",
+              "default": "128",
+              "description": "AES key length with `secret`: `128` (default) or `256`."
+            },
+            "bandwidth_kbps": {
+              "description": "Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's\n(100000). Set it above the stream's bitrate with room for retransmissions.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "buffer_ms": {
+              "default": 1000,
+              "description": "Recovery buffer in milliseconds: how long sent packets are kept for retransmission.\nUse the same value as the receiver.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "cname": {
+              "description": "Name this side gives in its RTCP reports (CNAME). Default: librist's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "host": {
+              "description": "Remote host or multicast group (caller), or local address to bind (listener).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RistMode",
+              "description": "`caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`\nfor a receiver to connect."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
+            "peers": {
+              "description": "Further paths (bonding or redundancy, see `weight`).",
+              "items": {
+                "$ref": "#/$defs/RistPeer"
+              },
+              "type": "array"
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener). Even for the simple profile.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "profile": {
+              "$ref": "#/$defs/RistProfile",
+              "default": "main",
+              "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,\n`rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the\nothers. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (a `rist`\ncaller among them), `always` for the others. Without `cluster.standby` it has no\neffect."
+            },
+            "type": {
+              "const": "rist",
+              "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
+            },
+            "weight": {
+              "description": "With `peers`: 0 sends every packet over the main path (redundancy, the default); above\n0 takes part in bonding with this weight.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "JPEG preview images.",
           "properties": {
             "cache_s": {
@@ -12045,6 +12403,125 @@
           "type": "string"
         }
       ]
+    },
+    "RistAes": {
+      "description": "AES key length of RIST PSK encryption.",
+      "oneOf": [
+        {
+          "const": "128",
+          "description": "AES-128.",
+          "type": "string"
+        },
+        {
+          "const": "256",
+          "description": "AES-256.",
+          "type": "string"
+        }
+      ]
+    },
+    "RistMode": {
+      "description": "Who opens the RIST connection.",
+      "oneOf": [
+        {
+          "const": "caller",
+          "description": "Connect to `host:port`.",
+          "type": "string"
+        },
+        {
+          "const": "listener",
+          "description": "Bind `port` (on `host`, if set) and wait for the other side.",
+          "type": "string"
+        }
+      ]
+    },
+    "RistPeer": {
+      "additionalProperties": false,
+      "description": "A further path of a RIST input or output: a second line, another network or another\nsite. An input merges what arrives on all its paths (bonding, redundancy); an output\nsends to all of them (see `weight`).",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address or multicast group to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Network interface (name or IP address) of this path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RistMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`caller` or `listener`. Default: the mode of the input or output."
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "description": "Output only: 0 sends every packet over this path (redundancy, the default); above 0\nspreads the packets over the paths with a weight in that ratio (bonding).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "RistProfile": {
+      "description": "RIST profile (VSF TR-06).",
+      "oneOf": [
+        {
+          "const": "simple",
+          "description": "TR-06-1: RTP over UDP with RTCP NACKs on the next port. Even ports; no encryption;\none flow per port.",
+          "type": "string"
+        },
+        {
+          "const": "main",
+          "description": "TR-06-2: a GRE tunnel over one UDP port, PSK encryption, several peers.",
+          "type": "string"
+        },
+        {
+          "const": "advanced",
+          "description": "TR-06-3: the main profile with the advanced framing (32-bit sequence numbers).",
+          "type": "string"
+        }
+      ]
+    },
+    "RistUser": {
+      "additionalProperties": false,
+      "description": "An SRP account of a RIST listener (main and advanced profile): the user name and password\na sender has to present. The password is never stored by librist or gammity itself, only\na salted verifier derived from it when the input or output starts.",
+      "properties": {
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "Password, 1 to 255 bytes."
+        },
+        "username": {
+          "description": "User name, 1 to 255 bytes.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "password"
+      ],
+      "type": "object"
     },
     "Role": {
       "description": "Role of a user or API token.",

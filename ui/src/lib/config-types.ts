@@ -2085,6 +2085,68 @@ export type Input = {
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
   url?: string;
 } | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use
+   * about 4 to 8 times the round-trip time, and the same value on the sender. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
+  enabled?: boolean;
+  /** Remote host (caller), or local address or multicast group to bind (listener;
+   * default all IPv4 addresses). */
+  host?: string | null;
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `listener` waits for the sender on `port`, `caller` connects to a sender that
+   * listens on `host:port`. */
+  mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
+  /** Further paths (bonding or redundancy): what arrives on any of them is merged. */
+  peers?: RistPeer[];
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
+  pnr?: number | null;
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
+  priority?: number | null;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
+   * `allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it
+   * authenticated as reach the backend. Checked once the sender has connected; its data is
+   * dropped until then and for good when refused. */
+  publish?: PlayPolicy | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
+  timeout_s?: number | null;
+  type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
+} | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Descramble this input (MPEG-TS payloads only). Descrambling is only lawful for content
@@ -2839,6 +2901,10 @@ export interface Monitoring {
    * 
    * The alert event is `tls_cert_expiring`. */
   tls_expiry_days?: number;
+  /** Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of
+   * errors in the last minute (on the outgoing stream or one of its inputs) that raises an
+   * alert. Applies live. */
+  tr101290?: Tr101290Alerts;
 }
 
 /** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
@@ -3448,6 +3514,73 @@ export type Output = {
   subtitles?: TsSubtitles;
   type: "srt";
 } | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's
+   * (100000). Set it above the stream's bitrate with room for retransmissions. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long sent packets are kept for retransmission.
+   * Use the same value as the receiver. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Remote host or multicast group (caller), or local address to bind (listener). */
+  host?: string | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`
+   * for a receiver to connect. */
+  mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
+  /** Further paths (bonding or redundancy, see `weight`). */
+  peers?: RistPeer[];
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,
+   * `rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the
+   * others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (a `rist`
+   * caller among them), `always` for the others. Without `cluster.standby` it has no
+   * effect. */
+  standby?: OutputStandby | null;
+  type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
+  /** With `peers`: 0 sends every packet over the main path (redundancy, the default); above
+   * 0 takes part in bonding with this weight. */
+  weight?: number;
+} | {
   /** Seconds a generated image stays valid (mode `on_demand` only). */
   cache_s?: number;
   /** Disabled outputs are not started. */
@@ -4014,6 +4147,42 @@ export type Resize = "scale" | "fit" | "crop";
 
 /** What an `input_resolve` endpoint does when it fails or does not answer. */
 export type ResolveOnError = "fail" | "configured";
+
+/** AES key length of RIST PSK encryption. */
+export type RistAes = "128" | "256";
+
+/** Who opens the RIST connection. */
+export type RistMode = "caller" | "listener";
+
+/** A further path of a RIST input or output: a second line, another network or another
+ * site. An input merges what arrives on all its paths (bonding, redundancy); an output
+ * sends to all of them (see `weight`). */
+export interface RistPeer {
+  /** Remote host (caller) or local address or multicast group to bind (listener). */
+  host?: string | null;
+  /** Network interface (name or IP address) of this path. */
+  interface?: string | null;
+  /** `caller` or `listener`. Default: the mode of the input or output. */
+  mode?: RistMode | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** Output only: 0 sends every packet over this path (redundancy, the default); above 0
+   * spreads the packets over the paths with a weight in that ratio (bonding). */
+  weight?: number;
+}
+
+/** RIST profile (VSF TR-06). */
+export type RistProfile = "simple" | "main" | "advanced";
+
+/** An SRP account of a RIST listener (main and advanced profile): the user name and password
+ * a sender has to present. The password is never stored by librist or gammity itself, only
+ * a salted verifier derived from it when the input or output starts. */
+export interface RistUser {
+  /** Password, 1 to 255 bytes. */
+  password: Secret;
+  /** User name, 1 to 255 bytes. */
+  username: string;
+}
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
@@ -4984,6 +5153,21 @@ export interface TlsAcme {
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
 
+/** Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the
+ * errors of a priority over the last minute reach the threshold, and again only after they
+ * fell below it. 0 turns the alert of that priority off. */
+export interface Tr101290Alerts {
+  /** Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise
+   * `tr101290_p1`. Default: 1. */
+  p1_threshold?: number;
+  /** Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.
+   * Default: 10. */
+  p2_threshold?: number;
+  /** Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise
+   * `tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI. */
+  p3_threshold?: number;
+}
+
 /** What a stream that is transcoded inline sends while its transcoder is down
  * (`streams[].transcode.fallback`). */
 export type TranscodeFallback = "auto" | "off";
@@ -5459,7 +5643,7 @@ export interface ViewerLimits {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "tr101290_p1" | "tr101290_p2" | "tr101290_p3" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

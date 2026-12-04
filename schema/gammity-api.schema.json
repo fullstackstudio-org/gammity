@@ -4614,6 +4614,38 @@
       ],
       "type": "object"
     },
+    "CreateSignedBackend": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed`: a new signed backend with a generated key.",
+      "properties": {
+        "alg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SigningAlg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Algorithm of the first key; default `hs256`."
+        },
+        "id": {
+          "default": null,
+          "description": "Backend id; default `viewers` (or `viewers-2`, ... when taken).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "use_for_play": {
+          "default": false,
+          "description": "Also make it the backend of the default play policy (`auth.play.backend`).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "CreateUserRequest": {
       "additionalProperties": false,
       "description": "`POST /users` request body. The password is hashed on the server.",
@@ -16189,6 +16221,20 @@
       ],
       "type": "object"
     },
+    "RevokeToken": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed/{id}/revoke`.",
+      "properties": {
+        "jti": {
+          "description": "The token id (`jti`) to refuse from now on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jti"
+      ],
+      "type": "object"
+    },
     "Role": {
       "description": "Role of a user or API token.",
       "oneOf": [
@@ -16238,6 +16284,35 @@
           "type": "string"
         }
       ]
+    },
+    "RotateSigningKey": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed/{id}/keys`: a key rotation.",
+      "properties": {
+        "alg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SigningAlg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Algorithm of the new key; default that of the current signing key."
+        },
+        "overlap_s": {
+          "default": null,
+          "description": "How long the keys in use until now keep checking tokens, in seconds (default 86400, at\nmost 31536000). Make it at least the lifetime of the tokens you issue; `0` retires them\nat once (every issued token stops working).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "RtmpListenerInfo": {
       "description": "One listener of the RTMP server.",
@@ -18605,6 +18680,13 @@
             "string",
             "null"
           ]
+        },
+        "viewer": {
+          "description": "The viewer id of the signed token that admitted the session (`sub`): the per-viewer\nstream limit counts sessions by it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -18683,7 +18765,7 @@
           "type": "integer"
         },
         "end_reason": {
-          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`.",
+          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,\n`replaced_by_newer_session` (a newer session of the same viewer took its place),\n`viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),\n`token_bound` (the token is bound to a session of another client) or `other`.",
           "type": "string"
         },
         "ended_at": {
@@ -18740,6 +18822,13 @@
         },
         "user_agent": {
           "description": "Client `User-Agent` (HTTP protocols).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "viewer": {
+          "description": "The viewer id of the signed token that admitted the session (`sub`).",
           "type": [
             "string",
             "null"
@@ -18993,6 +19082,295 @@
         }
       },
       "type": "object"
+    },
+    "SignTokenRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed/{id}/sign`.",
+      "properties": {
+        "bind_session": {
+          "default": null,
+          "description": "Bind the token to one play session (claim `bind: \"session\"`): the first session binds\nit to its client and every other client is refused.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ip": {
+          "default": null,
+          "description": "Bind the token to this client address, network or range.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jti": {
+          "default": null,
+          "description": "Token id (`jti`) for revocation; default a random one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_streams": {
+          "default": null,
+          "description": "Most streams the viewer may watch at once.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "streams": {
+          "default": null,
+          "description": "The streams the token opens (ids, `*`, or prefixes like `sport-*`); absent: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ttl_s": {
+          "default": null,
+          "description": "Lifetime in seconds (default 3600, at most 31536000).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "viewer": {
+          "default": null,
+          "description": "The viewer id (`sub`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SignedBackendInfo": {
+      "description": "A signed backend as `GET /access/signed` lists it.",
+      "properties": {
+        "id": {
+          "description": "Backend id.",
+          "type": "string"
+        },
+        "keys": {
+          "description": "Its keys, in config order.",
+          "items": {
+            "$ref": "#/$defs/SigningKeyInfo"
+          },
+          "type": "array"
+        },
+        "problem": {
+          "description": "Why the backend cannot be used, when it cannot (for example an unresolvable secret):\nevery client is then refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revoked": {
+          "description": "Number of revoked token ids.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used_by": {
+          "description": "The policies that use it (`auth.play`, `streams[news].play`, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "keys",
+        "revoked",
+        "used_by"
+      ],
+      "type": "object"
+    },
+    "SignedBackendWrite": {
+      "description": "Answer of a key change: the backend as it is now.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/SignedBackendInfo",
+          "description": "The backend."
+        },
+        "revision": {
+          "description": "The new short config revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "backend",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SignedToken": {
+      "description": "Answer of `POST /access/signed/{id}/sign`.",
+      "properties": {
+        "expires": {
+          "description": "Expiry, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jti": {
+          "description": "The token id.",
+          "type": "string"
+        },
+        "kid": {
+          "description": "The key that signed it.",
+          "type": "string"
+        },
+        "token": {
+          "description": "The token: put it in `?token=` (HTTP, RTMP, RTSP) or in the `s` field of an SRT stream\nid.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "kid",
+        "expires",
+        "jti"
+      ],
+      "type": "object"
+    },
+    "SigningAlg": {
+      "description": "Signing algorithm of a viewer token key.",
+      "oneOf": [
+        {
+          "const": "hs256",
+          "description": "HMAC-SHA256 with a shared secret (JWT `HS256`): whoever signs also holds the secret.",
+          "type": "string"
+        },
+        {
+          "const": "ed25519",
+          "description": "Ed25519 signatures (JWT `EdDSA`): gammity only needs the public key to check them.",
+          "type": "string"
+        }
+      ]
+    },
+    "SigningKeyInfo": {
+      "description": "A key of a signed backend, without its secret.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "description": "The algorithm."
+        },
+        "can_sign": {
+          "description": "Whether gammity holds the secret (or private key) and can sign with it.",
+          "type": "boolean"
+        },
+        "created": {
+          "description": "Created, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "jwt_alg": {
+          "description": "The JWT `alg` of its tokens: `HS256` or `EdDSA`.",
+          "type": "string"
+        },
+        "kid": {
+          "description": "Key id (the `kid` header of the tokens it signs).",
+          "type": "string"
+        },
+        "public_key": {
+          "description": "The Ed25519 public key, base64url (absent for `hs256`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retire_at": {
+          "description": "From this Unix time (seconds) the key no longer checks tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SigningKeyState",
+          "description": "Where the key stands now."
+        }
+      },
+      "required": [
+        "kid",
+        "alg",
+        "jwt_alg",
+        "state",
+        "can_sign"
+      ],
+      "type": "object"
+    },
+    "SigningKeySecret": {
+      "description": "Answer of `POST /access/signed/{id}/keys/{kid}/secret`.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "description": "The algorithm."
+        },
+        "kid": {
+          "description": "Key id.",
+          "type": "string"
+        },
+        "private_key_pem": {
+          "description": "`ed25519`: the private key as PKCS#8 PEM, for libraries that read PEM (PHP sodium\ntakes the seed, PyJWT and openssl take PEM).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret": {
+          "description": "`hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private\nkey, the 32-byte seed in base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kid",
+        "alg",
+        "secret"
+      ],
+      "type": "object"
+    },
+    "SigningKeyState": {
+      "description": "The state of a key at the moment of the answer.",
+      "oneOf": [
+        {
+          "const": "signing",
+          "description": "New tokens are signed with it.",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "It checks tokens (and can sign) but is not the key new tokens get.",
+          "type": "string"
+        },
+        {
+          "const": "retiring",
+          "description": "It checks tokens until its `retire_at`, then no longer.",
+          "type": "string"
+        },
+        {
+          "const": "retired",
+          "description": "It no longer checks tokens; it can be removed.",
+          "type": "string"
+        }
+      ]
     },
     "SoftcamEcmStats": {
       "description": "ECM numbers of a softcam (all its connections).",
@@ -23615,6 +23993,9 @@
     "config_view": {
       "$ref": "#/$defs/ConfigView"
     },
+    "create_signed_backend": {
+      "$ref": "#/$defs/CreateSignedBackend"
+    },
     "create_user": {
       "$ref": "#/$defs/CreateUserRequest"
     },
@@ -23768,6 +24149,12 @@
     "remembered_devices": {
       "$ref": "#/$defs/RememberedDevices"
     },
+    "revoke_token": {
+      "$ref": "#/$defs/RevokeToken"
+    },
+    "rotate_signing_key": {
+      "$ref": "#/$defs/RotateSigningKey"
+    },
     "rtmp": {
       "$ref": "#/$defs/RtmpOverview"
     },
@@ -23821,6 +24208,24 @@
     },
     "set_password": {
       "$ref": "#/$defs/SetPasswordRequest"
+    },
+    "sign_token_request": {
+      "$ref": "#/$defs/SignTokenRequest"
+    },
+    "signed_backend_write": {
+      "$ref": "#/$defs/SignedBackendWrite"
+    },
+    "signed_backends": {
+      "items": {
+        "$ref": "#/$defs/SignedBackendInfo"
+      },
+      "type": "array"
+    },
+    "signed_token": {
+      "$ref": "#/$defs/SignedToken"
+    },
+    "signing_key_secret": {
+      "$ref": "#/$defs/SigningKeySecret"
     },
     "softcam": {
       "$ref": "#/$defs/SoftcamInfo"
@@ -23917,6 +24322,14 @@
     "stream_media",
     "stream_quality",
     "session",
+    "signed_backends",
+    "signed_backend_write",
+    "signing_key_secret",
+    "signed_token",
+    "create_signed_backend",
+    "rotate_signing_key",
+    "sign_token_request",
+    "revoke_token",
     "system",
     "optimize_report",
     "update_status",
