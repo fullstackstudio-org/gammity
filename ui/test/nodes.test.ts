@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NodeRow } from '../src/lib/api-types.ts';
-import { NODES_CLUSTER_TABS, REMOVED_PAGE_REDIRECTS, nodesTabs, redirectLegacy, railOf } from '../src/lib/nav.ts';
+import { NODES_CLUSTER_TABS, nodesTabs, redirectLegacy, railOf } from '../src/lib/nav.ts';
 import {
   chipCounts,
   editEntry,
@@ -174,8 +174,9 @@ test('removing and turning off edit the entry in the spelling it is written in',
   assert.equal(editEntry(config, managed(), { enabled: false }), null);
 });
 
-test('the Nodes rail item is lit on its own address and on the old Cluster and Servers pages', () => {
-  for (const p of ['/nodes', '/cluster', '/servers']) assert.equal(railOf(p), 'nodes', p);
+test('the Nodes rail item is lit on its own address; the old Cluster and Servers addresses are no pages any more', () => {
+  assert.equal(railOf('/nodes'), 'nodes');
+  for (const p of ['/cluster', '/servers']) assert.equal(railOf(p), null, p);
 });
 
 test('the cluster tabs moved under Nodes and their old addresses redirect', () => {
@@ -192,9 +193,9 @@ test('the cluster tabs moved under Nodes and their old addresses redirect', () =
     assert.equal(redirectLegacy(now), null, `${now} is final`);
     assert.ok((NODES_CLUSTER_TABS as readonly string[]).includes(now.split('/')[2]));
   }
-  // The pages that Nodes replaces answer on their own addresses until they are removed.
-  for (const old of Object.keys(REMOVED_PAGE_REDIRECTS)) assert.equal(redirectLegacy(old), null, old);
-  assert.deepEqual(REMOVED_PAGE_REDIRECTS, { '/cluster': '/nodes', '/cluster/nodes': '/nodes', '/cluster/link': '/nodes', '/servers': '/nodes' });
+  // The screens that Nodes replaced: every old address lands on the list, also an unknown tab and a trailing slash.
+  for (const old of ['/cluster', '/cluster/', '/cluster/nodes', '/cluster/link', '/cluster/whatever', '/servers']) assert.equal(redirectLegacy(old), '/nodes', old);
+  assert.equal(redirectLegacy('/nodes'), null);
 });
 
 test('the Nodes tabs: the list alone, and with a cluster the cluster views', () => {

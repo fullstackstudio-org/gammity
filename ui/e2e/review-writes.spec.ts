@@ -136,7 +136,7 @@ test('cluster: saving the shared sections goes through the review, with the revi
     );
   });
   await login(page, 'admin');
-  await page.goto('/#/cluster/shared');
+  await page.goto('/#/nodes/shared');
   const scope = page.getByRole('region', { name: /Whole cluster/ }).or(page.locator('section.panel', { hasText: 'Whole cluster' }));
   await scope.getByRole('checkbox').nth(0).check();
 
@@ -181,7 +181,7 @@ test('cluster: a node that is not the controller says where shared config is cha
     route.fulfill(envelope({ base_revision: 'x', severity: 'none', summary: 'Refused here.', items: [], validation: { valid: true, problems: [] } })),
   );
   await login(page, 'admin');
-  await page.goto('/#/cluster/shared');
+  await page.goto('/#/nodes/shared');
   await page.locator('section.panel', { hasText: 'Whole cluster' }).getByRole('checkbox').nth(0).check();
   await page.getByRole('button', { name: 'Review and save' }).click();
   await confirmSave(page);

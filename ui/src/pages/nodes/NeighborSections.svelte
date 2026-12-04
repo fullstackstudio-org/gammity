@@ -16,7 +16,7 @@
     type Capacity,
   } from '../../lib/nodepage';
   import { CLUSTER_ROLES, ROLE_TEXT, type ClusterRoleName } from '../../lib/pairing';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
   import './nodepage.css';
 
   type Obj = Record<string, unknown>;

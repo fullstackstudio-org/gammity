@@ -6,7 +6,7 @@
 // config value; the list the server sends back only ever has the redacted placeholder. Nothing in
 // this file sends a key anywhere.
 
-import type { LinkHints, LinkPeerView, LinkService, LinkStreamSummary, LinkTrack, LinkUpstreamCatalogue } from './api-types';
+import type { LinkHints, LinkService, LinkStreamSummary, LinkTrack, LinkUpstreamCatalogue } from './api-types';
 import type { MarkState } from './components/StatusMark.svelte';
 import type { Choice } from './form/SearchableSelect.svelte';
 
@@ -54,32 +54,6 @@ export function urlProblem(url: string, allowPlaintext: boolean): string | null 
   return null;
 }
 
-/** An upstream's state as a mark and a word that says what is wrong. */
-export function upstreamMark(state: string): { mark: MarkState; label: string } {
-  switch (state) {
-    case 'up':
-      return { mark: 'onair', label: 'Connected' };
-    case 'connecting':
-      return { mark: 'starting', label: 'Connecting' };
-    case 'unauthorized':
-      return { mark: 'error', label: 'Key refused' };
-    case 'incompatible':
-      return { mark: 'error', label: 'Incompatible version' };
-    case 'down':
-      return { mark: 'error', label: 'Unreachable' };
-    default:
-      return { mark: 'starting', label: state };
-  }
-}
-
-/** A peer's state: off, an unusable key, pulling or waiting for the other server. */
-export function peerMark(peer: Pick<LinkPeerView, 'enabled' | 'usable' | 'sessions'>): { mark: MarkState; label: string } {
-  if (!peer.enabled) return { mark: 'off', label: 'Disabled' };
-  if (!peer.usable) return { mark: 'error', label: 'Key unusable' };
-  if (peer.sessions > 0) return { mark: 'onair', label: peer.sessions === 1 ? 'Pulling 1 stream' : `Pulling ${peer.sessions} streams` };
-  return { mark: 'idle', label: 'Not pulling' };
-}
-
 /** The state of one `gammity` input of a stream. */
 export function inputMark(state: string): { mark: MarkState; label: string } {
   switch (state) {
@@ -120,15 +94,6 @@ export function providerWord(state: string): string {
   }
 }
 
-/** What an upstream's clock differs by, for people: "2 s ahead", "in step". */
-export function skewText(ms: number | null | undefined): string | null {
-  if (ms === null || ms === undefined) return null;
-  const abs = Math.abs(ms);
-  if (abs < 500) return 'in step';
-  const s = abs < 10_000 ? (abs / 1000).toFixed(1) : String(Math.round(abs / 1000));
-  return `${s} s ${ms > 0 ? 'ahead' : 'behind'}`;
-}
-
 const SHARE_WORDS: Record<string, string> = {
   ts: 'Stream',
   meta: 'Name and details',
@@ -167,13 +132,6 @@ export function sharePreset(share: string[]): 'everything' | 'live' | 'custom' {
 }
 
 export const shareWord = (s: string): string => SHARE_WORDS[s] ?? s;
-
-/** Which streams a peer sees, in words. */
-export function peerStreamsWord(streams: string): string {
-  if (streams === 'all') return 'All streams';
-  if (streams === 'selector') return 'Selected streams';
-  return 'Streams with a link output';
-}
 
 /** What a derived or pulled stream does not get from the upstream: the facilities it does not share. */
 export function notShared(summary: LinkStreamSummary | null | undefined): string[] {

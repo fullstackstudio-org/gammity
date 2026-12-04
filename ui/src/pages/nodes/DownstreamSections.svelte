@@ -9,14 +9,16 @@
   import FormSection from '../../lib/form/FormSection.svelte';
   import { refOptions } from '../../lib/form/refs';
   import TagList from '../../lib/form/TagList.svelte';
-  import { bytes, dateTime, duration } from '../../lib/format';
-  import { REDACTED, SHARE_HINTS, SHARES, shareWord } from '../../lib/link';
+  import { untrack } from 'svelte';
+  import { bitrate, bytes, dateTime, duration } from '../../lib/format';
+  import { ratesFrom, REDACTED, SHARE_HINTS, SHARES, shareWord } from '../../lib/link';
+  import { auth } from '../../lib/auth.svelte';
   import { live } from '../../lib/live.svelte';
   import { downstreamProblems, grantOf, withGrant, type Grant, type See } from '../../lib/nodepage';
   import { toasts } from '../../lib/toast.svelte';
-  import KeyField from '../link/KeyField.svelte';
+  import KeyField from './KeyField.svelte';
   import SelectionFields from './SelectionFields.svelte';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
   import './nodepage.css';
 
   type Obj = Record<string, unknown>;
@@ -50,6 +52,18 @@
   const grant = $derived(grantOf(entry));
   const existingKey = $derived(stored.key === REDACTED);
   const sessions = $derived(part.sessions ?? []);
+  // Bit rates of the pulls, from the byte counters of two updates (a pull keeps its last rate until the next measurement).
+  let counters = new Map<number, { bytes: number; at: number }>();
+  let rates = $state.raw<Map<number, number>>(new Map());
+  $effect(() => {
+    const list = sessions;
+    const out = ratesFrom(counters, list, performance.now());
+    counters = out.next;
+    // `rates` is read untracked: this effect writes it, so tracking it would re-run it forever.
+    const kept = new Map([...untrack(() => rates)].filter(([id]) => list.some((s) => s.id === id)));
+    for (const [id, bps] of out.rates) kept.set(id, bps);
+    rates = kept;
+  });
   const streamOptions = $derived(refOptions('stream-ids', live.configRaw));
 
   const SEE: { value: See; label: string; hint: string }[] = [
@@ -187,20 +201,24 @@
 
 <FormSection title="Now" intro="What it pulls from this server at this moment.">
   <div class="np-fields" data-section="live">
+    {#if live.link?.peers.find((p) => p.id === part.row.id)?.rotating}
+      <p class="np-note" data-rotating>Its key is being rotated: both servers switch by themselves.</p>
+    {/if}
     {#if sessions.length === 0}
       <p class="np-empty">It pulls nothing now.</p>
     {:else}
       <table class="np-table" aria-label="Pulls by this downstream">
-        <thead><tr><th>Stream</th><th>Transport</th><th class="r">Sent</th><th>Since</th><th class="r"><span class="sr-only">Actions</span></th></tr></thead>
+        <thead><tr><th>Stream</th><th>Transport</th><th class="r">Bit rate</th><th class="r">Sent</th><th>Since</th><th class="r"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {#each sessions as s (s.id)}
             <tr data-pull={s.id}>
               <td><a href="#/streams/{encodeURIComponent(s.stream)}">{s.stream}</a>{#if s.address}<span class="sub mono">{s.address}</span>{/if}</td>
               <td>{s.transport === 'srt' ? 'SRT' : 'HTTP'}</td>
+              <td class="r num" data-rate>{rates.has(s.id) ? bitrate(rates.get(s.id) ?? 0) : '–'}</td>
               <td class="r num">{bytes(s.bytes)}</td>
               <td class="num" title={dateTime(s.since_ms)}>{duration(Math.max(0, (serverNow - s.since_ms) / 1000))}</td>
               <td class="r">
-                {#if canEdit}
+                {#if auth.canOperate}
                   <ConfirmButton small label="Disconnect" confirmText="End this pull?" detail="The other server may pull again." actionLabel="End the pull" onconfirm={() => void disconnect(s.id)} />
                 {/if}
               </td>

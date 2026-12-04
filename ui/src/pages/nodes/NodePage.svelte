@@ -35,14 +35,14 @@
   import { servers } from '../../lib/servers.svelte';
   import { target } from '../../lib/target.svelte';
   import { toasts } from '../../lib/toast.svelte';
-  import HandoverDialog from '../link/HandoverDialog.svelte';
+  import HandoverDialog from './HandoverDialog.svelte';
   import DownstreamSections from './DownstreamSections.svelte';
   import MirrorRules from './MirrorRules.svelte';
   import NeighborSections from './NeighborSections.svelte';
   import NodeAccess from './NodeAccess.svelte';
   import UpstreamSections from './UpstreamSections.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
   import './nodepage.css';
 
   type Obj = Record<string, unknown>;
@@ -136,6 +136,11 @@
   const neighborLive = $derived.by(() => {
     const live = parts.find((p) => p.row.relation === 'neighbor')?.row.live;
     return live?.kind === 'neighbor' ? live : null;
+  });
+  /** The dashboard address written on a cluster node (`api_url`): opened in a tab of its own, as the old Cluster page did. */
+  const neighborUrl = $derived.by(() => {
+    const url = stored.neighbor?.api_url;
+    return typeof url === 'string' && url !== '' ? url.replace(/\/+$/, '') : null;
   });
   const thisServer = $derived(parts.some((p) => p.row.this_server));
   const upstreamIds = $derived((live.nodes?.nodes ?? []).filter((n) => n.relation === 'upstream').map((n) => n.id));
@@ -300,10 +305,39 @@
     });
   }
 
+  /** Whether the link reports a key rotation under way for this entry (a second one waits for it). */
+  function rotatingNow(row: NodeRow): boolean {
+    const views = row.relation === 'upstream' ? live.link?.upstreams : live.link?.peers;
+    return views?.find((v) => v.id === row.id)?.rotating === true;
+  }
+
+  /** What a removal ends or leaves behind, in a sentence for the review (empty: nothing to warn about). */
+  function removalNote(row: NodeRow): string | undefined {
+    if (row.relation === 'downstream') {
+      const pulls = (live.link?.sessions ?? []).filter((s) => s.peer === row.id).length;
+      return pulls > 0 ? `${pulls} running ${pulls === 1 ? 'pull ends' : 'pulls end'} when this is saved.` : undefined;
+    }
+    if (row.relation === 'upstream') {
+      const streams = new Set(inputs.filter((i) => i.providers.some((p) => p.id === row.id)).map((i) => i.stream));
+      const rules = mirrorUses(row.id);
+      const parts: string[] = [];
+      if (streams.size > 0) parts.push(`${streams.size} ${streams.size === 1 ? 'stream' : 'streams'}`);
+      if (rules > 0) parts.push(`${rules} mirror ${rules === 1 ? 'rule' : 'rules'}`);
+      return parts.length > 0 ? `${parts.join(' and ')} still use this upstream. The server refuses the change until they are changed or removed.` : undefined;
+    }
+    return undefined;
+  }
+  /** The mirror rules that take from an upstream, from the config the dashboard holds. */
+  function mirrorUses(upstream: string): number {
+    const mirrors = ((live.configRaw as { link?: { mirrors?: { from?: string[] }[] } } | null)?.link?.mirrors ?? []);
+    return mirrors.filter((m) => (m.from ?? []).includes(upstream)).length;
+  }
+
   function remove(row: NodeRow) {
     void edit.start({
       title: `Remove ${row.relation} ${row.id}`,
       verb: 'Remove',
+      note: removalNote(row),
       build: (config) => editEntry(config, row, { remove: true }),
       view: (config) => sectionOf(config, row.spelling),
       saved: `${row.id} removed.`,
@@ -380,6 +414,9 @@
           {#if model.dashboard && target.name !== id && !thisServer}
             <button type="button" class="btn small" onclick={() => void openDashboard()}>Open dashboard</button>
           {/if}
+          {#if !model.dashboard && !thisServer && neighborUrl}
+            <a class="btn small" href="{neighborUrl}/#/nodes" target="_blank" rel="noopener">Open its dashboard</a>
+          {/if}
           {#if parts.some((p) => p.row.relation !== 'neighbor') && canEdit}
             <button type="button" class="btn small" disabled={test.running} onclick={() => void runTest()}>{test.running ? 'Testing' : 'Test connection'}</button>
           {/if}
@@ -401,7 +438,7 @@
           {#if canEdit && !thisServer}
             {@const lock = dirtyCount > 0 ? 'Save or discard your changes first.' : undefined}
             {#each parts.filter((p) => p.row.relation === 'upstream' || p.row.relation === 'downstream') as p (p.row.relation)}
-              <ConfirmButton small label={multiple ? `Rotate key (${p.row.relation})` : 'Rotate key'} confirmText="Rotate the key of {p.row.id}?" detail="Both servers switch to a new key by themselves." actionLabel="Rotate" disabled={dirtyCount > 0} title={lock ?? 'Both servers switch to a new key by themselves'} onconfirm={() => void rotate(p.row)} />
+              <ConfirmButton small label={multiple ? `Rotate key (${p.row.relation})` : 'Rotate key'} confirmText="Rotate the key of {p.row.id}?" detail="Both servers switch to a new key by themselves." actionLabel="Rotate" disabled={dirtyCount > 0 || rotatingNow(p.row)} title={lock ?? (rotatingNow(p.row) ? 'The key is being rotated already' : 'Both servers switch to a new key by themselves')} onconfirm={() => void rotate(p.row)} />
             {/each}
             {#each parts.filter((p) => canTurnOff(p.row)) as p (p.row.relation)}
               <button type="button" class="btn small" disabled={dirtyCount > 0} title={lock} onclick={() => turnOff(p.row, isTurnedOff(p.row))}>{isTurnedOff(p.row) ? 'Turn on' : 'Turn off'}{multiple ? ` (${p.row.relation})` : ''}</button>

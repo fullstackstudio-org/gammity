@@ -27,8 +27,8 @@ export const RAIL: RailItem[] = [
   { key: 'epg', label: 'EPG', icon: 'epg', href: '#/epg', paths: ['/epg'] },
   { key: 'mosaic', label: 'Mosaic', icon: 'grid', href: '#/mosaic', paths: ['/mosaic'], feature: 'mosaic' },
   { key: 'logs', label: 'Logs', icon: 'logs', href: '#/logs', paths: ['/logs'] },
-  // Always listed. The old Cluster and Servers pages (until they are removed) light it too.
-  { key: 'nodes', label: 'Nodes', icon: 'cluster', href: '#/nodes', paths: ['/nodes', '/cluster', '/servers'] },
+  // Always listed.
+  { key: 'nodes', label: 'Nodes', icon: 'cluster', href: '#/nodes', paths: ['/nodes'] },
   { key: 'settings', label: 'Settings', icon: 'gear', href: '#/settings', paths: ['/settings'], bottom: true },
 ];
 
@@ -178,22 +178,14 @@ const MOVED: Record<string, string> = {
   '/settings/audit': '/settings/backup/audit',
   '/settings/json': '/settings/backup/json',
   '/settings/editor': '/settings/backup/json',
-  // The cluster views moved under Nodes (2026-12-04). The other cluster addresses wait for the
-  // old pages to go: see `REMOVED_PAGE_REDIRECTS`.
+  // The cluster views moved under Nodes (2026-12-04).
   '/cluster/topology': '/nodes/topology',
   '/cluster/jobs': '/nodes/jobs',
   '/cluster/dvr': '/nodes/dvr',
   '/cluster/balancer': '/nodes/balancer',
   '/cluster/shared': '/nodes/shared',
   '/cluster/settings': '/nodes/settings',
-};
-
-/**
- * Where the addresses of the screens that Nodes replaces go once those screens are gone (the Link,
- * Cluster nodes and Servers pages, removed in the same release as the Nodes pages). Until then the
- * pages answer on these addresses themselves; the removal merges this table into `MOVED`.
- */
-export const REMOVED_PAGE_REDIRECTS: Record<string, string> = {
+  // The Cluster, Link and All servers screens are gone: Nodes is the one place for every node.
   '/cluster': '/nodes',
   '/cluster/nodes': '/nodes',
   '/cluster/link': '/nodes',
@@ -229,7 +221,8 @@ export function nodesTabs(tab: NodesTab | null, clustered: boolean): NodesTabIte
 
 export function redirectLegacy(path: string): string | null {
   const trimmed = path.length > 1 ? path.replace(/\/+$/, '') : path;
-  return MOVED[trimmed] ?? null;
+  // Any other `/cluster/<tab>` (an old bookmark, a tab that never existed) lands on the list of nodes.
+  return MOVED[trimmed] ?? (trimmed.startsWith('/cluster/') ? '/nodes' : null);
 }
 
 /** Splits `/settings/<section>/<sub>` into a known section and the sub-view the address names (null: none, the page picks). */

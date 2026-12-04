@@ -12,7 +12,7 @@
   import MoreOptions from '../../lib/form/MoreOptions.svelte';
   import TagList from '../../lib/form/TagList.svelte';
   import { live } from '../../lib/live.svelte';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
 
   let { form = $bindable(), ctx }: { form: WizardForm; ctx: Context } = $props();
 

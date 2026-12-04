@@ -16,7 +16,7 @@
   // server), the result of testing it. Nothing is made or saved until the finish button.
   import { asksName, checkProblem, nodeId, suggestedName, summaryOf, testLine, writesEntry, type Context, type WizardForm } from '../../lib/nodewizard';
   import StatusMark from '../../lib/components/StatusMark.svelte';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
 
   let {
     form = $bindable(),

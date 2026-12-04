@@ -8,7 +8,7 @@
   import FormSection from '../../lib/form/FormSection.svelte';
   import { int } from '../../lib/format';
   import { accessOf, accessProblem, withAccess, type Access } from '../../lib/nodepage';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
   import './nodepage.css';
 
   type Obj = Record<string, unknown>;

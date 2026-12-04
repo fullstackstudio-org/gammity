@@ -1,35 +1,29 @@
-// The gammity link in the dashboard (task 15L.12), against the real dashboard server with the link
-// state mocked: the server under test has no link peers, so the config, the `link` WebSocket topic
-// and the test endpoints are answered here (see `mockLink`). What is checked is what the
-// dashboard does with them: every write goes through the review dialog with the revision it was
-// opened at, a key is made in the browser and never leaves it except in the saved entry, a refused
-// upstream shows its reason, derived parts are marked, and the mirror lag shows.
+// The gammity link on the Nodes pages (the old Link screen is gone), against the real dashboard
+// server with the link state mocked: the server under test has no link peers, so the config, the
+// `link` and `nodes` WebSocket topics and the test endpoints are answered here (see `mockLink`).
+// What is checked is what the dashboard does with them: every write goes through the review dialog
+// with the revision it was opened at, a key is made for it and never leaves the browser except in the
+// saved entry, a refused upstream shows its reason, pulls show their bit rate, derived parts are
+// marked, and the mirror lag shows. The entries are written in the older spelling (`link.peers`,
+// `link.upstreams`): the pages edit them where they are.
 import { expect, test, type Page } from '@playwright/test';
 import { login } from './helpers';
 import { envelope, linkConfig, mockLink, origin, overview, now, type Obj } from './link-mock';
 
 const dialog = (page: Page, name: string | RegExp) => page.getByRole('dialog', { name });
+const bar = (page: Page) => page.getByRole('region', { name: 'Unsaved changes' });
 
-/** "Add a peer" and "Add an upstream" are one dialog each; the hand-made forms sit under More options. */
-async function byHand(page: Page, opener: string, inside: string | RegExp) {
-  await page.getByRole('button', { name: opener }).click();
-  const d = dialog(page, opener === 'Add a peer' ? 'Add a peer' : 'Connect with a code');
-  await d.getByRole('button', { name: /^More options/ }).click();
-  await d.getByRole('button', { name: inside }).click();
-}
-
-test('a peer set up by hand: the key is made for it, reviewed without the key, saved with the revision of the review, handed over once', async ({ page }) => {
-  const mock = await mockLink(page);
+test('a downstream: a new key is made for it, reviewed without the key, saved with the revision of the review, handed over once', async ({ page }) => {
+  const mock = await mockLink(page, { link: linkConfig() });
   await login(page, 'admin');
-  await page.goto('/#/cluster/link');
-  await byHand(page, 'Add a peer', 'Set up by hand with a key');
-  const drawer = dialog(page, 'Add a peer');
-  await drawer.getByLabel('Peer id').fill('edge-2');
-  await drawer.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.goto('/#/nodes/edge-1');
+  await expect(page.getByRole('heading', { name: 'Connection' })).toBeVisible();
+  await page.getByRole('button', { name: 'Generate new key' }).click();
+  await expect(bar(page)).toContainText('1 unsaved change');
+  await bar(page).getByRole('button', { name: 'Save', exact: true }).click();
 
   // The review shows the entry with the key as a word, the plan of the server, and nothing is written yet.
-  const review = dialog(page, 'Add peer edge-2');
-  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"id": "edge-2"');
+  const review = dialog(page, 'Save edge-1');
   await expect(review.getByRole('group', { name: 'Changes' })).toContainText('(new key)');
   await expect(review).not.toContainText(/[0-9a-f]{64}/);
   await expect(review).toContainText('No stream restarts.');
@@ -38,17 +32,17 @@ test('a peer set up by hand: the key is made for it, reviewed without the key, s
 
   expect(mock.puts).toHaveLength(1);
   expect(mock.puts[0].ifMatch).toBe('rev-1');
-  const key = String((mock.puts[0].body.link?.peers as Obj[])[0].key);
+  const peers = mock.puts[0].body.link?.peers as Obj[];
+  const key = String(peers[0].key);
   expect(key).toMatch(/^[0-9a-f]{64}$/);
-  expect(mock.puts[0].body.link?.peers).toEqual([{ id: 'edge-2', key }]);
+  expect(peers).toEqual([{ id: 'edge-1', key }]);
 
-  // The hand-over for the other server: the key once, the entry to paste there, the address to edit.
+  // The hand-over for the other server: the key once and the entry to paste there.
   const handover = dialog(page, 'Give this to the other server');
   await expect(handover).toBeVisible();
   await expect(handover.getByRole('textbox', { name: 'Key', exact: true })).toHaveValue(key);
-  await expect(handover.getByRole('textbox', { name: 'Your peer id' })).toHaveValue('edge-2');
-  await expect(handover.getByLabel('Entry for the other server')).toContainText('"peer": "edge-2"');
-  await expect(handover.getByLabel("Address of this server's link listener")).toHaveValue(new URL(page.url()).origin);
+  await expect(handover.getByRole('textbox', { name: 'Your peer id' })).toHaveValue('edge-1');
+  await expect(handover.getByLabel('Entry for the other server')).toContainText('"peer": "edge-1"');
   await handover.getByRole('button', { name: 'I have copied it' }).click();
   await expect(handover).toBeHidden();
 
@@ -57,95 +51,93 @@ test('a peer set up by hand: the key is made for it, reviewed without the key, s
   expect(where, `the key was sent to ${where.join(', ')}`).toEqual([]);
 });
 
-test('an upstream is added with Save and test: reviewed, saved, tested', async ({ page }) => {
-  const mock = await mockLink(page);
-  await login(page, 'admin');
-  await page.goto('/#/cluster/link');
-  await byHand(page, 'Connect with a code', /by hand/);
-  const drawer = dialog(page, 'Add an upstream');
-  await drawer.getByLabel('Name').fill('hq');
-  await drawer.getByLabel('Address of the other server').fill('https://hq.example.com:8443');
-  await drawer.getByLabel('Your peer id there').fill('edge-2');
-  await drawer.getByLabel('Key', { exact: true }).fill('k'.repeat(40));
-  await drawer.getByRole('button', { name: 'Save & test' }).click();
-
-  const review = dialog(page, 'Add upstream hq');
-  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"url": "https://hq.example.com:8443"');
-  await expect(review).not.toContainText('k'.repeat(40));
-  await review.getByRole('button', { name: /^Save/ }).click();
-
-  expect(mock.puts).toHaveLength(1);
-  expect(mock.puts[0].ifMatch).toBe('rev-1');
-  expect(mock.puts[0].body.link?.upstreams).toEqual([{ id: 'hq', url: 'https://hq.example.com:8443', peer: 'edge-2', key: 'k'.repeat(40) }]);
-  await expect(page.getByRole('status').filter({ hasText: 'Upstream hq: test passed' })).toBeVisible();
-  expect(mock.tests).toHaveLength(1);
-  expect(mock.tests[0].path).toBe('/api/v1/link/upstreams/test');
-});
-
-test('a wrong URL and a short key are refused in words, and a conflict reviews the change again against the latest config', async ({ page }) => {
+test('an upstream: the connection is tested and saved through the review; a wrong address and a conflict are told in words', async ({ page }) => {
   const mock = await mockLink(page, { link: linkConfig() });
   await login(page, 'admin');
-  await page.goto('/#/cluster/link');
-  await byHand(page, 'Connect with a code', /by hand/);
-  const drawer = dialog(page, 'Add an upstream');
-  await drawer.getByLabel('Name').fill('lab');
-  await drawer.getByLabel('Address of the other server').fill('http://lab.example.com');
-  await drawer.getByLabel('Your peer id there').fill('edge-1');
-  await drawer.getByLabel('Key', { exact: true }).fill('short');
-  await drawer.getByRole('button', { name: 'Save & test' }).click();
-  await expect(drawer.getByText('A plain http:// address needs "Allow plain HTTP" in the advanced settings.')).toBeVisible();
-  await drawer.getByLabel('Address of the other server').fill('https://lab.example.com');
-  await drawer.getByLabel('Key', { exact: true }).fill('l'.repeat(40));
+  await page.goto('/#/nodes/hq');
+  await page.getByLabel('Address of the other server').fill('https://hq2.example.com:8443');
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  await expect(page.locator('[data-test-result]')).toContainText('Works: Connected to gammity 0.4.0');
+  expect(mock.tests).toHaveLength(1);
+  expect(mock.tests[0].path).toBe('/api/v1/nodes/test');
+  await bar(page).getByRole('button', { name: 'Save', exact: true }).click();
+  const review = dialog(page, 'Save hq');
+  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"url": "https://hq2.example.com:8443"');
+  await review.getByRole('button', { name: /^Save/ }).click();
+  expect(mock.puts).toHaveLength(1);
+  expect(mock.puts[0].ifMatch).toBe('rev-1');
+  const upstreams = mock.puts[0].body.link?.upstreams as Obj[];
+  expect(upstreams.find((u) => u.id === 'hq')).toMatchObject({ url: 'https://hq2.example.com:8443', peer: 'edge-1', key: '***' });
+  // The other entries are written back as they were.
+  expect(upstreams.map((u) => u.id)).toEqual(['hq', 'dr']);
 
-  // Another writer saves first: the write is refused with a conflict.
+  // A plain http address is refused in words, before anything is saved.
+  await page.goto('/#/nodes/dr');
+  await page.getByLabel('Address of the other server').fill('http://dr.example.com');
+  await bar(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('A plain http:// address needs "Allow plain HTTP" in the advanced settings.').first()).toBeVisible();
+  await page.getByLabel('Address of the other server').fill('https://dr2.example.com');
+
+  // Another writer saves first: the write is refused with a conflict and the change is reviewed again.
   await page.route('**/api/v1/config', async (route) => {
     if (route.request().method() !== 'PUT') return route.fallback();
     mock.revision = 'rev-other';
     return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'revision_conflict', message: 'changed' }, revision: 'rev-other' }) });
   });
-  await drawer.getByRole('button', { name: 'Save', exact: true }).click();
-  await dialog(page, 'Add upstream lab').getByRole('button', { name: /^Save/ }).click();
-  await expect(page.getByText('The configuration changed in the meantime. Review the change again against the latest version.')).toBeVisible();
-  // The review is open again, against the latest revision; nothing was written.
-  await expect(dialog(page, 'Add upstream lab')).toBeVisible();
-  expect(mock.puts).toHaveLength(0);
+  const puts = mock.puts.length;
+  await bar(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await dialog(page, 'Save dr').getByRole('button', { name: /^Save/ }).click();
+  await expect(dialog(page, 'Save dr')).toBeVisible();
+  expect(mock.puts).toHaveLength(puts);
 });
 
-test('a refused upstream shows why, the pulls show their bit rate, and an update replaces the state (last wins)', async ({ page }) => {
+test('a refused upstream shows why on the list and its page, an update replaces the state (last wins)', async ({ page }) => {
   const mock = await mockLink(page, { link: linkConfig() });
   await login(page, 'admin');
-  await page.goto('/#/cluster/link');
-
-  const dr = page.getByRole('row').filter({ hasText: 'dr' }).filter({ hasText: 'https://dr.example.com' });
+  await page.goto('/#/nodes');
+  const list = page.getByRole('list', { name: 'Nodes' });
+  const dr = list.locator('li[data-node="dr"]');
   await expect(dr).toContainText('Key refused');
-  await expect(dr.locator('[data-reason]')).toHaveText('the other server refused the key: unknown peer or wrong key');
-  await expect(dr).toContainText('The clocks differ by 31 s');
-  const hq = page.getByRole('row').filter({ hasText: 'https://hq.example.com:8443' });
+  await expect(dr).toContainText('the other server refused the key: unknown peer or wrong key');
+  await expect(page.getByRole('list', { name: 'Warnings' })).toContainText('dr: clock differs by -31.0 s');
+  const hq = list.locator('li[data-node="hq"]');
   await expect(hq).toContainText('Connected');
   await expect(hq).toContainText('gammity 0.4.0');
-  await expect(hq).toContainText('Catch-up');
+  await expect(list.locator('li[data-node="edge-1"]')).toContainText('Pulling 1 channel');
+  // The link id of this server, and the refusals since the start.
+  await expect(page.getByText('Link id of this server')).toContainText('origin');
+  await page.getByText('Refused requests since the start').click();
+  await expect(page.locator('details.refusals')).toContainText('bad_signature');
 
-  // Peers, with the pull of a peer; the mirror rule with the number of streams it derives.
-  const peer = page.getByRole('row').filter({ hasText: 'edge-1' }).first();
-  await expect(peer).toContainText('Pulling 1 stream');
-  await expect(page.getByRole('row').filter({ hasText: 'all-hq' })).toContainText('12');
-  await expect(page.getByRole('row', { name: /edge-1/ }).filter({ hasText: 'demo' })).toContainText('HTTP');
+  // The page of the upstream: why, and the note about the clocks.
+  await page.goto('/#/nodes/dr');
+  const header = page.locator('[data-node-page="dr"]');
+  await expect(header).toContainText('Key refused');
+  await expect(page.locator('[data-section="live"]').first()).toContainText('The clocks differ by 31 s');
 
-  // Two updates arrive within a second: only the newest state counts, and a bit rate appears.
-  const first = overview();
-  const second = overview({
-    sessions: [{ id: 7, peer: 'edge-1', stream: 'demo', transport: 'http', address: '192.0.2.7', bytes: 6_000_000, since_ms: now - 90_000 }],
-  });
+  // Two updates arrive within a second: only the newest state counts.
+  const second = overview();
   (second.upstreams as Obj[])[1] = { ...(second.upstreams as Obj[])[1], state: 'up', error: null, hint: null, share: ['ts'] };
-  mock.push(first);
+  mock.push(overview());
   mock.push(second);
-  await expect(dr).toContainText('Connected');
-  await expect(dr.locator('[data-reason]')).toHaveCount(0);
+  await expect(header).toContainText('Connected', { timeout: 15_000 });
+  await expect(page.locator('[data-section="live"]').first()).not.toContainText('The clocks differ');
+});
+
+test('a downstream shows its pulls with a bit rate, and ending a pull asks first', async ({ page }) => {
+  const mock = await mockLink(page, { link: linkConfig() });
+  await login(page, 'admin');
+  await page.goto('/#/nodes/edge-1');
+  const pull = page.locator('[data-pull="7"]');
+  await expect(pull).toContainText('demo');
+  await expect(pull).toContainText('HTTP');
   // The bit rate needs two counters a measurable time apart.
-  await page.waitForTimeout(1100);
-  mock.push({ ...second, sessions: [{ id: 7, peer: 'edge-1', stream: 'demo', transport: 'http', address: '192.0.2.7', bytes: 7_000_000, since_ms: now - 90_000 }] });
-  await expect(page.locator('[data-pull="7"]')).toContainText(/\d bit\/s|kbit\/s|Mbit\/s/);
-  await expect(page.locator('[data-pull="7"]')).not.toContainText('Gbit/s');
+  const counted = (bytes: number) => ({ ...overview(), sessions: [{ id: 7, peer: 'edge-1', stream: 'demo', transport: 'http', address: '192.0.2.7', bytes, since_ms: now - 90_000 }] });
+  mock.push(counted(6_000_000));
+  await page.waitForTimeout(3500);
+  mock.push(counted(7_000_000));
+  await expect(pull.locator('[data-rate]')).toContainText(/\d bit\/s|kbit\/s|Mbit\/s/, { timeout: 15_000 });
+  await expect(pull.locator('[data-rate]')).not.toContainText('Gbit/s');
 
   // Ending a pull asks first and calls the server.
   let closed = false;
@@ -153,9 +145,28 @@ test('a refused upstream shows why, the pulls show their bit rate, and an update
     closed = true;
     return route.fulfill(envelope({ closed: true }));
   });
-  await page.locator('[data-pull="7"]').getByRole('button', { name: 'Disconnect' }).click();
-  await page.locator('[data-pull="7"]').locator('[data-confirm-action]').click();
+  await pull.getByRole('button', { name: 'Disconnect' }).click();
+  await pull.locator('[data-confirm-action]').click();
   await expect.poll(() => closed).toBe(true);
+});
+
+test('removing a downstream names the pulls that end; the mirror rules of an upstream are on its page with what they derive', async ({ page }) => {
+  const mock = await mockLink(page, { link: linkConfig() });
+  await login(page, 'admin');
+  await page.goto('/#/nodes/edge-1');
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.locator('[data-confirm-action]').click();
+  const review = dialog(page, 'Remove downstream edge-1');
+  await expect(review).toContainText('1 running pull ends when this is saved.');
+  await review.getByRole('button', { name: /^Remove/ }).click();
+  await expect.poll(() => mock.puts.length).toBe(1);
+  expect(mock.puts[0].body.link?.peers).toBeUndefined();
+  expect(mock.puts[0].body.link?.upstreams).toHaveLength(2);
+
+  await page.goto('/#/nodes/hq');
+  const rule = page.locator('[data-mirror="all-hq"]');
+  await expect(rule).toContainText('hq');
+  await expect(rule).toContainText('12');
 });
 
 test('the mirror lag of an archive over the link shows with its state', async ({ page }) => {
@@ -163,7 +174,7 @@ test('the mirror lag of an archive over the link shows with its state', async ({
     mock.streams.second = { dvr: { retention_h: 1, segment_s: 1, sync: { mode: 'mirror' } } };
   });
   await login(page, 'admin');
-  await page.goto('/#/cluster/link');
+  await page.goto('/#/nodes/hq');
   const row = page.locator('[data-archive="second"]');
   await expect(row).toBeVisible();
   await expect(row).toContainText('Copy');
@@ -221,24 +232,30 @@ test('derived streams and parts are marked "from link" and have no edit controls
   await expect(parts.locator('[data-not-shared]')).toHaveText('Preview not shared by the upstream.');
 });
 
-test('an observer sees the link and has nothing to change', async ({ browser }) => {
+test('an observer sees the nodes of the link and has nothing to change', async ({ browser }) => {
   const context = await browser.newContext();
   const page = await context.newPage();
   await mockLink(page, { link: linkConfig() });
   await login(page, 'observer');
-  await page.goto('/#/cluster/link');
-  await expect(page.getByRole('row').filter({ hasText: 'https://hq.example.com:8443' })).toContainText('Connected');
-  await expect(page.getByRole('button', { name: /^Add (peer|upstream|rule)/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Edit', exact: false })).toHaveCount(0);
+  await page.goto('/#/nodes');
+  await expect(page.locator('li[data-node="hq"]')).toContainText('Connected');
+  await expect(page.getByRole('button', { name: 'Add node' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^More actions/ })).toHaveCount(0);
+  await page.goto('/#/nodes/hq');
+  await expect(page.getByText('Your role can look at this node, not change it.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Test connection' })).toHaveCount(0);
   await context.close();
 });
 
-test('the same view is in Settings, Link and cluster, above the form', async ({ page }) => {
+test('Settings, Link and cluster keeps the own link settings and points to Nodes instead of a second editor', async ({ page }) => {
   await mockLink(page, { link: linkConfig() });
   await login(page, 'admin');
   await page.goto('/#/settings/link');
-  await expect(page.getByRole('heading', { name: 'Peers', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Upstreams', exact: true })).toBeVisible();
-  await expect(page.getByRole('row').filter({ hasText: 'https://dr.example.com' })).toContainText('Key refused');
+  const note = page.locator('[data-nodes-note]');
+  await expect(note).toContainText('are on the');
+  await expect(page.getByRole('heading', { name: 'Peers', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Upstreams', exact: true })).toHaveCount(0);
+  await note.getByRole('link', { name: 'Nodes' }).click();
+  await expect(page).toHaveURL(/#\/nodes$/);
 });

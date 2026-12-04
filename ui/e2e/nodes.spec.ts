@@ -96,15 +96,13 @@ test('the old cluster addresses land on the matching Nodes view; the old pages s
     await expect(page).toHaveURL(new RegExp(`#/nodes/${now}$`));
     await expect(page.getByRole('navigation', { name: 'Nodes sections' }).getByRole('link', { name: tab, exact: true })).toHaveAttribute('aria-current', 'page');
   }
-  // Until the old pages are removed they answer on their own addresses and light the Nodes item.
-  await page.goto('/#/cluster/nodes');
-  await expect(page).toHaveURL(/#\/cluster\/nodes$/);
-  await expect(page.getByRole('table', { name: 'Cluster nodes' })).toBeVisible();
-  await expect(rail(page).getByRole('link', { name: 'Nodes', exact: true })).toHaveAttribute('aria-current', 'page');
-  await page.goto('/#/cluster/link');
-  await expect(page).toHaveURL(/#\/cluster\/link$/);
-  await page.goto('/#/servers');
-  await expect(page.getByRole('heading', { name: 'All servers' })).toBeVisible();
+  // The screens that were replaced: their addresses land on the list of nodes.
+  for (const old of ['cluster', 'cluster/nodes', 'cluster/link', 'cluster/whatever', 'servers']) {
+    await page.goto(`/#/${old}`);
+    await expect(page).toHaveURL(/#\/nodes$/);
+    await expect(rail(page).getByRole('link', { name: 'Nodes', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Nodes', exact: true })).toBeVisible();
+  }
 });
 
 test('the banner converts the older spelling through the review dialog', async ({ page }) => {

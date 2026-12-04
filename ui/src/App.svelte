@@ -114,18 +114,6 @@
             <page.default />
           {/await}
         {/if}
-      {:else if router.path === '/cluster'}
-        {#await import('./pages/Cluster.svelte')}
-          <div class="loading" aria-busy="true">Loading the cluster.</div>
-        {:then page}
-          <page.default />
-        {/await}
-      {:else if router.path === '/servers'}
-        {#await import('./pages/Servers.svelte')}
-          <div class="loading" aria-busy="true">Loading the servers.</div>
-        {:then page}
-          <page.default />
-        {/await}
       {:else if router.path === '/streams'}
         {#if router.bulk}
           {#await import('./pages/BulkStreams.svelte')}

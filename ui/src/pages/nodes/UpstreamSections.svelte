@@ -8,6 +8,7 @@
   import FormSection from '../../lib/form/FormSection.svelte';
   import TagList from '../../lib/form/TagList.svelte';
   import { bitrate, int } from '../../lib/format';
+  import { live } from '../../lib/live.svelte';
   import { inputMark, notShared, notSharedText, providerWord, REDACTED } from '../../lib/link';
   import {
     ARCHIVE_HINT,
@@ -23,10 +24,10 @@
     type TakeMode,
     type TakeState,
   } from '../../lib/nodepage';
-  import KeyField from '../link/KeyField.svelte';
+  import KeyField from './KeyField.svelte';
   import SelectionFields from './SelectionFields.svelte';
   import UpstreamArchives from './UpstreamArchives.svelte';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
   import './nodepage.css';
 
   type Obj = Record<string, unknown>;
@@ -64,6 +65,8 @@
   const existingKey = $derived(stored.key === REDACTED);
   const mine = $derived(inputs.filter((i) => i.providers.some((p) => p.id === id)));
   const offered = $derived(part.streams ?? []);
+  /** What the link reports about this upstream and the list rows do not carry. */
+  const linkView = $derived(live.link?.upstreams?.find((u) => u.id === id) ?? null);
 
   const str = (k: string) => (typeof entry[k] === 'string' ? (entry[k] as string) : '');
   function put(key: string, value: string | boolean | undefined) {
@@ -227,6 +230,13 @@
 
 <FormSection title="Now" intro="What this server takes from the upstream at this moment.">
   <div class="np-fields" data-section="live">
+    {#if linkView?.rotating || linkView?.pinned || linkView?.hint}
+      <dl class="np-facts" aria-label="The connection now">
+        {#if linkView.rotating}<dt>Key</dt><dd data-rotating>Being rotated: both servers switch by themselves.</dd>{/if}
+        {#if linkView.pinned}<dt>Certificate</dt><dd data-pinned>Pinned by its fingerprint, so only that server is trusted.</dd>{/if}
+        {#if linkView.hint}<dt>Note</dt><dd class="np-bad">{linkView.hint}</dd>{/if}
+      </dl>
+    {/if}
     <div>
       <h4 class="np-h">Channels in use</h4>
       {#if offered.length === 0}

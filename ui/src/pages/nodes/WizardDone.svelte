@@ -20,7 +20,7 @@
   import PairingCode from '../../lib/components/PairingCode.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import { art } from '../../lib/illustrations/art';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
 
   let { outcome, overview, onchangeaddress }: { outcome: Outcome; overview: NodesOverview | null; onchangeaddress?: () => void } = $props();
 

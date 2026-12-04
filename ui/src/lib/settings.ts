@@ -256,8 +256,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Link & cluster',
         context: 'Share streams with other gammity servers, take streams from them, and run several servers as one cluster.',
         kind: 'form',
-        // Peers, upstreams and mirror rules are managed in the block above the form (state next to each
-        // setting); the form below keeps the link id; peers, upstreams and mirrors are managed in the block above.
+        // Peers, upstreams and mirror rules are managed on the Nodes pages; the block above the form points
+        // there. The form below keeps the link id, the address and SRT.
         blocks: ['link', 'cluster'],
         groups: [
           { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, the address they reach it at, and how they may pull streams over SRT. Everything fills itself in; type only to change it.', only: ['id', 'advertise', 'srt', 'srt_passphrase'] },
@@ -313,7 +313,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'settings', title: 'Update options', intro: 'The same switches as above, kept here with the rest of the config: updates from the dashboard and pre-releases.', only: ['update'], advanced: true, parent: 'Updates' },
           { path: 'settings', title: 'Transcoding hardware', intro: 'The ffmpeg gammity runs, the GPUs it can encode on, and how many processes and GPU sessions transcoding may use.', only: ['ffmpeg_path', 'transcoding'], lead: 'hardware' },
           { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes. The level and format apply at once, without a restart.' },
-          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
+          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the Nodes page.', only: ['servers'] },
           { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true, collapsed: true },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
         ],
@@ -401,10 +401,10 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 }
 
 /**
- * The cluster settings as a form of their own on the Cluster page (task 15.14): nodes and groups,
+ * The cluster settings as a form of their own on the Settings tab of the Nodes page: nodes and groups,
  * balancer and scheduler, the standby pair, and the rest under Advanced. It is not in the menu:
  * Settings, Link & cluster keeps the same keys, so either place edits them. Mirror rules, peers and
- * upstreams are the Link tab's.
+ * upstreams are on the Nodes pages.
  */
 export const CLUSTER_SECTION: Section = {
   key: 'cluster',

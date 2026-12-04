@@ -12,7 +12,7 @@
   import { idProblem, selectorOf } from '../../lib/link';
   import { numberedId } from '../../lib/ids';
   import { clone } from '../../lib/streamedit';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
 
   type Obj = Record<string, unknown>;
   type Sel = { ids?: string[]; categories?: string[]; tags?: string[] };

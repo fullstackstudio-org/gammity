@@ -12,7 +12,7 @@
   import InsecureSwitch from '../../lib/components/InsecureSwitch.svelte';
   import Toggle from '../../lib/components/Toggle.svelte';
   import MoreOptions from '../../lib/form/MoreOptions.svelte';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
 
   let {
     form = $bindable(),

@@ -11,7 +11,7 @@
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Modal from '../lib/components/Modal.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import './link/drawer.css';
+  import '../lib/drawer.css';
 
   type TokenRole = 'admin' | 'operator' | 'observer';
   const ROLES: { key: TokenRole; label: string; text: string }[] = [

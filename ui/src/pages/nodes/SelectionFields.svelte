@@ -4,7 +4,7 @@
   import type { Choice } from '../../lib/form/SearchableSelect.svelte';
   import TagList from '../../lib/form/TagList.svelte';
   import type { Selection } from '../../lib/nodepage';
-  import '../link/drawer.css';
+  import '../../lib/drawer.css';
 
   let {
     value = $bindable(),

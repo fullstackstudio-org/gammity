@@ -123,7 +123,7 @@ test('every settings key has exactly one home in the Settings menu', async () =>
     expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);
   }
   // Every top-level key of the schema is either one of those, a page of its own, or `settings`.
-  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'settings', 'ui'];
+  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'settings', 'ui', 'nodes'];
   for (const key of Object.keys(schema.properties)) {
     expect(wanted.includes(key) || pagesOfTheirOwn.includes(key), `top-level key ${key} has no home`).toBe(true);
   }

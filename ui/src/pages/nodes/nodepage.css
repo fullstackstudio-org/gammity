@@ -41,6 +41,9 @@
   flex-wrap: wrap;
   gap: var(--s-2) var(--s-5);
 }
+.np-facts .np-bad {
+  color: var(--alarm);
+}
 .np-note {
   margin: 0;
   font-size: var(--t-meta);

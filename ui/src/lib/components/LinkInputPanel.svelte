@@ -52,7 +52,7 @@
     {/if}
     {#if missing}<p class="t-meta" data-not-shared>{missing}.</p>{/if}
   {/if}
-  <p class="t-small"><a href="#/cluster/link">Peers, upstreams and mirror rules</a></p>
+  <p class="t-small"><a href="#/nodes">Peers, upstreams and mirror rules</a></p>
 </section>
 
 <style>
