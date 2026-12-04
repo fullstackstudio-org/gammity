@@ -7,6 +7,13 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-04
+
+A large release: one Nodes page for the whole cluster with a wizard and join codes, hooks round 2 (push output
+addresses, session events, channel provisioning), viewer tokens, RIST, native SRT bonding, WebRTC (WHEP), AV1,
+alert rules with Teams, PagerDuty and Opsgenie, TR 101 290, packet captures and pcap input, custom PSI/SI tables,
+and DVR preview stills at Flussonic-compatible addresses.
+
 ### Upgrade notes
 
 - **Update every member of a cluster before you use per-node sharing or policies** (a node's `sync`, `own`, `dvr` and
