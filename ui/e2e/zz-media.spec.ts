@@ -7,12 +7,12 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CONFIG, RUN_DIR } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const CONFIG = join(here, '.run', 'config.json');
 const FIXTURES = join(root, 'tests', 'fixtures');
-const SHOTS = process.env.GAMMITY_SHOTS ?? join(here, '.run', 'shots');
+const SHOTS = process.env.GAMMITY_SHOTS ?? join(RUN_DIR, 'shots');
 const PASSWORD = 'e2e-password-1';
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
 
@@ -169,9 +169,18 @@ test('upload inside the picker uses the new file at once', async ({ page }) => {
   await expect.poll(() => streamInputs('mf-b').at(-1)?.type).toBe('file');
 });
 
-test('bulk "Set fallback": review per stream, save, and remove again', async ({ page }) => {
+test('bulk "Set fallback": review per stream, save, and remove again', async ({ page, playwright }) => {
+  // mf-a has a video fallback, mf-b none; both get the picture. (The picture fallback the previous
+  // test gave mf-a is swapped for a video first, so the picture is a change for it too.)
+  {
+    const { api, csrf, rev } = await admin(playwright);
+    const got = (await (await api.get('/api/v1/streams/mf-a')).json()) as { data: { inputs: Input[] } & Record<string, unknown> };
+    const data = { ...got.data, inputs: [got.data.inputs[0], { ...got.data.inputs[1], type: 'file', path: join(FIXTURES, 'h264_aac_spts.ts') }] };
+    const put = await api.put('/api/v1/streams/mf-a', { data, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+    expect(put.ok(), await put.text()).toBe(true);
+    await api.dispose();
+  }
   await login(page);
-  // mf-a has a picture fallback, mf-b a video one; both are replaced by the picture.
   await page.goto('/#/streams/+bulk?ids=mf-a,mf-b');
   await page.getByRole('region', { name: 'Common changes' }).getByRole('button', { name: 'Set fallback' }).click();
   const form = page.getByRole('dialog', { name: 'Set the fallback' });
@@ -201,8 +210,7 @@ test('bulk "Set fallback": review per stream, save, and remove again', async ({ 
   await expect(page.getByText('2 streams changed.').first()).toBeVisible();
   expect(writes).toEqual(['POST /api/v1/bulk/streams']);
   await expect.poll(() => streamInputs('mf-b').at(-1)?.type).toBe('image');
-  expect(streamInputs('mf-b').at(-1)?.text).toBe('Back soon');
-  expect(streamInputs('mf-a').at(-1)?.text).toBe('Back soon');
+  expect(streamInputs('mf-a').at(-1)?.type).toBe('image');
   expect(streamInputs('mf-b')).toHaveLength(2);
 
   // Remove the fallback of both.

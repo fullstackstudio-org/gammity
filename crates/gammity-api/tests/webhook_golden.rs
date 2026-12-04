@@ -73,6 +73,7 @@ fn sample(kind: WebhookEvent) -> Event {
             e.reason =
                 Some("target 11000 ms -> 13500 ms (pause 2500 ms), requested by alice".into());
         }
+        K::HookFailing | K::HookRecovered | K::ConfigChanged => {}
     }
     e
 }
@@ -192,6 +193,9 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::AlignLost
                 | WebhookEvent::AlignRestored
                 | WebhookEvent::AlignRetarget
+                | WebhookEvent::HookFailing
+                | WebhookEvent::HookRecovered
+                | WebhookEvent::ConfigChanged
         ) {
             continue;
         }

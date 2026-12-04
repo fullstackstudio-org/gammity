@@ -104,13 +104,13 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   await expect(news.locator('[data-model="stream"]')).toHaveText('In the stream itself');
   await expect(old.locator('[data-model="separate"]')).toHaveText('Separate streams');
   // A stream's transcoder is named after the stream and opens its Transcoding tab.
-  await expect(news.getByRole('link', { name: 'news', exact: true })).toHaveAttribute('href', '#/streams/news/transcoding');
+  await expect(news.locator('a.rl-name')).toHaveAttribute('href', '#/streams/news/transcoding');
   await expect(news.getByRole('link', { name: 'Open news' })).toHaveAttribute('href', '#/streams/news/transcoding');
   // The summary strip counts the states and the row says how long it has run.
   await expect(page.getByRole('region', { name: 'Transcoded streams status' })).toContainText('3 transcoded streams');
   await expect(news).toContainText('Running');
   await expect(old.locator('.rl-why')).toContainText('ffmpeg exited');
-  await expect(old.getByRole('link', { name: 'old', exact: true })).toHaveAttribute('href', '#/transcoders/old');
+  await expect(old.locator('a.rl-name')).toHaveAttribute('href', '#/transcoders/old');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/transcoders-list.png` });
 
   await page.getByRole('button', { name: 'Filters' }).click();
@@ -130,11 +130,17 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   await page.getByPlaceholder(/Search name/).fill('sport');
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(1);
   await page.getByPlaceholder(/Search name/).fill('');
+  // The filter panel is a popover: it closed when the page was clicked elsewhere, so open it again.
+  const openFilters = async () => {
+    if (!(await page.getByLabel('GPU').isVisible())) await page.getByRole('button', { name: 'Filters' }).click();
+  };
+  await openFilters();
   await page.getByLabel('GPU').selectOption('nvidia:0');
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(1);
   await expect(news).toBeVisible();
   await page.getByLabel('GPU').selectOption('none');
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(2);
+  await openFilters();
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(3);
 });
@@ -149,10 +155,11 @@ test('New transcoded stream makes separate rendition streams only and points to 
 
   await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  // No choice to make, even where the setting is off: this page only makes new streams.
-  await expect(dialog.getByRole('radio')).toHaveCount(0);
+  // No choice of method to make, even where the setting is off: this page only makes new streams.
+  // (The Quality list has radios of its own, so look for the Method group.)
+  await expect(dialog.getByRole('radiogroup', { name: 'Method' })).toHaveCount(0);
   await expect(dialog).toContainText('This creates new streams (one per rendition), separate from the source stream.');
-  await dialog.getByRole('checkbox', { name: /demo/ }).check();
+  await dialog.getByRole('checkbox', { name: /(^|\s)demo(\s|$)/ }).check();
   await dialog.getByRole('button', { name: 'Add to changes and review' }).click();
 
   const diff = page.getByRole('dialog').getByRole('group', { name: 'Changes' });
@@ -244,7 +251,7 @@ test('a blocker that cannot be confirmed keeps the review closed', async ({ page
   await expect(dialog.getByText('Every viewer URL and push target keeps working.', { exact: true })).toHaveCount(0);
 });
 
-test('a stream converts back to separate streams from the Advanced part of its tab', async ({ page }) => {
+test('a stream converts back to separate streams from the Separate streams section of its tab', async ({ page }) => {
   await mockApi(page, { offered: true, setting: true }, []);
   await page.route(/\/api\/v1\/streams\/demo$/, async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
@@ -274,7 +281,8 @@ test('a stream converts back to separate streams from the Advanced part of its t
   });
   await login(page);
   await page.goto('/#/streams/demo/transcoding');
-  await page.getByRole('button', { name: /Separate streams/ }).click();
+  // The "Separate streams" section is part of the tab itself now (no Advanced button to open first).
+  await expect(page.getByRole('heading', { name: 'Separate streams' })).toBeVisible();
   await page.getByRole('button', { name: 'Convert to separate streams' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('region', { name: 'What changes' })).toContainText('makes the stream demo-hd');

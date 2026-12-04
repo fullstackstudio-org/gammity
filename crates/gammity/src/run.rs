@@ -170,6 +170,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         cancel.child_token(),
     );
     engine.set_link(api.link().state().clone());
+    // Inputs with `resolve` ask the hooks for their address (`input.resolve`).
+    engine.resolve_gate().set(api.input_resolver());
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
     engine
@@ -190,6 +192,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // The guide sources that mirror the guide of a gammity upstream (derived from the link
     // state) fetch their document through the link, signed with the upstream's key.
     epg.set_fetchers(api.link().guide_fetchers());
+    // Sources of type `hook` ask the `epg_fetch` hooks of the running config (`epg.fetch`).
+    epg.set_hooks(gammity_api::hooks::epg::provider(&api));
     // Preview outputs with `source: "link"` show the picture of the stream's gammity upstream.
     engine
         .play()
@@ -272,6 +276,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     }
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
+    // The hooks publish `hook_failing` and `hook_recovered` on the alert bus.
+    api.hooks().set_alerts(monitoring.bus().clone());
     // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.
@@ -294,6 +300,22 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     epg::apply_effective(&epg, &state);
     epg::apply_eit(&mut eit, &engine, &config);
     monitoring.apply(&config.monitoring.exporters);
+    // Builds the hook callers now, so a definition that cannot be used is logged at start.
+    api.hooks().sync(&store.config());
+    // Local scripts as hooks are insecure (AD-H2): say so at every start while they are on.
+    if let Some(scripts) = api.hooks().scripts() {
+        let count = store
+            .config()
+            .hooks
+            .endpoints
+            .iter()
+            .filter(|e| e.is_script())
+            .count();
+        tracing::warn!(
+            "{}",
+            gammity_api::hooks::exec::startup_warning(scripts, count)
+        );
+    }
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -342,10 +364,13 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
             }
             event = events.recv() => match event {
                 Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
+                    let started = std::time::Instant::now();
                     // Derive against the new file at once, so no stale derived config is
                     // applied in between.
                     deriver.refresh_now();
                     let generation = *overlay.borrow_and_update();
+                    // Read before the state: a reload in between is logged by its own event.
+                    let revision = store.revision();
                     let state = store.effective_state();
                     let config = Arc::clone(&state.config);
                     play.set_trusted_proxies(config.http.trusted_proxies.clone());
@@ -366,6 +391,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                         );
                     }
                     monitoring.apply(&config.monitoring.exporters);
+                    api.hooks().sync(&store.config());
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
                         api.logs().set_capacity(
@@ -373,6 +399,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                         );
                         applied_logging = config.logging.clone();
                     }
+                    log_applied(&revision, started.elapsed());
                 }
                 Ok(ConfigEvent::Invalid { problems, .. }) => {
                     // Already logged by the store; the running config stays. A refused change
@@ -583,8 +610,50 @@ fn spawn_signal_handlers(
         // reads the file as it is then: no request is lost.
         while hup.recv().await.is_some() {
             tracing::info!("SIGHUP: reloading config");
-            let store = store.clone();
-            let _ = tokio::task::spawn_blocking(move || store.reload()).await;
+            let task_store = store.clone();
+            match tokio::task::spawn_blocking(move || task_store.reload()).await {
+                Ok(outcome) => log_signal_reload(&store, &outcome),
+                Err(e) => tracing::error!("SIGHUP: the config reload failed: {e}"),
+            }
         }
     });
+}
+
+/// Says what a reload requested with `SIGHUP` did, so a reload that changed nothing can be
+/// told apart from one that never ran (the store logs the changes and the rejections itself).
+fn log_signal_reload(store: &ConfigStore, outcome: &gammity_config::ReloadOutcome) {
+    use gammity_config::ReloadOutcome;
+    let running = store.revision();
+    match outcome {
+        ReloadOutcome::Unchanged => tracing::info!(
+            running = %running.short(),
+            "SIGHUP: the config file is unchanged since the last reload; nothing to apply"
+        ),
+        ReloadOutcome::OwnWrite => tracing::info!(
+            running = %running.short(),
+            "SIGHUP: the config file is gammity's own last write; nothing to apply"
+        ),
+        ReloadOutcome::Changed { revision, .. } => tracing::info!(
+            revision = %revision.short(),
+            "SIGHUP: config file loaded; the runtime applies it next"
+        ),
+        ReloadOutcome::Invalid(problems) => tracing::warn!(
+            running = %running.short(),
+            problems = problems.len(),
+            "SIGHUP: the config file was rejected; the running config stays"
+        ),
+    }
+}
+
+/// An apply of the runtime slower than this is a warning: config changes wait behind it.
+const SLOW_APPLY: Duration = Duration::from_secs(5);
+
+/// Logs that the runtime runs the config file `revision` now, and how long applying it took.
+fn log_applied(revision: &gammity_config::Revision, took: Duration) {
+    let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    if took >= SLOW_APPLY {
+        tracing::warn!(revision = %revision.short(), took_ms = ms, "config applied to the runtime (slow)");
+    } else {
+        tracing::info!(revision = %revision.short(), took_ms = ms, "config applied to the runtime");
+    }
 }

@@ -28,10 +28,11 @@ use crate::assemble::CollectSpec;
 use crate::demand::{Demand, demands};
 use crate::eit_source::{self, EitInputs, EitSourceTask, EitTarget};
 use crate::export::ExportManager;
+use crate::hook_source::{self, EpgHookAnswer, EpgHooks, HookParseOptions, HookParsed};
 use crate::idmap::{IdTable, SourceIdMap};
 use crate::remote::RemoteFetchers;
 use crate::source::{self, LoadSpec, Loaded, Location, Remote, Validators};
-use crate::store::{EpgStore, SourceInfo};
+use crate::store::{EpgStore, SourceData, SourceInfo};
 use crate::xmltv::Limits;
 
 /// First wait after a failed refresh; doubles per failure up to `refresh_s`.
@@ -63,6 +64,8 @@ struct Inner {
     tasks: Mutex<HashMap<String, TaskHandle>>,
     /// The hooks that fetch the sources with `link` set.
     fetchers: Mutex<Option<Arc<dyn RemoteFetchers>>>,
+    /// The hooks that deliver the guides of sources of type `hook`.
+    hooks: Mutex<Option<Arc<dyn EpgHooks>>>,
 }
 
 /// Keeps the XMLTV sources of the config loaded. Cheap to clone; clones share the tasks.
@@ -98,6 +101,7 @@ impl EpgManager {
                 exports,
                 tasks: Mutex::new(HashMap::new()),
                 fetchers: Mutex::new(None),
+                hooks: Mutex::new(None),
             }),
         }
     }
@@ -121,6 +125,7 @@ impl EpgManager {
                 exports,
                 tasks: Mutex::new(HashMap::new()),
                 fetchers: Mutex::new(None),
+                hooks: Mutex::new(None),
             }),
         }
     }
@@ -134,6 +139,16 @@ impl EpgManager {
             .fetchers
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(fetchers);
+    }
+
+    /// Sets the hooks that deliver the guides of sources of type `hook` (`epg.fetch`). Call
+    /// it before the first [`EpgManager::apply`]; sources already started keep what they had.
+    pub fn set_hooks(&self, hooks: Arc<dyn EpgHooks>) {
+        *self
+            .inner
+            .hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hooks);
     }
 
     /// The store the sources fill.
@@ -219,8 +234,10 @@ impl EpgManager {
 
     /// Registers the source in the store and starts its task, when it has a loader.
     fn start_source(&self, spec: SourceSpec, demand: Arc<Demand>) -> Option<TaskHandle> {
-        if spec.source.kind == EpgSourceType::Eit {
-            return self.start_eit_source(spec, demand);
+        match spec.source.kind {
+            EpgSourceType::Eit => return self.start_eit_source(spec, demand),
+            EpgSourceType::Hook => return self.start_hook_source(spec, demand),
+            EpgSourceType::Xmltv => {}
         }
         let inner = &self.inner;
         let source = &spec.source;
@@ -296,6 +313,65 @@ impl EpgManager {
                 |u| Location::Url(u).display(),
             );
         Some(Location::Remote(Remote { display, fetch }))
+    }
+
+    /// Registers a `hook` source and starts its task.
+    fn start_hook_source(&self, spec: SourceSpec, demand: Arc<Demand>) -> Option<TaskHandle> {
+        let inner = &self.inner;
+        let source = &spec.source;
+        inner.store.register(SourceInfo {
+            id: source.id.clone(),
+            kind: source.kind,
+            location: source
+                .hook
+                .as_deref()
+                .map(|h| format!("hook:{h}"))
+                .unwrap_or_default(),
+            refresh_s: source.refresh_s,
+        });
+        let hooks = inner
+            .hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let problem = match (&source.hook, &hooks) {
+            (None, _) => Some("the source names no hook"),
+            (_, None) => Some("this process cannot ask hooks for a guide"),
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            inner.store.fail(&source.id, problem.to_owned(), unix_now());
+            return None;
+        }
+        let (Some(hook), Some(hooks)) = (source.hook.clone(), hooks) else {
+            return None;
+        };
+        let cancel = inner.cancel.child_token();
+        let wake = Arc::new(Notify::new());
+        let (demand_tx, demand_rx) = watch::channel(demand);
+        let task = HookSourceTask {
+            id: source.id.clone(),
+            hook,
+            hooks,
+            params: source.params.clone(),
+            refresh: Duration::from_secs(u64::from(source.refresh_s)),
+            id_map: SourceIdMap {
+                source: source.id_map.clone(),
+                global: spec.global_id_map.clone(),
+            },
+            limits: inner.limits,
+            store: inner.store.clone(),
+            cancel: cancel.clone(),
+            wake: Arc::clone(&wake),
+            demand: demand_rx,
+        };
+        inner.tracker.spawn(task.run());
+        Some(TaskHandle {
+            spec,
+            cancel,
+            wake,
+            demand: demand_tx,
+        })
     }
 
     /// Registers an `eit` source and starts its collection task.
@@ -586,6 +662,139 @@ impl SourceTask {
                     }
                 }
                 () = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+}
+
+/// The loop of one `hook` source: ask the hook on the refresh interval (or a manual refresh,
+/// or a change in what the streams need), parse the answer on the blocking pool, publish it.
+/// A failure keeps the data in use and retries like a failed XMLTV download.
+struct HookSourceTask {
+    id: String,
+    hook: String,
+    hooks: Arc<dyn EpgHooks>,
+    params: std::collections::BTreeMap<String, String>,
+    refresh: Duration,
+    id_map: SourceIdMap,
+    limits: Limits,
+    store: EpgStore,
+    cancel: CancellationToken,
+    wake: Arc<Notify>,
+    demand: watch::Receiver<Arc<Demand>>,
+}
+
+impl HookSourceTask {
+    async fn run(mut self) {
+        // The etag of the data in use, and the demand it was built for (another demand asks
+        // without the etag, so the hook sends the whole guide).
+        let mut etag: Option<String> = None;
+        let mut loaded_for: Option<Arc<Demand>> = None;
+        let mut failures: u32 = 0;
+        loop {
+            let demand = Arc::clone(&self.demand.borrow_and_update());
+            let force = loaded_for.as_ref() != Some(&demand);
+            let started = unix_now();
+            self.store.set_refreshing(&self.id, true, started);
+            let abort = Arc::new(AtomicBool::new(false));
+            let outcome = tokio::select! {
+                () = self.cancel.cancelled() => {
+                    abort.store(true, Ordering::Relaxed);
+                    return;
+                }
+                outcome = self.load(
+                    if force { None } else { etag.clone() },
+                    started,
+                    Arc::clone(&demand),
+                    Arc::clone(&abort),
+                ) => outcome,
+            };
+            let now = unix_now();
+            let delay = match outcome {
+                Ok(None) => {
+                    failures = 0;
+                    self.store.mark_checked(&self.id, now);
+                    tracing::debug!(source = %self.id, "EPG source unchanged");
+                    self.refresh
+                }
+                Ok(Some((data, warnings, new_etag))) => {
+                    failures = 0;
+                    tracing::info!(
+                        source = %self.id,
+                        channels = data.channel_count(),
+                        events = data.event_count(),
+                        "EPG source loaded"
+                    );
+                    for w in &warnings {
+                        tracing::warn!(source = %self.id, "{w}");
+                    }
+                    let mut data = data;
+                    if let Some(old) = self.store.data(&self.id) {
+                        data.carry_over_past(&old, |c| demand.past_days_for(c), now);
+                    }
+                    self.store.publish(&self.id, data, warnings, now);
+                    etag = new_etag;
+                    loaded_for = Some(demand);
+                    self.refresh
+                }
+                Err(e) => {
+                    failures = failures.saturating_add(1);
+                    tracing::warn!(source = %self.id, "EPG refresh failed, keeping the previous data: {e}");
+                    self.store.fail(&self.id, e, now);
+                    retry_delay(failures, self.refresh)
+                }
+            };
+            let next = now.saturating_add(i64::try_from(delay.as_secs()).unwrap_or(i64::MAX));
+            self.store.set_next_refresh(&self.id, Some(next));
+            tokio::select! {
+                () = self.cancel.cancelled() => return,
+                () = self.wake.notified() => {}
+                changed = self.demand.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+
+    /// Asks the hook once. `Ok(None)`: keep the data in use.
+    async fn load(
+        &self,
+        etag: Option<String>,
+        now: i64,
+        demand: Arc<Demand>,
+        abort: Arc<AtomicBool>,
+    ) -> Result<Option<(SourceData, Vec<String>, Option<String>)>, String> {
+        let hook = self.hooks.hook(&self.hook)?;
+        let request =
+            hook_source::request(&self.id, &self.params, &self.id_map, &demand, etag, now);
+        let bytes = match hook.fetch(request).await? {
+            EpgHookAnswer::Unchanged => return Ok(None),
+            EpgHookAnswer::Document(bytes) => bytes,
+        };
+        let id_map = self.id_map.clone();
+        let limits = self.limits;
+        let parsed = tokio::task::spawn_blocking(move || {
+            let opts = HookParseOptions {
+                now,
+                id_map: &id_map,
+                demand: &demand,
+                limits: &limits,
+                cancel: &abort,
+            };
+            hook_source::parse(&bytes, &opts)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        match parsed {
+            HookParsed::Unchanged => Ok(None),
+            HookParsed::Data { parsed, etag } => {
+                let mut parsed = parsed;
+                let warnings = std::mem::take(&mut parsed.warnings);
+                Ok(Some((SourceData::from_parsed(parsed), warnings, etag)))
             }
         }
     }

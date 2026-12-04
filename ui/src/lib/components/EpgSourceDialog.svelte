@@ -3,6 +3,7 @@
   // or the EIT of a stream. It does not write anything itself; `oncreate` hands over the source and
   // the stream page saves it in the same change as the stream.
   import type { TestResponse } from '../api-types';
+  import { untrack } from 'svelte';
   import { api, errorText } from '../api';
   import { ID_PATTERN } from '../ids';
   import { live } from '../live.svelte';
@@ -40,13 +41,16 @@
 
   $effect(() => {
     if (!open) return;
-    kind = 'url';
-    url = '';
-    path = '';
-    stream = selfId && streams.includes(selfId) ? selfId : '';
-    id = '';
-    idEdited = false;
-    result = null;
+    // Reset only when the dialog opens: a live update of the stream list must not wipe what was typed.
+    untrack(() => {
+      kind = 'url';
+      url = '';
+      path = '';
+      stream = selfId && streams.includes(selfId) ? selfId : '';
+      id = '';
+      idEdited = false;
+      result = null;
+    });
   });
 
   const address = $derived(kind === 'url' ? url.trim() : kind === 'file' ? path.trim() : '');

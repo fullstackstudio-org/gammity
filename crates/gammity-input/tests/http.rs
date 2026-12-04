@@ -231,3 +231,60 @@ async fn ua_option_in_the_url_is_sent_as_user_agent() {
         );
     }
 }
+
+/// A bound input sends its configured headers per address: to the configured host (and hosts
+/// listed in `allowed_hosts`), never to a mirror on another host the hook named. The answer's
+/// own headers go to the answer's hosts.
+#[tokio::test(flavor = "multi_thread")]
+async fn configured_headers_never_reach_a_mirror_on_another_host() {
+    let data = Arc::new(fixture());
+    let (main_port, main) = start_server(Arc::clone(&data)).await;
+    let (mirror_port, mirror) = start_server(Arc::clone(&data)).await;
+    // The main address refuses (404), so the mirror is used.
+    let main_url = format!("http://127.0.0.1:{main_port}/missing");
+    let mirror_url = format!("http://localhost:{mirror_port}/ts");
+    let resolver = common::Scripted::new(move |_| {
+        gammity_core::ResolveOutcome::Resolved(Arc::new(gammity_core::ResolvedTarget {
+            url: main_url.clone(),
+            mirrors: vec![mirror_url.clone()],
+            headers: vec![("X-Answer".into(), "answer-value".into())],
+            credentials: gammity_core::ResolvedCredentials::default(),
+            valid_until: None,
+            origin: gammity_core::TargetOrigin::Fresh,
+            use_configured_credentials: true,
+            credential_hosts: vec!["127.0.0.1".into()],
+            guard: gammity_core::AddressGuard::any(),
+        }))
+    });
+    let input: gammity_config::model::Input = serde_json::from_value(serde_json::json!({
+        "type": "http", "id": "h",
+        "url": format!("http://127.0.0.1:{main_port}/configured"),
+        "headers": { "X-Test": "secret-value" },
+        "reconnect_delay_s": 0,
+        "resolve": { "hook": "provider" }
+    }))
+    .unwrap();
+    let factory = common::bound(&input, resolver);
+    let registry = registry();
+    let mut sub = common::subscribe_arc(&registry, &factory);
+    let (got, _, _) = collect(&mut sub, 188 * 20, Duration::from_secs(15)).await;
+    assert!(got.len() >= 188 * 20, "no media through the mirror");
+
+    let main = main.requests.lock().unwrap();
+    assert!(!main.is_empty());
+    for head in main.iter() {
+        let lower = head.to_ascii_lowercase();
+        assert!(lower.contains("x-test: secret-value"), "{head}");
+        assert!(lower.contains("x-answer: answer-value"), "{head}");
+    }
+    let mirror = mirror.requests.lock().unwrap();
+    assert!(!mirror.is_empty());
+    for head in mirror.iter() {
+        let lower = head.to_ascii_lowercase();
+        assert!(
+            !lower.contains("x-test"),
+            "configured header sent to a mirror: {head}"
+        );
+        assert!(lower.contains("x-answer: answer-value"), "{head}");
+    }
+}

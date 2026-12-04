@@ -28,6 +28,7 @@
     type SourceKind,
   } from '../../lib/epgsettings';
   import Field from '../../lib/form/Field.svelte';
+  import { refOptions } from '../../lib/form/refs';
   import FormSection from '../../lib/form/FormSection.svelte';
   import TagList from '../../lib/form/TagList.svelte';
   import { hasValue } from '../../lib/streamkeys';
@@ -117,14 +118,21 @@
 
   // ---- the guide source --------------------------------------------------------------------
 
-  const XMLTV_ONLY = ['url', 'path', 'refresh_s', 'timeout_s', 'timezone'];
-  const EIT_ONLY = ['stream', 'adapter', 'input', 'services', 'tables', 'days', 'schedule'];
+  // The settings each type of source owns; switching type drops the ones the new type does not use.
+  const OWN: Record<SourceKind, string[]> = {
+    xmltv: ['url', 'path', 'refresh_s', 'timeout_s', 'timezone'],
+    eit: ['stream', 'adapter', 'input', 'services', 'tables', 'days', 'schedule'],
+    hook: ['hook', 'refresh_s', 'params'],
+  };
 
   function setKind(next: SourceKind) {
     if (!src || next === kind) return;
-    for (const k of next === 'eit' ? XMLTV_ONLY : EIT_ONLY) delete src[k];
+    for (const k of Object.values(OWN).flat()) if (!OWN[next].includes(k)) delete src[k];
     src.type = next;
   }
+
+  /** The `epg_fetch` hooks there are, to pick from; none means the pointer to Settings, Hooks. */
+  const fetchHooks = $derived(refOptions('epg-hooks', api.draft));
 
   /** Where an XMLTV source reads from: a URL or a file; where an EIT source reads from: a stream or an adapter. */
   let location = $state<'url' | 'file'>(untrack(() => (src?.path ? 'file' : 'url')));
@@ -219,7 +227,7 @@
 
   /** How many of the "More options" settings of the guide source hold a value. */
   const moreSet = $derived(
-    src ? (kind === 'eit' ? ['tables', 'days', 'schedule', 'id_map'] : ['refresh_s', 'timeout_s', 'timezone', 'id_map']).filter((k) => hasValue(src[k])).length : 0,
+    src ? (kind === 'eit' ? ['tables', 'days', 'schedule', 'id_map'] : kind === 'hook' ? ['id_map'] : ['refresh_s', 'timeout_s', 'timezone', 'id_map']).filter((k) => hasValue(src[k])).length : 0,
   );
 </script>
 
@@ -282,9 +290,14 @@
           <select id="{uid}-type" class="field" disabled={!api.editable} value={kind} onchange={(e) => setKind(e.currentTarget.value as SourceKind)}>
             <option value="eit">From the broadcast (EIT)</option>
             <option value="xmltv">From an XMLTV URL or file</option>
+            <option value="hook">From a hook</option>
           </select>
           <p class="hint">
-            {kind === 'eit' ? "Reads the programme information that is part of a stream's own signal." : 'Downloads or reads an XMLTV document and refreshes it now and then.'}
+            {kind === 'eit'
+              ? "Reads the programme information that is part of a stream's own signal."
+              : kind === 'hook'
+                ? 'Asks a hook for the guide every now and then. The hook answers with gammity EPG JSON.'
+                : 'Downloads or reads an XMLTV document and refreshes it now and then.'}
           </p>
         </div>
 
@@ -332,6 +345,20 @@
             {/if}
             <p class="hint">A service id is the number of one channel in the stream, for example 26090.</p>
           </div>
+        {:else if kind === 'hook'}
+          {#if fetchHooks.length === 0 && !src.hook}
+            <p class="hint fs-wide">No hook delivers a guide yet. Add one in <a href={settingsHref('hooks')}>Settings, Hooks</a>.</p>
+          {:else}
+            <div class="fs-wide" data-setting={spath('hook')}>
+              <Field node={sp('hook')} bind:value={src.hook} path={spath('hook')} label="Get the guide from" required help="The hook that delivers the guide. Hooks are made in Settings, Hooks." />
+            </div>
+          {/if}
+          <div data-setting={spath('refresh_s')}>
+            <Field node={sp('refresh_s')} bind:value={src.refresh_s} path={spath('refresh_s')} label="Ask again every (seconds)" help="How often the hook is asked for the guide. Empty: every 6 hours (21600)." />
+          </div>
+          <div class="fs-wide" data-setting={spath('params')}>
+            <Field node={sp('params')} bind:value={src.params} path={spath('params')} label="Values sent to the hook" help="Sent with every call, for example a region. Shown in the dashboard: no credentials here." />
+          </div>
         {:else}
           <div class="f fs-wide" data-setting={spath(location)}>
             <span class="lbl">Read it from</span>
@@ -374,7 +401,7 @@
                 help="Off reads only what is on now and next. Empty: on."
               />
             </div>
-          {:else}
+          {:else if kind === 'xmltv'}
             <div data-setting={spath('refresh_s')}>
               <Field
                 node={sp('refresh_s')}

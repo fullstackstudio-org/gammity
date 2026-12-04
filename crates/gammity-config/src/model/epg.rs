@@ -38,6 +38,9 @@ pub enum EpgSourceType {
     Xmltv,
     /// EPG read from the EIT tables of a stream's input.
     Eit,
+    /// An EPG that is not XMLTV, delivered by a hook endpoint (`hooks.endpoints` of type
+    /// `epg_fetch`) as gammity EPG JSON. See docs/hooks.md.
+    Hook,
 }
 
 impl EpgSourceType {
@@ -47,6 +50,7 @@ impl EpgSourceType {
         match self {
             Self::Xmltv => "xmltv",
             Self::Eit => "eit",
+            Self::Hook => "hook",
         }
     }
 }
@@ -117,14 +121,14 @@ pub struct EpgSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
     pub path: Option<String>,
-    /// Refresh interval in seconds. XMLTV only.
+    /// Refresh interval in seconds. XMLTV and hook sources.
     #[serde(
         default = "d::epg_refresh_s::get",
         skip_serializing_if = "d::epg_refresh_s::is"
     )]
     #[schemars(transform = d::epg_refresh_s::schema)]
     #[schemars(range(min = 60))]
-    #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
+    #[schemars(extend("x-applies-when" = {"type": ["xmltv", "hook"]}))]
     pub refresh_s: u32,
     /// IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.
     /// Default: UTC. XMLTV only.
@@ -184,6 +188,17 @@ pub struct EpgSource {
     /// derivation of the effective config sets it, and a file that sets it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// `hook` only: id of an `epg_fetch` endpoint in `hooks.endpoints` that delivers the guide
+    /// every `refresh_s` seconds, as gammity EPG JSON. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["hook"]}))]
+    pub hook: Option<String>,
+    /// `hook` only: values sent to the hook with every call (at most 16 entries of 256
+    /// characters), for example a region. They are shown in the dashboard and the API: do not
+    /// put credentials here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(extend("x-applies-when" = {"type": ["hook"]}))]
+    pub params: BTreeMap<String, String>,
 }
 
 /// One XMLTV export, written to a file and/or served over HTTP (not supported yet).

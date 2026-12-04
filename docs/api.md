@@ -1321,6 +1321,36 @@ Admin. Sends one clearly marked test message through an alert exporter of the ru
 `{ ok, error?, duration_ms }` even when the receiver refuses; `404 not_found`, `400` for an exporter that pushes
 metrics, `422 exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter).
 
+### Hook endpoints
+
+Admin. See [hooks.md](hooks.md).
+
+`GET /api/v1/hooks`
+
+The script switch as this process runs it (`scripts`: `enabled`, `dir`, `user` when scripts are on, `restart_required`) and
+every endpoint of `hooks.endpoints` of the running config: `id`, `type`, `transport` (`http` or `script`), `enabled`,
+`state` (`idle`, `ok`, `failing`, `open`, `broken`, with `error` when broken), `bindings` (`stream/input` of the inputs
+and `epg:<source>` of the EPG sources that name it), the counters `calls`, `ok`, `refused`, `errors`, `timeouts`,
+`breaker_open`, `cache_hits`, `stale_served` and `in_flight`, and `last_call` (`at`, `duration_ms`, `result`) and `last_error`
+(`at`, `message`). Never a URL, a header value, a secret or an answer. The counters start when gammity starts or the
+definition of the endpoint changes.
+
+`POST /api/v1/hooks/test`
+
+Sends one call with `"test": true` to an endpoint, in one attempt, without the cache or the breaker, and counts nothing.
+Body: `{ "id": "<endpoint id>", "endpoint": { ... } }` with the candidate definition (a secret the form never saw can stay `"***"`),
+and for an `input_resolve` endpoint optionally `"stream"` and `"input"` to pick the input to ask about. Answers the test
+envelope `{ ok, summary, details, latency_ms }` plus `duration_ms`, `status` (the HTTP status of the hook's answer, absent
+for a script) and `error` (absent when it worked) with `200`, also when the hook failed or refused; `422 unknown_binding` for a
+`stream` and `input` that are not bound to the hook. A script endpoint is run only while scripts are on. A resolved address is
+reported as its host only.
+
+A change that touches `settings.hook_scripts` is refused with `422` and the path: that setting can only be changed in the
+config file ([hooks-scripts.md](hooks-scripts.md)). A change that a `config_validate` hook refuses is the usual `422`
+validation error with the problems of the hook, each prefixed `hook <id>: `, and a plan lists them in its `validation`
+([hooks-config-validate.md](hooks-config-validate.md)). The `resolve` of an input shows in its stream status as
+`resolve: { hook, state, at, expires_in_s, host, error }` ([hooks-input-resolve.md](hooks-input-resolve.md#status)).
+
 ### TLS endpoints
 
 Admin only, reads included (they name key files and the confirmation token). See [tls.md](tls.md).
@@ -2047,7 +2077,9 @@ The test and probe routes (`POST /softcams/test`, `POST /epg/sources/test`, `POS
 
 ## Changing the config
 
-Every change from the API is written back to the config file; the file stays the source of truth.
+Every change from the API is written back to the config file; the file stays the source of truth. When the config has
+`config_validate` [hooks](hooks-config-validate.md), they are asked about a change after the built-in validation and may refuse it; a
+plan (dry run) asks them too.
 
 > [!IMPORTANT]
 > Every mutation names the revision it is based on (`If-Match` or a `revision` field). Without one the answer is

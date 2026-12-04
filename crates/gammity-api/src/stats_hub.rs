@@ -980,6 +980,11 @@ impl StatsHub {
                         .and_then(|i| i.factory.as_ref())
                         .and_then(|f| f.fetch_report())
                         .map(|r| convert::fetch_info(&r)),
+                    resolve: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.resolve_report())
+                        .and_then(|r| r.snapshot())
+                        .map(|s| convert::resolve_info(&s)),
                     capture: irt
                         .and_then(|i| i.factory.as_ref())
                         .and_then(|f| f.capture_report())

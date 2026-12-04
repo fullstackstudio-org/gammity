@@ -9,6 +9,7 @@ use super::{
     auth::PlayPolicy,
     cas::Descramble,
     defaults::{self as d, is_default},
+    hooks::InputResolve,
     net::RtpMode,
     t2mi::T2mi,
 };
@@ -213,6 +214,20 @@ impl Input {
         }
     }
 
+    /// The hook that gives the input its address, if bound (`http`, `hls`, `rtsp`, and `rtmp`
+    /// and `srt` in caller mode).
+    #[must_use]
+    pub fn resolve(&self) -> Option<&InputResolve> {
+        match self {
+            Self::Http(i) => i.resolve.as_ref(),
+            Self::Hls(i) => i.resolve.as_ref(),
+            Self::Rtsp(i) => i.resolve.as_ref(),
+            Self::Rtmp(i) => i.resolve.as_ref(),
+            Self::Srt(i) => i.resolve.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The configured failover priority, if set (1 = highest).
     #[must_use]
     pub fn priority(&self) -> Option<u32> {
@@ -392,6 +407,11 @@ pub struct HttpInput {
     /// feeds; see docs/dvb.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t2mi: Option<T2mi>,
+    /// Ask a hook for the address (and credentials) of this input every time it connects,
+    /// for example a signed CDN URL that expires. The configured address stays the fallback
+    /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<InputResolve>,
 }
 
 /// Named HLS variant choices.
@@ -518,6 +538,11 @@ pub struct HlsInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// Ask a hook for the address (and credentials) of this input every time it connects,
+    /// for example a signed CDN URL that expires. The configured address stays the fallback
+    /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<InputResolve>,
 }
 
 /// Refill level of a stable input after its buffer ran dry.
@@ -700,6 +725,11 @@ pub struct SrtInput {
     /// feeds; see docs/dvb.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t2mi: Option<T2mi>,
+    /// `caller` mode only: ask a hook for the address (host, port) and the stream id and
+    /// passphrase of this input every time it connects. The configured address stays the
+    /// fallback (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<InputResolve>,
 }
 
 /// How an RTMP input gets its stream.
@@ -758,6 +788,11 @@ pub struct RtmpInput {
     /// reach the backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish: Option<PlayPolicy>,
+    /// `caller` mode only: ask a hook for the address and the stream name and key of this
+    /// input every time it connects. The configured address stays the fallback
+    /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<InputResolve>,
 }
 
 impl RtmpInput {
@@ -863,6 +898,11 @@ pub struct RtspInput {
     /// you hold the rights to or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// Ask a hook for the address (and credentials) of this input every time it connects,
+    /// for example a signed CDN URL that expires. The configured address stays the fallback
+    /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<InputResolve>,
 }
 
 /// Pacing of a file input.

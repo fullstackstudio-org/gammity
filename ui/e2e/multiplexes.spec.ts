@@ -10,12 +10,12 @@ test('create a multiplex from two streams, see it run and remove a service', asy
   await page.getByRole('link', { name: 'New multiplex' }).first().click();
   await page.getByLabel(/^ID/).first().fill('e2e-mux');
   await page.getByLabel('Name', { exact: true }).fill('E2E multiplex');
-  await page.getByLabel(/^TSID/).fill('1001');
-  await page.getByLabel(/^ONID/).fill('8720');
+  await page.getByLabel('Transport stream ID').fill('1001');
+  await page.getByLabel('Original network ID').fill('8720');
 
   // The NIT needs a network.
   await sectionTab(page, 'Delivery & SI').click();
-  await page.getByLabel('Network ID').fill('8720');
+  await page.getByLabel('Network ID', { exact: true }).fill('8720');
   await page.getByLabel('Network name').fill('E2E net');
 
   await sectionTab(page, 'Services').click();

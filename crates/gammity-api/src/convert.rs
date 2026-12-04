@@ -510,6 +510,19 @@ pub fn capture_info(r: &gammity_core::capture::CaptureReport) -> crate::dto::Cap
     }
 }
 
+/// The `input.resolve` state of an input as an API object.
+#[must_use]
+pub fn resolve_info(s: &gammity_core::ResolveSnapshot) -> crate::dto::ResolveInfo {
+    crate::dto::ResolveInfo {
+        hook: s.hook.clone(),
+        state: s.state.as_str().to_owned(),
+        at: s.at_ms,
+        expires_in_s: s.expires_in_s,
+        host: s.host.clone(),
+        error: s.error.clone(),
+    }
+}
+
 /// The fetch figures of an input as an API object.
 pub fn fetch_info(r: &gammity_core::stable::FetchReport) -> crate::dto::FetchInfo {
     crate::dto::FetchInfo {

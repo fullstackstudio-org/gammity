@@ -197,6 +197,12 @@ default_value!(preview_cache_s: u32 = 10);
 default_value!(preview_width: u32 = 480);
 default_value!(preview_quality: u8 = 5);
 
+// hooks
+default_value!(hook_timeout_ms: u32 = 3000);
+default_value!(epg_hook_timeout_ms: u32 = 30_000);
+default_value!(hook_max_stale_s: u32 = 300);
+default_value!(hook_scripts_dir: String = "/etc/gammity/hooks.d".to_owned());
+
 // multiplexes
 default_value!(mux_delay_ms: u32 = 250);
 default_value!(mux_pid_start: u16 = 256);

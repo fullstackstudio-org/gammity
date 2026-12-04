@@ -107,6 +107,9 @@ pub struct Engine {
     ffmpeg_watch: bool,
     /// The aligned streams, for the cluster's alignment (see [`crate::align`]).
     align: Arc<crate::align::AlignRegistry>,
+    /// Where inputs with `resolve` ask for their address (`input.resolve`); without a
+    /// resolver they open their configured address.
+    resolve: gammity_core::ResolveGate,
 }
 
 impl Engine {
@@ -215,6 +218,7 @@ impl Engine {
             wake_rx,
             ladder_holds: HashMap::new(),
             ffmpeg_watch: false,
+            resolve: gammity_core::ResolveGate::default(),
         }
     }
 
@@ -408,6 +412,11 @@ impl Engine {
     /// The source registry.
     pub fn sources(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// The gate inputs with `resolve` ask; the process installs the hook resolver on it.
+    pub fn resolve_gate(&self) -> &gammity_core::ResolveGate {
+        &self.resolve
     }
 
     /// The live EIT handle of a running stream (the EIT generator writes into it). A stream
@@ -871,6 +880,7 @@ impl Engine {
             transcode: Some(&self.transcoders),
             link: self.link.as_ref(),
             link_upstreams: &config.link.upstreams,
+            resolve: &self.resolve,
             service_defaults: &config.settings.service,
             gates: self
                 .gates

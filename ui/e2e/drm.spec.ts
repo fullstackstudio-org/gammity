@@ -25,7 +25,7 @@ test('DRM settings: a static provider is saved and tested, a BuyDRM key server k
 
   const list = page.getByRole('region', { name: 'Key providers', exact: true });
   // A static provider: the type is picked before it is added; its keys and the Widevine pssh data.
-  await pick(page, list.getByRole('combobox', { name: 'Type of the new key provider' }), /^static/);
+  await pick(page, list.getByRole('combobox', { name: 'Type of the new key provider' }), /^Static keys/);
   await list.getByRole('button', { name: 'Add key provider' }).click();
   const statik = page.getByRole('region', { name: 'key provider 1' });
   await statik.getByLabel(/^ID/).fill('e2e-keys');
@@ -35,11 +35,11 @@ test('DRM settings: a static provider is saved and tested, a BuyDRM key server k
   await statik.getByLabel(/^Widevine/).fill(PSSH);
 
   // A key server: the BuyDRM preset comes first, its url is the preset's own.
-  await pick(page, list.getByRole('combobox', { name: 'Type of the new key provider' }), /^cpix/);
+  await pick(page, list.getByRole('combobox', { name: 'Type of the new key provider' }), /^Key server/);
   await list.getByRole('button', { name: 'Add key provider' }).click();
   const server = page.getByRole('region', { name: 'key provider 2' });
   await expect(server.getByLabel(/^ID/)).toHaveValue(/^buydrm/);
-  await expect(server.getByRole('group', { name: /^Preset/ }).getByRole('button', { pressed: true })).toHaveText(/buydrm/i);
+  await expect(server.getByRole('radiogroup', { name: /^Preset/ }).getByRole('radio', { name: /^BuyDRM/ })).toBeChecked();
   await server.getByLabel(/^ID/).fill('e2e-kms');
   // A closed port on loopback: the request fails at once (https is required).
   await server.getByLabel(/^URL/).fill('https://127.0.0.1:9/cpix');
@@ -49,7 +49,7 @@ test('DRM settings: a static provider is saved and tested, a BuyDRM key server k
   await server.getByText('More options').first().click();
   await server.getByLabel(/^Timeout/).fill('2');
   await server.getByLabel(/^Retries/).fill('0');
-  await expect(server.getByLabel(/^Max stale/)).toBeVisible();
+  await expect(server.getByLabel(/^Keep an old key for/)).toBeVisible();
 
   // Save & test: the saved providers are tested one after the other.
   await page.getByRole('button', { name: 'Save & test' }).click();
@@ -147,7 +147,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   const hlsBlock = hls.locator('[data-block="output-drm"]');
   await hlsBlock.getByLabel('Encrypt with DRM').check();
   await expect(hlsBlock).toContainText('DRM needs fMP4 segments');
-  await hls.getByRole('group', { name: /^Container/ }).getByRole('button', { name: 'fmp4', exact: true }).click();
+  await hls.getByRole('group', { name: /^Container/ }).getByRole('button', { name: 'Fragmented MP4' }).click();
   await expect(hlsBlock).not.toContainText('DRM needs fMP4 segments');
   // The HLS output was only a check: it goes again, the DASH output is saved.
   await hls.getByRole('button', { name: 'Remove output' }).click();

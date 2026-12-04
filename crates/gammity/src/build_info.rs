@@ -30,8 +30,12 @@ impl Info<'static> {
 
 /// The text of `gammity version`. The first line is always `gammity <version>`: other tools
 /// read the version from it (`gammity status`, the update check of a downloaded binary).
+///
+/// Without `details` it is that line only. The updater of 0.7.0 and older compares the whole
+/// output of `<new binary> version` (stdout is a pipe there) with `gammity <version>`, so the
+/// plain text must stay a single line for those servers to be able to update.
 #[must_use]
-pub fn render(style: Style, info: &Info<'_>) -> String {
+pub fn render(style: Style, info: &Info<'_>, details: bool) -> String {
     let rows = [
         ("commit", info.commit),
         ("built", info.date),
@@ -40,6 +44,9 @@ pub fn render(style: Style, info: &Info<'_>) -> String {
     let mut out = format!("gammity {}\n", info.version);
     if style.fancy {
         out = format!("{} {}\n", style.bold("gammity"), style.bold(info.version));
+    }
+    if !details {
+        return out;
     }
     for (label, value) in rows {
         out.push_str(&format!(
@@ -63,7 +70,7 @@ mod tests {
 
     #[test]
     fn plain_output_starts_with_name_and_version() {
-        let text = render(Style::plain(), &INFO);
+        let text = render(Style::plain(), &INFO, true);
         assert_eq!(
             text,
             "gammity 0.7.0\n  commit  0123456789ab\n  built   2026-12-03\n  target  x86_64-unknown-linux-musl\n"
@@ -74,8 +81,13 @@ mod tests {
     }
 
     #[test]
+    fn without_details_it_is_one_line_that_older_updaters_accept() {
+        assert_eq!(render(Style::plain(), &INFO, false), "gammity 0.7.0\n");
+    }
+
+    #[test]
     fn a_terminal_gets_colours() {
-        let text = render(Style::fancy(), &INFO);
+        let text = render(Style::fancy(), &INFO, true);
         assert!(text.contains('\x1b'));
     }
 

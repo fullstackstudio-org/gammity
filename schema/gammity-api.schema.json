@@ -7560,6 +7560,11 @@
           "const": "eit",
           "description": "EIT read from the signal of a stream.",
           "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "A guide delivered by a hook endpoint (`hooks.endpoints` of type `epg_fetch`).",
+          "type": "string"
         }
       ]
     },
@@ -7608,6 +7613,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "hook": {
+          "description": "The hook endpoint a `hook` source takes its guide from.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "description": "Source id.",
@@ -8936,6 +8948,320 @@
       ],
       "type": "object"
     },
+    "HookEndpointStatus": {
+      "description": "One endpoint of `hooks.endpoints` with what it did since it was built.",
+      "properties": {
+        "bindings": {
+          "description": "What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of\ntype `hook` that name it (`epg:<id>`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "breaker_open": {
+          "description": "Calls not sent because the breaker was open.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cache_hits": {
+          "description": "Answers taken from the cache instead of a call.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calls": {
+          "description": "Calls so far, whatever the result.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Whether the config enables it.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why a `broken` endpoint cannot be used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errors": {
+          "description": "Calls that failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Endpoint id.",
+          "type": "string"
+        },
+        "in_flight": {
+          "description": "Calls running now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookLastCall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last call."
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookLastError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last failure."
+        },
+        "ok": {
+          "description": "Calls that were answered (an answer or \"no opinion\").",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "description": "Calls the endpoint refused on purpose (a `4xx`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stale_served": {
+          "description": "Old answers used because the endpoint failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/HookState",
+          "description": "`idle` (not called yet), `ok`, `failing`, `open` (the breaker waits before the next try)\nor `broken` (the definition cannot be used)."
+        },
+        "timeouts": {
+          "description": "Calls without an answer in time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport": {
+          "description": "How it is reached: `http` or `script`.",
+          "type": "string"
+        },
+        "type": {
+          "description": "The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "transport",
+        "enabled",
+        "state",
+        "bindings",
+        "calls",
+        "ok",
+        "refused",
+        "errors",
+        "timeouts",
+        "breaker_open",
+        "cache_hits",
+        "stale_served",
+        "in_flight"
+      ],
+      "type": "object"
+    },
+    "HookLastCall": {
+      "description": "The last call of an endpoint.",
+      "properties": {
+        "at": {
+          "description": "When it ended, RFC 3339.",
+          "type": "string"
+        },
+        "duration_ms": {
+          "description": "How long it took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "description": "`ok`, `refused`, `error`, `timeout` or `breaker_open`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "duration_ms",
+        "result"
+      ],
+      "type": "object"
+    },
+    "HookLastError": {
+      "description": "The last failure of an endpoint.",
+      "properties": {
+        "at": {
+          "description": "When, RFC 3339.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What went wrong, without addresses, bodies or header values.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "message"
+      ],
+      "type": "object"
+    },
+    "HookScriptsStatus": {
+      "description": "The switch for local scripts (`settings.hook_scripts`). It can only be changed in the config\nfile and is read at start.",
+      "properties": {
+        "dir": {
+          "description": "The directory scripts are looked up in.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Script endpoints run in this process.",
+          "type": "boolean"
+        },
+        "restart_required": {
+          "description": "The config file says something else than this process runs: restart to apply it.",
+          "type": "boolean"
+        },
+        "user": {
+          "description": "The user scripts run as (a name, or the numeric id when it has none). Only while the\nswitch is on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "dir",
+        "restart_required"
+      ],
+      "type": "object"
+    },
+    "HookState": {
+      "description": "The state of an endpoint.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "Not called yet.",
+          "type": "string"
+        },
+        {
+          "const": "ok",
+          "description": "The last call worked.",
+          "type": "string"
+        },
+        {
+          "const": "failing",
+          "description": "The last call failed; the breaker is still closed.",
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "The breaker is open: calls wait before the next try.",
+          "type": "string"
+        },
+        {
+          "const": "broken",
+          "description": "The definition cannot be used (an unresolvable secret, scripts off).",
+          "type": "string"
+        }
+      ]
+    },
+    "HookTestResponse": {
+      "description": "Answer of `POST /hooks/test`: the usual test answer plus the facts of the call.",
+      "properties": {
+        "details": {
+          "default": [],
+          "description": "Facts behind the headline.",
+          "items": {
+            "$ref": "#/$defs/TestDetail"
+          },
+          "type": "array"
+        },
+        "duration_ms": {
+          "description": "How long the call took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why the call failed or was refused; absent when it worked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latency_ms": {
+          "description": "How long the test took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "description": "The test passed.",
+          "type": "boolean"
+        },
+        "status": {
+          "description": "The HTTP status of the answer; absent for a script and when nothing was answered.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "One sentence: what was found, or why it failed. Never holds a secret.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "summary",
+        "latency_ms",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "HooksStatus": {
+      "description": "Answer of `GET /hooks`.",
+      "properties": {
+        "endpoints": {
+          "description": "The endpoints of the running config, in file order.",
+          "items": {
+            "$ref": "#/$defs/HookEndpointStatus"
+          },
+          "type": "array"
+        },
+        "scripts": {
+          "$ref": "#/$defs/HookScriptsStatus",
+          "description": "The script switch as this process runs it."
+        }
+      },
+      "required": [
+        "scripts",
+        "endpoints"
+      ],
+      "type": "object"
+    },
     "ImportResponse": {
       "description": "Result of `POST /import/{platform}`. Nothing is saved.",
       "properties": {
@@ -9114,6 +9440,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "resolve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolveInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the hook of `resolve` made of the address of this input (`input.resolve`)."
         },
         "running": {
           "description": "The input runs: it is subscribed and analyzed (active, standby or higher priority kept\nfor the return).",
@@ -16039,6 +16376,54 @@
           "type": "string"
         }
       ]
+    },
+    "ResolveInfo": {
+      "description": "What the `resolve` of an input made of its address, in the stream state.",
+      "properties": {
+        "at": {
+          "description": "When the state was set, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why there is no address.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_in_s": {
+          "description": "Seconds until the address in use expires.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hook": {
+          "description": "The endpoint the input is bound to.",
+          "type": "string"
+        },
+        "host": {
+          "description": "Host and port of the address in use; never the address itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`resolving`, `fresh`, `cached`, `stale`, `configured` or `failed`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hook",
+        "state",
+        "at"
+      ],
+      "type": "object"
     },
     "Role": {
       "description": "Role of a user or API token.",
@@ -23377,6 +23762,12 @@
     "history": {
       "$ref": "#/$defs/HistoryResponse"
     },
+    "hook_test": {
+      "$ref": "#/$defs/HookTestResponse"
+    },
+    "hooks_status": {
+      "$ref": "#/$defs/HooksStatus"
+    },
     "import": {
       "$ref": "#/$defs/ImportResponse"
     },
@@ -23709,6 +24100,8 @@
     "dvr_programmes",
     "monitoring_status",
     "exporter_test",
+    "hooks_status",
+    "hook_test",
     "drm_providers",
     "drm_provider_test_request",
     "drm_provider_test",

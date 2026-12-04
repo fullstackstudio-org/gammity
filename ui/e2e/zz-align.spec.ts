@@ -115,9 +115,9 @@ test('bulk: turn alignment on for three streams, change a value, turn it off', a
   await expect(review.locator('details.stream')).toHaveCount(3);
   await review.getByRole('button', { name: /^Save/ }).click();
   await expect.poll(() => ['al-b', 'al-c', 'al-d'].map((id) => fileStream(id)?.align)).toEqual([
-    { with: [], min_s: 4, max_s: 40 },
-    { with: [], min_s: 4, max_s: 40 },
-    { with: [], min_s: 4, max_s: 40 },
+    { min_s: 4, max_s: 40 },
+    { min_s: 4, max_s: 40 },
+    { min_s: 4, max_s: 40 },
   ]);
 
   // Change only the longest delay: the shortest stays.
@@ -128,7 +128,7 @@ test('bulk: turn alignment on for three streams, change a value, turn it off', a
   await form.getByLabel('Longest delay (s)').fill('50');
   await form.getByRole('button', { name: /Review|Save/ }).click();
   await page.getByRole('dialog', { name: /Align across servers: 3 streams/ }).getByRole('button', { name: /^Save/ }).click();
-  await expect.poll(() => fileStream('al-b')?.align).toEqual({ with: [], min_s: 4, max_s: 50 });
+  await expect.poll(() => fileStream('al-b')?.align).toEqual({ min_s: 4, max_s: 50 });
 
   // Turn it off.
   await page.goto('/#/streams/+bulk?ids=al-b,al-c,al-d');

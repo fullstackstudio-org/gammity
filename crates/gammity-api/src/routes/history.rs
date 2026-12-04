@@ -353,7 +353,13 @@ pub(crate) async fn plan(
     };
     let revision = mutate::revision_of(&headers, None).ok();
     let loaded = analyse(&stored.bytes).config;
-    mutate::plan(&api, revision, restoring(&api, loaded)).await
+    mutate::plan_as(
+        &api,
+        gammity_config::VersionSource::Restore,
+        revision,
+        restoring(&api, loaded),
+    )
+    .await
 }
 
 /// `POST /config/history/{rev}/restore`: makes the version the running config.

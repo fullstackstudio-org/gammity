@@ -140,6 +140,18 @@ the stream is switched over. The TOT (`country`, `offset`) is converted to a fix
 switch it to `"offset": "auto"` with a `timezone` if receivers must follow daylight saving. `ua=` on the SRT input
 is not converted.
 
+### EPG export and SRT interfaces
+
+- **`epg_export` channel ids.** Astra writes `xmltv_id` as the XMLTV `channel id` and, without one, the **Astra stream
+  id** exactly as it is written in the config. The importer sets `epg.exports[].channel_id` to that value in both
+  cases, so middleware that matches on the id keeps working (gammity's own default would be
+  `{service_id}.{tsid}.{onid}`). An export whose EIT source selects a single service (`services: [pnr]`, as the import
+  writes it) does not get the "no placeholder" validation warning for this fixed id.
+- **`srt://eth0@:port`.** A listener (input or output) with an interface name and no host listens on **all IPv4
+  addresses of the interface**, on the same port, as Astra does; the import writes `interface` and no warning is
+  needed. To listen on one address, put that IP in `host` or `interface`. A caller leaves from the first IPv4 address
+  of the interface. See [inputs.md](inputs.md#srt-listener-addresses).
+
 ## API commands
 
 Astra's commands are `POST /control/` with `{"cmd": ...}` or `GET /api/<cmd>/<id>`. gammity's REST equivalents
@@ -173,6 +185,10 @@ Differences worth knowing:
   without knowing its passphrases.
 - API tokens (`Authorization: Bearer`) replace Astra's login for scripts; a dashboard login uses a session
   cookie with a CSRF token.
+- Scripts that refresh an input's URL or token through Astra's API (a cron job that rewrites the stream and restarts it)
+  become an [`input.resolve` hook](hooks-input-resolve.md): the input asks your service for its address when it connects,
+  and again before the address expires, with no restart and no call from outside. `gammity import astra` does not
+  convert such scripts.
 - Several servers: Astra lists servers in its UI; gammity lists them in `ui.servers`, and each remote server must
   allow the dashboard's origin in `http.cors_origins`.
 

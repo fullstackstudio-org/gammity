@@ -76,6 +76,8 @@ pub struct WiringCtx<'a> {
     /// `link.upstreams` of the config being applied (they are part of the identity of a
     /// `gammity` input).
     pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
+    /// Where inputs with `resolve` ask for their address.
+    pub resolve: &'a gammity_core::ResolveGate,
     /// `settings.service`: the service description every stream inherits.
     pub service_defaults: &'a gammity_config::model::ServiceDefaults,
     /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
@@ -331,9 +333,13 @@ fn stable_factory(
             .iter()
             .find(|i| i.id() == id)
             .ok_or_else(|| format!("stable.redundant: no input {id:?} in this stream"))?;
-        let factory =
-            gammity_input::stable_member_factory(&stream.id, other, ctx.play.sessions().access())
-                .map_err(|e| format!("stable.redundant {id:?}: {e}"))?;
+        let factory = gammity_input::stable_member_factory(
+            &stream.id,
+            other,
+            ctx.play.sessions().access(),
+            ctx.resolve,
+        )
+        .map_err(|e| format!("stable.redundant {id:?}: {e}"))?;
         redundant.push(factory);
     }
     let settings = gammity_core::stable::StableSettings::new(
@@ -584,6 +590,7 @@ pub fn build_stream(
                     &stream.id,
                     other,
                     ctx.play.sessions().access(),
+                    ctx.resolve,
                 )
                 .map_err(|e| e.to_string()),
             };
@@ -1231,6 +1238,7 @@ mod tests {
             fallback: None,
             config_settings: None,
             cluster: None,
+            resolve: &gammity_core::ResolveGate::default(),
         };
         let aligned = |min: u32| {
             stream(&format!(
@@ -1380,6 +1388,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            resolve: &gammity_core::ResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1424,6 +1433,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            resolve: &gammity_core::ResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1510,6 +1520,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            resolve: &gammity_core::ResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1568,6 +1579,7 @@ mod tests {
                 transcode: None,
                 link: None,
                 link_upstreams: &[],
+                resolve: &gammity_core::ResolveGate::default(),
                 service_defaults: &gammity_config::model::ServiceDefaults::default(),
                 gates: None,
                 standby: None,
@@ -1735,6 +1747,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            resolve: &gammity_core::ResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,

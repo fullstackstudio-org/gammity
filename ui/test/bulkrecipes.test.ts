@@ -153,7 +153,10 @@ test('align across servers: turn on sets who to align with and the delays that w
   const r = recipe('align', { mode: 'on', min_s: '3', max_s: '45' });
   assert.deepEqual(r.errors, []);
   const after = run(stream('a'), r.operations);
-  assert.deepEqual(after.align, { with: [], min_s: 3, max_s: 45 });
+  assert.deepEqual(after.align, { min_s: 3, max_s: 45 });
+  assert.equal('with' in (after.align as object), false);
+  assert.deepEqual(run(stream('a', [], { align: { with: ['edge'] } }), r.operations).align, { min_s: 3, max_s: 45 });
+  assert.match(recipe('align', { mode: 'on' }).errors[0], /shortest or a longest delay/);
   const some = recipe('align', { mode: 'on', with: 'pick', servers: ['edge', 'n2'] });
   assert.deepEqual(run(stream('a'), some.operations).align, { with: ['edge', 'n2'] });
   assert.match(recipe('align', { mode: 'on', with: 'pick' }).errors[0], /pick at least one/);

@@ -253,6 +253,8 @@ struct HttpBackend {
     deny_ttl: Duration,
     on_error: AuthOnError,
     client: reqwest::Client,
+    /// Signs the requests (`secret`): the hook contract's `X-Gammity-Signature`.
+    key: Option<ring::hmac::Key>,
     slots: Semaphore,
     cache: Mutex<Cache>,
     calls: std::sync::atomic::AtomicU64,
@@ -325,6 +327,13 @@ impl HttpBackend {
             value.set_sensitive(true);
             headers.insert(name, value);
         }
+        let key = match &cfg.secret {
+            Some(secret) => {
+                let raw = secret.resolve().map_err(|e| format!("secret: {e}"))?;
+                Some(crate::hooks::sign::key(raw.as_bytes()))
+            }
+            None => None,
+        };
         let timeout = Duration::from_millis(u64::from(cfg.timeout_ms.max(1)));
         install_crypto_provider();
         let client = reqwest::Client::builder()
@@ -345,6 +354,7 @@ impl HttpBackend {
             deny_ttl: Duration::from_secs(u64::from(cfg.deny_cache_s)),
             on_error: cfg.on_error,
             client,
+            key,
             slots: Semaphore::new(cfg.max_concurrency.clamp(1, 1024) as usize),
             cache: Mutex::new(Cache::new(CACHE_CAPACITY)),
             calls: std::sync::atomic::AtomicU64::new(0),
@@ -364,7 +374,7 @@ impl HttpBackend {
         }
         let asked = tokio::time::timeout(self.timeout, async {
             let _slot = self.slots.acquire().await.map_err(|_| AskError::Timeout)?;
-            self.ask(&fields).await
+            self.ask(&fields, request.protocol.is_publish()).await
         })
         .await
         .unwrap_or(Err(AskError::Timeout));
@@ -424,14 +434,31 @@ impl HttpBackend {
             .get(key, Instant::now())
     }
 
-    async fn ask(&self, fields: &[(String, String)]) -> Result<(Decision, u16), AskError> {
+    async fn ask(
+        &self,
+        fields: &[(String, String)],
+        publish: bool,
+    ) -> Result<(Decision, u16), AskError> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.finish(self.standard_request(fields)).await
+        self.finish(self.standard_request(fields, publish)).await
     }
 
-    fn standard_request(&self, fields: &[(String, String)]) -> reqwest::RequestBuilder {
-        match self.method {
+    /// The request with the hook headers (`play.authorize` or `publish.authorize`, a new
+    /// delivery id) and, with a `secret`, the signature over the body (`POST`) or the query
+    /// string as sent (`GET`).
+    fn standard_request(
+        &self,
+        fields: &[(String, String)],
+        publish: bool,
+    ) -> reqwest::RequestBuilder {
+        let point = if publish {
+            "publish.authorize"
+        } else {
+            "play.authorize"
+        };
+        let delivery = crate::hooks::sign::delivery_id();
+        let (builder, signed) = match self.method {
             AuthMethod::Get => {
                 let mut url = self.url.clone();
                 let extra = form_encode(fields);
@@ -440,25 +467,35 @@ impl HttpBackend {
                     _ => extra,
                 };
                 url.set_query(Some(&query));
-                self.client.get(url)
+                let signed = url.query().unwrap_or_default().to_owned();
+                (self.client.get(url), signed)
             }
             AuthMethod::Post => {
                 let post = self.client.post(self.url.clone());
-                match self.format {
-                    AuthFormat::Form => post
-                        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-                        .body(form_encode(fields)),
+                let (content_type, body) = match self.format {
+                    AuthFormat::Form => ("application/x-www-form-urlencoded", form_encode(fields)),
                     AuthFormat::Json => {
                         let map: serde_json::Map<String, serde_json::Value> = fields
                             .iter()
                             .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
                             .collect();
-                        post.header(CONTENT_TYPE, "application/json")
-                            .body(serde_json::Value::Object(map).to_string())
+                        (
+                            "application/json",
+                            serde_json::Value::Object(map).to_string(),
+                        )
                     }
-                }
+                };
+                let builder = post.header(CONTENT_TYPE, content_type);
+                (builder.body(body.clone()), body)
             }
-        }
+        };
+        crate::hooks::sign::add_hook_headers(
+            builder,
+            point,
+            &delivery,
+            self.key.as_ref(),
+            signed.as_bytes(),
+        )
     }
 
     /// Sends the request and reads the answer: 200 admits, a 4xx refuses, anything else is an
@@ -910,6 +947,10 @@ mod tests {
         fields: Vec<(String, String)>,
         content_type: Option<String>,
         header_key: Option<String>,
+        /// The `x-gammity-*` headers.
+        hook_headers: Vec<(String, String)>,
+        raw_query: String,
+        raw_body: Vec<u8>,
     }
 
     /// How the test backend answers.
@@ -972,6 +1013,13 @@ mod tests {
             fields,
             content_type,
             header_key: headers.get("x-key").map(|v| v.to_str().unwrap().to_owned()),
+            hook_headers: headers
+                .iter()
+                .filter(|(n, _)| n.as_str().starts_with("x-gammity-"))
+                .map(|(n, v)| (n.as_str().to_owned(), v.to_str().unwrap().to_owned()))
+                .collect(),
+            raw_query: uri.query().unwrap_or_default().to_owned(),
+            raw_body: body.to_vec(),
         });
         let mode = server.mode.lock().unwrap().clone();
         let response = match mode {
@@ -1040,6 +1088,79 @@ mod tests {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    fn hook_header<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
+        seen.hook_headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Checks `X-Gammity-Signature` of `seen` over `signed` with `secret`.
+    fn assert_signed(seen: &Seen, secret: &str, signed: &[u8]) {
+        let header = hook_header(seen, "x-gammity-signature").expect("signed");
+        let t: u64 = header
+            .strip_prefix("t=")
+            .and_then(|r| r.split(',').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        let expected = crate::hooks::sign::signature_with(
+            &crate::hooks::sign::key(secret.as_bytes()),
+            t,
+            signed,
+        );
+        assert_eq!(header, expected);
+        assert!(t.abs_diff(crate::hooks::sign::unix_now()) < 60);
+    }
+
+    #[tokio::test]
+    async fn requests_carry_the_hook_headers_and_an_optional_signature() {
+        const SECRET: &str = "backend-secret-0123456789";
+        let (srv, url) = server(Mode::Tokens).await;
+
+        // GET: signed over the query string as sent.
+        let b = http_backend(&url, serde_json::json!({ "cache_s": 0, "secret": SECRET }));
+        b.decide(&with_token(request(AccessProtocol::HttpTs), "good"))
+            .await;
+        // POST: signed over the body; a publisher asks `publish.authorize`.
+        let b = http_backend(
+            &url,
+            serde_json::json!({ "method": "POST", "format": "json", "cache_s": 0, "secret": SECRET }),
+        );
+        b.decide(&with_token(request(AccessProtocol::RtmpPublish), "good"))
+            .await;
+        // Without a secret: the hook headers, no signature.
+        let b = http_backend(&url, serde_json::json!({ "method": "POST", "cache_s": 0 }));
+        b.decide(&with_token(request(AccessProtocol::Hls), "good"))
+            .await;
+
+        let seen = srv.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3);
+        let get = &seen[0];
+        assert_eq!(hook_header(get, "x-gammity-hook"), Some("play.authorize"));
+        assert_eq!(hook_header(get, "x-gammity-hook-version"), Some("1"));
+        assert_eq!(hook_header(get, "x-gammity-delivery").unwrap().len(), 32);
+        assert_signed(get, SECRET, get.raw_query.as_bytes());
+        // The documented fields are unchanged.
+        assert_eq!(field(get, "stream"), Some("news"));
+
+        let post = &seen[1];
+        assert_eq!(
+            hook_header(post, "x-gammity-hook"),
+            Some("publish.authorize")
+        );
+        assert_eq!(post.content_type.as_deref(), Some("application/json"));
+        assert_signed(post, SECRET, &post.raw_body);
+        assert_ne!(
+            hook_header(get, "x-gammity-delivery"),
+            hook_header(post, "x-gammity-delivery")
+        );
+
+        let plain = &seen[2];
+        assert_eq!(hook_header(plain, "x-gammity-hook"), Some("play.authorize"));
+        assert!(hook_header(plain, "x-gammity-signature").is_none());
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ pub(crate) mod epg;
 pub(crate) mod geoip;
 pub(crate) mod helpers;
 pub(crate) mod history;
+pub(crate) mod hooks;
 pub(crate) mod image;
 pub(crate) mod import;
 pub(crate) mod link;

@@ -60,9 +60,10 @@ test('users: add, turn off and delete a user', async ({ page }) => {
   await expect(page).toHaveURL(/#\/settings\/access$/);
   await expect(page.getByRole('heading', { name: 'Users', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add user' }).first().click();
-  await page.getByLabel('User name').fill('e2e-temp');
-  await page.getByLabel('Password', { exact: true }).fill('temporary-pass-1');
-  await page.getByRole('button', { name: 'Add user' }).last().click();
+  const form = page.getByRole('dialog', { name: 'Add user', exact: true });
+  await form.getByLabel('User name').fill('e2e-temp');
+  await form.getByLabel(/^Password/).fill('temporary-pass-1');
+  await form.getByRole('button', { name: 'Add user' }).click();
   // Adding goes through the review: the entry as it will be stored, never the password.
   const addReview = page.getByRole('dialog', { name: 'Add user e2e-temp' });
   await expect(addReview.getByRole('group', { name: 'Changes' })).toContainText('"name": "e2e-temp"');
@@ -88,8 +89,9 @@ function resolveNode(schema: any, node: any): any {
 
 test('every settings key has exactly one home in the Settings menu', async () => {
   const schema = JSON.parse(readFileSync(SCHEMA, 'utf8'));
-  const { COVERED_OBJECTS, COVERED_TOP_LEVEL, HIDDEN_KEYS, SECTIONS, keysFor, managedKeys, homesOfTopLevel } = await import('../src/lib/settings');
-  const groups = SECTIONS.flatMap((s) => (s.groups ?? []).map((g) => ({ section: s.key, g })));
+  const { CLUSTER_SECTION, COVERED_OBJECTS, COVERED_TOP_LEVEL, HIDDEN_KEYS, SECTIONS, keysFor, managedKeys, homesOfTopLevel } = await import('../src/lib/settings');
+  // The cluster keys have their form on the Cluster pages (CLUSTER_SECTION), which is not in the menu.
+  const groups = [...SECTIONS, CLUSTER_SECTION].flatMap((s) => (s.groups ?? []).map((g) => ({ section: s.key, g })));
 
   // Every key of the config objects the forms cover is drawn by one group of one section.
   for (const name of COVERED_OBJECTS) {
@@ -115,9 +117,9 @@ test('every settings key has exactly one home in the Settings menu', async () =>
   for (const key of COVERED_TOP_LEVEL) expect(homesOfTopLevel(key), `top-level key ${key}`).toHaveLength(1);
 
   // A whole object belongs to one section (only `settings` and `ui` are shared, key by key, checked above).
-  const wanted = ['http', 'rtmp', 'rtsp', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster'];
+  const wanted = ['http', 'rtmp', 'rtsp', 'srt', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'hooks'];
   for (const key of wanted) {
-    const homes = SECTIONS.filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
+    const homes = [...SECTIONS, CLUSTER_SECTION].filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
     expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);
   }
   // Every top-level key of the schema is either one of those, a page of its own, or `settings`.
@@ -131,7 +133,7 @@ test('settings: a vertical list of sections, a sticky save bar, and a question b
   await login(page, 'admin');
   await page.goto('/#/settings');
   const menu = settingsMenu(page);
-  for (const name of ['General', 'Network', 'HTTPS', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'DRM', 'Link & cluster', 'Alerts', 'Storage & DVR', 'System', 'Backup & history']) {
+  for (const name of ['General', 'Network', 'HTTPS', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'DRM', 'Link & cluster', 'Alerts', 'Hooks', 'Storage & DVR', 'System', 'Backup & history']) {
     await expect(menu.getByRole('link', { name, exact: true })).toBeVisible();
   }
   await expect(menu.getByRole('link', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'page');
@@ -149,7 +151,7 @@ test('settings: a vertical list of sections, a sticky save bar, and a question b
 
   // Edit, then click another section: the page asks before it drops the edit.
   await page.goto('/#/settings/system');
-  await page.getByLabel(/^Ring size/).fill('4321');
+  await page.getByLabel(/^Lines kept in the dashboard/).fill('4321');
   let asked = '';
   page.once('dialog', (d) => {
     asked = d.message();
@@ -301,7 +303,7 @@ test('settings: an access backend keeps its secret when another field is edited'
   await card.getByLabel(/^URL/).fill('http://auth.invalid/check');
   await card.getByRole('button', { name: 'Add header' }).click();
   await card.getByLabel('Headers name 1').fill('Authorization');
-  await card.locator('input[type="password"]').fill('Bearer e2e-backend-secret');
+  await card.locator('input[type="password"]').first().fill('Bearer e2e-backend-secret');
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');
@@ -332,13 +334,13 @@ test('settings: two browsers, the second gets the conflict message and can re-ap
   await expect(first.getByText(/^Saved \(/).last()).toBeVisible();
 
   await second.bringToFront();
-  await second.getByLabel(/^Ring size/).fill('777');
+  await second.getByLabel(/^Lines kept in the dashboard/).fill('777');
   await reviewAndSave(second);
   await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
   await second.getByRole('button', { name: 'Reload and re-apply' }).click();
   // The review opens against the latest config: the other browser's level is in the form, only the ring size is the change.
   await expect(second.getByLabel(/^Level/)).toHaveValue('warn');
-  await expect(second.getByLabel(/^Ring size/)).toHaveValue('777');
+  await expect(second.getByLabel(/^Lines kept in the dashboard/)).toHaveValue('777');
   const review = second.getByRole('dialog');
   await expect(review.getByRole('group', { name: 'Changes' })).toContainText('777');
   await confirmSave(second);
@@ -396,7 +398,7 @@ test('the review dialog names the impact the server plans, and falls back to the
     ),
   );
   await page.goto('/#/settings/system');
-  await page.getByLabel(/^Ring size/).fill('1234');
+  await page.getByLabel(/^Lines kept in the dashboard/).fill('1234');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByRole('alert').filter({ hasText: 'This change restarts gammity' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Save and restart gammity' })).toBeVisible();
@@ -450,7 +452,7 @@ test('access: the 2FA policy is a plain choice and the API token text is one Cre
   await login(page, 'admin');
   await page.goto('/#/settings/access');
   await expect(page.getByRole('heading', { name: 'Two-factor sign-in' })).toBeVisible();
-  const policy = page.getByRole('combobox', { name: 'Require 2fa' });
+  const policy = page.getByRole('combobox', { name: 'Two-factor sign-in' });
   await expect(policy).toHaveValue('off');
   await policy.selectOption('admins');
   await expect(page.getByText('You have unsaved changes.')).toBeVisible();

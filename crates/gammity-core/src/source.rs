@@ -318,6 +318,11 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
         None
     }
 
+    /// The `input.resolve` state of an input bound to a hook (`inputs[].resolve`).
+    fn resolve_report(&self) -> Option<Arc<crate::resolve::ResolveReport>> {
+        None
+    }
+
     /// The figures of a stable source ([`crate::stable::StableFactory`]).
     fn stable_report(&self) -> Option<Arc<crate::stable::StableReport>> {
         None

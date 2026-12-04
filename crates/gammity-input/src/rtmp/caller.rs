@@ -60,6 +60,10 @@ pub struct RtmpCallerFactory {
     stall: Duration,
     key: SourceKey,
     stats: Arc<RtmpCallerStats>,
+    /// The key suffix of the input's `resolve`, while it is not bound yet.
+    resolve_suffix: Option<String>,
+    /// The hook the address comes from (`resolve`).
+    resolve: Option<Arc<crate::resolve::Binding>>,
 }
 
 impl RtmpCallerFactory {
@@ -99,7 +103,21 @@ impl RtmpCallerFactory {
             stall,
             key: SourceKey::new(key),
             stats: Arc::new(RtmpCallerStats::default()),
+            resolve_suffix: input.resolve.as_ref().map(crate::resolve::key_suffix),
+            resolve: None,
         })
+    }
+
+    /// Binds the factory to the `resolve` hook of its input: every connection attempt asks
+    /// `binding` for the address, stream name and key first.
+    pub(crate) fn bind(mut self, binding: Arc<crate::resolve::Binding>) -> Self {
+        if let Some(suffix) = self.resolve_suffix.take() {
+            self.key = SourceKey::new(format!("{}{suffix}", self.key.as_str()));
+            // A hook may answer with rtmps://.
+            crate::http_ts::install_crypto_provider();
+            self.resolve = Some(binding);
+        }
+        self
     }
 
     /// Counters shared by every source this factory creates.
@@ -118,7 +136,15 @@ impl SourceFactory for RtmpCallerFactory {
             url: self.url.clone(),
             stall: self.stall,
             stats: Arc::clone(&self.stats),
+            resolve: self
+                .resolve
+                .as_ref()
+                .map(|b| crate::resolve::CallerResolving::new(Arc::clone(b))),
         }))
+    }
+
+    fn resolve_report(&self) -> Option<Arc<gammity_core::ResolveReport>> {
+        self.resolve.as_ref().map(|b| b.report())
     }
 }
 
@@ -126,6 +152,44 @@ struct CallerSource {
     url: RtmpUrl,
     stall: Duration,
     stats: Arc<RtmpCallerStats>,
+    resolve: Option<crate::resolve::CallerResolving>,
+}
+
+/// The URL of the next session of a bound input, and the guard of its addresses. The answer's
+/// `name` is the stream name and its `key` is sent as the query of that name (`name?key`);
+/// without a `name` the stream of the answer's URL is used, else (same host or a listed one)
+/// the configured stream. `Err` is why there is no address.
+fn resolved_url(
+    configured: &RtmpUrl,
+    outcome: gammity_core::ResolveOutcome,
+) -> Result<(RtmpUrl, Option<gammity_core::AddressGuard>), String> {
+    use gammity_core::ResolveOutcome;
+    match outcome {
+        ResolveOutcome::Configured => Ok((configured.clone(), None)),
+        ResolveOutcome::Unavailable { reason } => Err(reason),
+        ResolveOutcome::Resolved(t) => {
+            let mut url = RtmpUrl::parse(&t.url)
+                .map_err(|_| "the hook gave an invalid address".to_owned())?;
+            let name = t
+                .credentials
+                .name
+                .clone()
+                .or_else(|| url.stream.clone())
+                .or_else(|| {
+                    t.use_configured_credentials
+                        .then(|| configured.stream.clone())
+                        .flatten()
+                });
+            let Some(name) = name.filter(|n| !n.is_empty()) else {
+                return Err("the hook gave no stream name".to_owned());
+            };
+            url.stream = Some(match &t.credentials.key {
+                Some(key) => format!("{}?{key}", name.split('?').next().unwrap_or(&name)),
+                None => name,
+            });
+            Ok((url, Some(t.guard)))
+        }
+    }
 }
 
 /// How one session ended.
@@ -147,13 +211,30 @@ fn lost(reason: impl Into<String>) -> Ended {
 
 #[async_trait]
 impl Source for CallerSource {
-    async fn run(self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+    async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
         let mut delay = MIN_BACKOFF;
         let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
-            match self.session(&ctx).await {
+            let ended = match &mut self.resolve {
+                None => self.session(&ctx, &self.url, None).await,
+                Some(r) => match r.next(&ctx.cancel).await {
+                    None => Ended::Cancelled,
+                    Some(outcome) => match resolved_url(&self.url, outcome) {
+                        Ok((url, guard)) => self.session(&ctx, &url, guard).await,
+                        Err(reason) => lost(reason),
+                    },
+                },
+            };
+            if let (Some(r), Ended::Lost { reason, got_data }) = (&mut self.resolve, &ended) {
+                // A refused `connect` or `play`: no status of its own.
+                r.ended(
+                    *got_data,
+                    reason.starts_with("the server refused").then_some(0),
+                );
+            }
+            match ended {
                 Ended::Cancelled => return Ok(()),
                 Ended::Lost { reason, got_data } => {
                     self.stats.disconnects.inc();
@@ -192,9 +273,9 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 impl CallerSource {
     /// Text from the server or the stack with the stream name (and so its key) removed.
-    fn clean(&self, text: &str) -> String {
+    fn clean(url: &RtmpUrl, text: &str) -> String {
         let mut out = text.to_owned();
-        if let Some(stream) = &self.url.stream {
+        if let Some(stream) = &url.stream {
             out = out.replace(stream.as_str(), "***");
             if let (_, Some(query)) = gammity_rtmp::url::split_stream_name(stream) {
                 out = out.replace(query, "***");
@@ -203,12 +284,17 @@ impl CallerSource {
         out
     }
 
-    async fn session(&self, ctx: &SourceCtx) -> Ended {
-        let mut io = match connect(&self.url).await {
+    async fn session(
+        &self,
+        ctx: &SourceCtx,
+        url: &RtmpUrl,
+        guard: Option<gammity_core::AddressGuard>,
+    ) -> Ended {
+        let mut io = match connect(url, guard).await {
             Ok(io) => io,
-            Err(e) => return lost(self.clean(&e)),
+            Err(e) => return lost(Self::clean(url, &e)),
         };
-        let config = match ClientConfig::from_url(&self.url, ClientRole::Play) {
+        let config = match ClientConfig::from_url(url, ClientRole::Play) {
             Ok(c) => c,
             Err(e) => return lost(format!("RTMP url: {e}")),
         };
@@ -246,7 +332,8 @@ impl CallerSource {
                         }
                     }
                     SessionEvent::Rejected { status } => {
-                        let what = self.clean(&format!("{} {}", status.code, status.description));
+                        let what =
+                            Self::clean(url, &format!("{} {}", status.code, status.description));
                         break 'session lost(format!("the server refused: {}", what.trim()));
                     }
                     SessionEvent::StreamEnded { .. } => {
@@ -321,14 +408,26 @@ impl CallerSource {
 }
 
 /// Opens the TCP connection (and the TLS session of `rtmps://`).
-async fn connect(url: &RtmpUrl) -> Result<Pin<Box<dyn Io>>, String> {
-    let tcp = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((url.host.as_str(), url.port)),
-    )
-    .await
-    .map_err(|_| format!("connect timed out after {CONNECT_TIMEOUT:?}"))?
-    .map_err(|e| format!("connect failed: {e}"))?;
+async fn connect(
+    url: &RtmpUrl,
+    guard: Option<gammity_core::AddressGuard>,
+) -> Result<Pin<Box<dyn Io>>, String> {
+    let open = async {
+        match guard {
+            // A resolved target: only the addresses its guard allows.
+            Some(guard) => {
+                let addrs = crate::resolve::allowed_addrs(&url.host, url.port, guard)
+                    .await
+                    .map_err(std::io::Error::other)?;
+                TcpStream::connect(&addrs[..]).await
+            }
+            None => TcpStream::connect((url.host.as_str(), url.port)).await,
+        }
+    };
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, open)
+        .await
+        .map_err(|_| format!("connect timed out after {CONNECT_TIMEOUT:?}"))?
+        .map_err(|e| format!("connect failed: {e}"))?;
     let _ = tcp.set_nodelay(true);
     if !url.tls {
         return Ok(Box::pin(tcp));

@@ -548,9 +548,11 @@ const RECIPES_LIST: RecipeDef[] = [
       }
       const ops: BulkOp[] = [];
       if (mode === 'on') {
-        const servers = text(v, 'with') === 'pick' ? list(v, 'servers') : [];
-        if (text(v, 'with') === 'pick' && servers.length === 0) errors.push('Servers and groups: pick at least one, or align with all servers');
-        ops.push({ op: 'set', path: 'align.with', value: servers });
+        const picking = text(v, 'with') === 'pick';
+        const servers = picking ? list(v, 'servers') : [];
+        if (picking && servers.length === 0) errors.push('Servers and groups: pick at least one, or align with all servers');
+        // All servers: the key is left out (as the stream form does), and a list the stream had is dropped.
+        ops.push(picking ? { op: 'set', path: 'align.with', value: servers } : { op: 'unset', path: 'align.with' });
       }
       const min = whole(v, 'min_s', 'Shortest delay', errors, 1, 60);
       const max = whole(v, 'max_s', 'Longest delay', errors, 2, 120);
@@ -558,6 +560,8 @@ const RECIPES_LIST: RecipeDef[] = [
       if (min !== undefined) ops.push({ op: 'set', path: 'align.min_s', value: min });
       if (max !== undefined) ops.push({ op: 'set', path: 'align.max_s', value: max });
       if (mode === 'change' && ops.length === 0) errors.push('Give a shortest or a longest delay to change');
+      // Without a list, only a delay makes the section exist on a stream that has none.
+      if (mode === 'on' && min === undefined && max === undefined && text(v, 'with') !== 'pick') errors.push('Give a shortest or a longest delay, or pick the servers to align with');
       return { operations: ops, errors, ...(mode === 'change' ? { skip: (stream: Obj) => (stream.align ? undefined : 'it does not align') } : {}) };
     },
   },

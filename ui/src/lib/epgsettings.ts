@@ -15,9 +15,9 @@ import type { EpgSourceStatus } from './api-types';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Row = Record<string, any>;
 
-export type SourceKind = 'eit' | 'xmltv';
+export type SourceKind = 'eit' | 'xmltv' | 'hook';
 
-export const sourceKind = (s: Row): SourceKind => (s.type === 'eit' ? 'eit' : 'xmltv');
+export const sourceKind = (s: Row): SourceKind => (s.type === 'eit' ? 'eit' : s.type === 'hook' ? 'hook' : 'xmltv');
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
@@ -57,6 +57,7 @@ export function guideSentence(s: Row, streamName: (id: string) => string | undef
     if (str(s.stream)) return `From the broadcast (EIT) of stream ${streamName(s.stream) || s.stream}, ${services}`;
     return 'From the broadcast (EIT), no stream chosen yet';
   }
+  if (sourceKind(s) === 'hook') return str(s.hook) ? `From hook ${s.hook}` : 'From a hook, none chosen yet';
   if (str(s.url)) return `From an XMLTV URL ${shortUrl(s.url)}`;
   if (str(s.path)) return `From an XMLTV file ${s.path}`;
   return 'From an XMLTV file or URL, no location set yet';

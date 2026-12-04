@@ -5,14 +5,13 @@
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { openAdvanced } from './helpers';
+import { CONFIG, openAdvanced } from './helpers';
 import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const CONFIG = join(here, '.run', 'config.json');
 const PASSWORD = 'e2e-password-1';
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
 
@@ -231,7 +230,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-b/settings');
   await openAdvanced(page);
-  await page.getByLabel('Add a programme guide (EPG) to this stream').check();
+  await page.getByRole('switch', { name: 'Add a programme guide to this stream' }).check();
   const source = page.getByRole('combobox', { name: 'EPG source' });
   // In view first: the list is placed beside the field when it opens.
   await source.evaluate((e) => e.scrollIntoView({ block: 'center' }));
@@ -272,7 +271,7 @@ test('the searchable select works from the keyboard and follows the combobox pat
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-a/settings');
   await openAdvanced(page);
-  await page.getByLabel('Add a programme guide (EPG) to this stream').check();
+  await page.getByRole('switch', { name: 'Add a programme guide to this stream' }).check();
   const source = page.getByRole('combobox', { name: 'EPG source' });
   await source.focus();
   // The list opens with the focus.
@@ -304,7 +303,7 @@ test('a stream gets a new XMLTV source from a dialog on its Settings tab, saved 
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-b/settings');
   await openAdvanced(page);
-  const guide = page.getByLabel('Add a programme guide (EPG) to this stream');
+  const guide = page.getByRole('switch', { name: 'Add a programme guide to this stream' });
   await guide.uncheck();
   await guide.check();
   await page.getByRole('button', { name: 'New source', exact: true }).first().click();
@@ -335,7 +334,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
   // The field turns a typed URL into a source id, so the bad reference is made on the wire: the
   // plan and the write of this stream carry the URL itself as `epg.source`, with no new source.
   const url = 'http://zenders.example.net/epg/npo1.xml';
-  await page.getByLabel('Add a programme guide (EPG) to this stream').check();
+  await page.getByRole('switch', { name: 'Add a programme guide to this stream' }).check();
   const source = page.getByRole('combobox', { name: 'EPG source' });
   await source.evaluate((e) => e.scrollIntoView({ block: 'center' }));
   await source.click();
