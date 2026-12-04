@@ -2833,6 +2833,11 @@ mod tests {
 
     /// An aligned stream's handle: window `min_ms`..30 s, no stable inputs.
     fn align_handle(min_ms: u64) -> crate::align::AlignHandle {
+        align_handle_with(min_ms, false)
+    }
+
+    /// The same, alone in its set (`alone`: no plan ever comes).
+    fn align_handle_with(min_ms: u64, alone: bool) -> crate::align::AlignHandle {
         crate::align::AlignHandle::new(crate::align::AlignConfig {
             min: Duration::from_millis(min_ms),
             max: Duration::from_secs(30),
@@ -2841,7 +2846,7 @@ mod tests {
             slew_ppm: 200,
             stable: std::collections::HashMap::new(),
             fed_from: std::collections::HashMap::new(),
-            alone: false,
+            alone,
             budget: None,
         })
     }
@@ -2984,8 +2989,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_aligned_stream_without_a_plan_plays_with_its_floor() {
-        let handle = align_handle(2000);
+    async fn an_aligned_stream_alone_plays_with_its_floor() {
+        let handle = align_handle_with(2000, true);
         let mut rig = align_rig(&handle, processor());
         let seen = run_aligned(&mut rig, 0, 8_000, &[]).await;
         assert!(!seen.video.is_empty());
@@ -3002,9 +3007,78 @@ mod tests {
         }
         assert!(rig.stats.aligned_packets.get() > 0);
         let status = handle.status();
-        assert_eq!(status.facts.state, crate::align::AlignState::NoPlan);
+        assert_eq!(status.facts.state, crate::align::AlignState::Alone);
         assert_eq!(status.input.as_deref(), Some("a"));
         rig.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_aligned_stream_without_a_plan_holds_back_then_plays_with_its_floor() {
+        let hold = crate::align::stream::START_HOLD.as_millis() as u64;
+        let handle = align_handle(2000);
+        let mut rig = align_rig(&handle, processor());
+        let seen = run_aligned(&mut rig, 0, hold + 6_000, &[]).await;
+        // Nothing while the start hold waits for a plan (from the first keyframe on); then
+        // every packet 2 s after it arrived, the content that became overdue skipped.
+        let first = seen.video.first().expect("video");
+        assert!(first.0 >= hold, "first packet at {} ms", first.0);
+        for &(t, id, _) in &seen.video {
+            let arrived = content_ms(id);
+            assert!(
+                t >= arrived + 2_000 && t <= arrived + 2_100,
+                "content {arrived} ms out at {t} ms"
+            );
+        }
+        assert_eq!(
+            handle.status().facts.state,
+            crate::align::AlignState::NoPlan
+        );
+        rig.stop().await;
+    }
+
+    /// A plan that comes during the start hold: the first packet that goes out is on it.
+    async fn a_plan_during_the_start_hold(plan_at_ms: u64, delay_ms: u64) -> Seen {
+        let handle = align_handle(2000);
+        let t0 = Instant::now();
+        let mut rig = align_rig(&handle, processor());
+        let mut sa = Synth::new(0, 900_000);
+        let mut seen = Seen::default();
+        for step in 0..(14_000 / 20) {
+            let t = step * 20;
+            if t == plan_at_ms {
+                assert!(seen.video.is_empty(), "output before the plan");
+                handle.set_schedule(Some(synth_plan(t0, delay_ms)));
+            }
+            rig.a.feed(sa.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, t + 20, &mut seen);
+        }
+        check_on_schedule(&seen, delay_ms);
+        assert_eq!(
+            handle.status().facts.state,
+            crate::align::AlignState::Aligned
+        );
+        rig.stop().await;
+        seen
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plan_during_the_start_hold_above_the_floor_starts_the_output_on_it() {
+        // A faster server: the plan holds 6 s, it comes at 3 s; nothing is skipped (the
+        // output starts with the same content as with the plan there from the start).
+        let late = a_plan_during_the_start_hold(3_000, 6_000).await;
+        let early = a_plan_during_the_start_hold(0, 6_000).await;
+        let first = |s: &Seen| s.video.first().map(|v| content_ms(v.1 % B_BASE));
+        assert_eq!(first(&late), first(&early));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plan_during_the_start_hold_near_the_floor_skips_what_is_overdue() {
+        // The slowest server: the plan holds 2.2 s, it comes at 4 s; the content overdue on
+        // it is skipped and the output starts at a keyframe on the plan.
+        let seen = a_plan_during_the_start_hold(4_000, 2_200).await;
+        let first = seen.video.first().expect("video");
+        assert!(first.0 >= 4_000, "{first:?}");
     }
 
     #[tokio::test(start_paused = true)]

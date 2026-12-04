@@ -52,6 +52,17 @@
 //! `max_bytes` (the maximum delay times the bit-rate cap): beyond it the oldest GOPs that were
 //! not started yet are dropped at a keyframe.
 //!
+//! # Holding back at the start
+//!
+//! A buffer that starts without a plan (a restart of the server, a stream turned on) would
+//! play with its floor and step onto the plan when it comes: its first keyframes are off the
+//! group by the difference, then a wait or a skip follows. With a start hold
+//! ([`PlayoutSettings::with_start_hold`]) it sends nothing until the plan comes, at most for
+//! the hold after the first GOP arrived, and keeps queuing meanwhile. A plan in time moves the
+//! whole queue onto it (content already overdue on the plan is skipped), so the first keyframe
+//! that goes out is on the plan. Without a plan in time it plays with its floor (what became
+//! overdue meanwhile is skipped) and steps onto a later plan as before.
+//!
 //! Content time is the source PTS of the keyframe: the output PTS the cutter sees minus the
 //! offset the timeline stage added (the caller's `source_offset`). Within a GOP the packets
 //! keep the spacing of their PCR. PTS arithmetic is 33-bit, so the wrap is invisible.
@@ -152,6 +163,9 @@ pub struct PlayoutSettings {
     pub tolerance: Duration,
     /// Largest rate correction of the servo, in parts per million.
     pub slew_ppm: u32,
+    /// A buffer that starts without a plan sends nothing for up to this long after its first
+    /// GOP arrived, waiting for the plan (zero: it plays with its floor at once).
+    pub start_hold: Duration,
 }
 
 impl PlayoutSettings {
@@ -174,7 +188,15 @@ impl PlayoutSettings {
             max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX).max(1),
             tolerance,
             slew_ppm,
+            start_hold: Duration::ZERO,
         }
+    }
+
+    /// The same settings with a start hold (see the module documentation).
+    #[must_use]
+    pub fn with_start_hold(mut self, hold: Duration) -> Self {
+        self.start_hold = hold;
+        self
     }
 
     fn floor_ns(&self) -> i128 {
@@ -374,6 +396,17 @@ struct Target {
     hi: i128,
 }
 
+/// The start hold of a buffer (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// No GOP placed yet.
+    Ready,
+    /// Nothing goes out before the plan comes, or until this moment (ns since the epoch).
+    Until(i128),
+    /// Over (or never needed): the buffer plays.
+    Done,
+}
+
 /// See the module documentation.
 #[derive(Debug)]
 pub struct Playout {
@@ -428,6 +461,9 @@ pub struct Playout {
     /// Smoothed bytes per second of content.
     byte_rate: Option<u64>,
     counters: PlayoutCounters,
+    hold: Hold,
+    /// The hold ended: what is overdue goes before the next packet is played.
+    catch_up: bool,
     /// The share of the server's memory budget, if there is one.
     lease: Option<Lease>,
     /// Set while the budget is spent: the plan waits here and the buffer plays with its floor.
@@ -482,6 +518,8 @@ impl Playout {
             counters: PlayoutCounters::default(),
             lease: None,
             parked: None,
+            hold: Hold::Ready,
+            catch_up: false,
         }
     }
 
@@ -494,6 +532,11 @@ impl Playout {
     /// New settings; they apply from the next GOP on (a step when the window moved).
     pub fn set_settings(&mut self, settings: PlayoutSettings) {
         self.settings = settings;
+        if settings.start_hold.is_zero() && matches!(self.hold, Hold::Until(_)) {
+            // Nothing to wait for any more (alone in the set now): the floor.
+            self.hold = Hold::Done;
+            self.catch_up = true;
+        }
     }
 
     /// The schedule in force (`None`: play with the floor).
@@ -514,8 +557,42 @@ impl Playout {
         let generation = schedule.as_ref().map(|s| s.generation);
         if self.schedule.as_ref().map(|s| s.generation) != generation {
             self.off_plan = None;
+            tracing::debug!(?generation, "align: new plan");
         }
         self.schedule = schedule;
+        if self.schedule.is_some() && matches!(self.hold, Hold::Until(_)) {
+            self.release_onto_plan();
+        }
+    }
+
+    /// The plan came while the start hold keeps the output back: the queue moves onto it as a
+    /// whole (it was laid out on the floor), and what is overdue on it goes before the next
+    /// packet is played.
+    fn release_onto_plan(&mut self) {
+        self.hold = Hold::Done;
+        self.catch_up = true;
+        let (Some(e), Some(m)) = (self.eval, self.map) else {
+            return;
+        };
+        let content = self.unwrap(e.src);
+        let target = self.target(content, e.src);
+        let shift = target.at - m.time(content);
+        for p in &mut self.queue {
+            p.due += shift;
+        }
+        if let Some(t) = &mut self.tail {
+            t.due_end += shift;
+        }
+        self.map = Some(Mapping {
+            at: m.at + shift,
+            rate_ppb: target.rate_ppb,
+            ..m
+        });
+        tracing::debug!(
+            shift_ms = shift as f64 / 1e6,
+            queued = self.queue.len(),
+            "align: start hold released onto the plan"
+        );
     }
 
     /// The packets pushed from now on come from another input (or a new run of the stream
@@ -1249,6 +1326,22 @@ impl Playout {
             (AlignState::Converging, Some(e)) if e.abs() <= tolerance => AlignState::Aligned,
             (s, _) => s,
         };
+        tracing::debug!(
+            src,
+            state = state.as_str(),
+            error_ms = error_ns.map(|e| e as f64 / 1e6),
+            delay_ms = (due - edge) as f64 / 1e6,
+            held_ms = (due - arrival) as f64 / 1e6,
+            "align: GOP placed"
+        );
+        if self.hold == Hold::Ready {
+            let hold = self.settings.start_hold.as_nanos() as i128;
+            self.hold = if self.schedule.is_none() && hold > 0 {
+                Hold::Until(arrival + hold)
+            } else {
+                Hold::Done
+            };
+        }
         self.eval = Some(Eval {
             state,
             reason: target.reason,
@@ -1353,6 +1446,10 @@ impl Playout {
     /// tolerance) up to the next GOP that is not, so the new run does not burst it out.
     pub fn skip_overdue(&mut self, now: Instant) {
         let now = self.ns(now);
+        self.skip_overdue_ns(now);
+    }
+
+    fn skip_overdue_ns(&mut self, now: i128) {
         let mut dropped = false;
         while let Some(p) = self.queue.front() {
             let overdue = p.due_of(p.pos) < now - CONTIG_TOL_NS;
@@ -1378,6 +1475,9 @@ impl Playout {
     /// repeated during an output gap).
     #[must_use]
     pub fn next_due(&self) -> Option<Instant> {
+        if let Hold::Until(until) = self.hold {
+            return Some(self.instant(until));
+        }
         let front = self.queue.front().map(|p| p.due_of(p.pos));
         let due = match (front, self.psi_due(front)) {
             (Some(a), Some(b)) => a.min(b),
@@ -1400,6 +1500,18 @@ impl Playout {
     /// counters and timestamps made continuous.
     pub fn play(&mut self, now: Instant, mut emit: impl FnMut(&[u8])) {
         let now = self.ns(now);
+        if let Hold::Until(until) = self.hold {
+            if now < until {
+                return;
+            }
+            // No plan in time: the floor.
+            self.hold = Hold::Done;
+            self.catch_up = true;
+            tracing::debug!("align: start hold over without a plan");
+        }
+        if std::mem::take(&mut self.catch_up) {
+            self.skip_overdue_ns(now);
+        }
         let front = self.queue.front().map(|p| p.due_of(p.pos));
         if self.psi_due(front).is_some_and(|at| at <= now) {
             // An output gap (an outage of the input): receivers keep the program.

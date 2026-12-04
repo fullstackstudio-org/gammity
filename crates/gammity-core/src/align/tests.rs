@@ -659,6 +659,100 @@ fn a_late_start_joins_on_schedule(mode: Mode) {
     assert_clean_output(&slow);
 }
 
+/// A server that starts without a plan and holds its output back for up to 8 s.
+fn held(floor_s: f64, max_s: u64) -> PlayoutSettings {
+    settings(floor_s, max_s).with_start_hold(secs(8))
+}
+
+#[test]
+fn a_restarted_server_holds_back_until_the_plan_and_starts_on_it() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut fast = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(0), 0, 1500));
+    fast.p.set_schedule(Some(schedule));
+    // The slowest server (plan 3.5 s, floor 3 s) starts without a plan; its content arrives
+    // from 12 s on and the plan comes at 16.2 s, 4.2 s after its first GOP.
+    let mut slow = Sim::new(held(3.0, 45), t0, Feed::live(t0, secs(12), 0, 1500));
+    slow.run(t0 + ms(16_200));
+    assert!(
+        slow.out.is_empty(),
+        "output before the plan: {:?}",
+        slow.out
+    );
+    assert_eq!(slow.p.facts().state, AlignState::NoPlan);
+    slow.p.set_schedule(Some(schedule));
+    // The task plays at once (the simulation would otherwise go back to earlier moments).
+    slow.play(t0 + ms(16_200));
+    let end = t0 + secs(60);
+    fast.run(end);
+    slow.run(end);
+    // Every keyframe it sent was on the plan, the first one included; what was overdue on
+    // the plan when it came (the GOP due at 15.5 s) was skipped, the next one went out.
+    let n = assert_aligned(&fast, &slow, 0, ms(5));
+    assert!(n >= 40, "only {n} keyframes compared");
+    assert_eq!(slow.keyframes().keys().next(), Some(&GOP));
+    assert_eq!(
+        slow.p.counters().steps_wait + slow.p.counters().steps_drop,
+        0
+    );
+    assert_eq!(slow.p.facts().state, AlignState::Aligned);
+    assert_clean_output(&slow);
+}
+
+#[test]
+fn a_restarted_server_ahead_of_the_slowest_starts_on_the_plan_without_a_skip() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut slow = Sim::new(settings(3.0, 45), t0, Feed::live(t0, secs(12), 0, 1500));
+    slow.p.set_schedule(Some(schedule));
+    // The fast server (plan 15.5 s) restarts: the plan comes 4 s after its first GOP.
+    let mut fast = Sim::new(held(3.0, 45), t0, Feed::live(t0, secs(0), 0, 1500));
+    fast.run(t0 + secs(4));
+    assert!(fast.out.is_empty());
+    fast.p.set_schedule(Some(schedule));
+    fast.play(t0 + secs(4));
+    let end = t0 + secs(60);
+    fast.run(end);
+    slow.run(end);
+    assert_aligned(&fast, &slow, 0, ms(5));
+    // Nothing skipped: the first keyframe is the first one it received, at 15.5 s (its
+    // first tagged packet follows the packet that carries the moment).
+    let first = fast.keyframes().into_iter().next().unwrap();
+    assert_eq!(first.0, 0);
+    assert!(
+        (first.1 - t0).abs_diff(ms(15_500)) < ms(20),
+        "first keyframe at {:?}",
+        first.1 - t0
+    );
+    assert_eq!(fast.p.facts().state, AlignState::Aligned);
+    assert_clean_output(&fast);
+}
+
+#[test]
+fn without_a_plan_in_time_the_start_hold_ends_on_the_floor() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let schedule = plan(1, &enc, t0 + ms(15_500));
+    let mut s = Sim::new(held(3.0, 45), t0, Feed::live(t0, secs(12), 0, 1500));
+    // The first GOP arrived at 12 s: nothing goes out before 20 s.
+    s.run(t0 + ms(19_990));
+    assert!(s.out.is_empty());
+    s.run(t0 + secs(30));
+    let first = s.out.first().copied().unwrap();
+    assert!(first.1 - t0 >= secs(20), "{first:?}");
+    // From then on with the floor: content that was overdue is skipped, not burst out.
+    assert!(s.held_max <= ms(3_100), "a frame was held {:?}", s.held_max);
+    assert_eq!(s.p.facts().state, AlignState::NoPlan);
+    // A plan that comes later is met with one step, as without the hold.
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(60));
+    assert_eq!(s.p.counters().steps_wait, 1);
+    assert_eq!(s.p.facts().state, AlignState::Aligned);
+    assert_clean_output(&s);
+}
+
 fn a_plan_that_arrives_later_is_met_with_one_step(mode: Mode) {
     let t0 = Instant::now();
     let enc = Encoder::of(mode, 900_000);

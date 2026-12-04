@@ -11,13 +11,16 @@
 //! `ALIGN_E2E_MEASURE_S` seconds (default 600). Inside it one member is killed with SIGKILL
 //! and started again (the slowest one, or the middle one when the slowest is the controller).
 //! Acceptance: every keyframe that all three outputs carried arrived within 100 ms of each
-//! other, and the two servers that were not restarted never left `aligned`.
+//! other, the restarted server's included (it holds its output back until it has its plan
+//! again), and the two servers that were not restarted never left `aligned`. The first
+//! keyframes of the restarted server are listed with their align state (from its debug log)
+//! and their offset to the others (`ALIGN_E2E_RESTART` picks the member to restart).
 //!
 //! `ALIGN_E2E_REPORT=<file>` writes the numbers as JSON (the "Measured" section of
 //! `docs/alignment.md` quotes them). Needs ffmpeg and TSDuck (skipped without them unless
 //! `E2E_REQUIRE` names them or `all`). Takes about twelve minutes with the default window.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -42,8 +45,6 @@ const RELAY_DELAYS_S: [u64; 3] = [0, 5, 11];
 const JITTER_MS: u64 = 15;
 /// What the spread of the keyframes must stay within.
 const SPREAD_LIMIT_MS: f64 = 100.0;
-/// What the keyframes of the restarted (slowest) server may be off by while it starts up again.
-const RESTART_LIMIT_MS: f64 = 500.0;
 /// The cluster secret of the test (not a real one).
 const SECRET: &str = "e2e-align-cluster-secret-0123456789abcdef";
 /// The 27 MHz clock of TSDuck's input timestamps wraps at 2^33 x 300.
@@ -165,6 +166,8 @@ struct Relays {
     stop: Arc<AtomicBool>,
     handles: Vec<JoinHandle<()>>,
     keyframes: Arc<Mutex<HashSet<u64>>>,
+    /// Source PTS of every keyframe to its digest (the servers log source PTS values).
+    by_pts: Arc<Mutex<HashMap<u64, u64>>>,
 }
 
 impl Relays {
@@ -175,6 +178,7 @@ impl Relays {
             .unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let keyframes = Arc::new(Mutex::new(HashSet::new()));
+        let by_pts = Arc::new(Mutex::new(HashMap::new()));
         let mut handles = Vec::new();
         let mut queues: Vec<Sender<(Instant, Arc<Vec<u8>>)>> = Vec::new();
         for (i, port) in targets.into_iter().enumerate() {
@@ -186,7 +190,11 @@ impl Relays {
                 delay_and_send(rx, delay, port, i as u64 + 1, &flag);
             }));
         }
-        let (flag, seen) = (Arc::clone(&stop), Arc::clone(&keyframes));
+        let (flag, seen, pts_seen) = (
+            Arc::clone(&stop),
+            Arc::clone(&keyframes),
+            Arc::clone(&by_pts),
+        );
         handles.push(std::thread::spawn(move || {
             let mut digester = Digester::default();
             let mut buf = vec![0u8; 4096];
@@ -198,9 +206,10 @@ impl Relays {
                 for packet in buf[..n].as_chunks::<TS_PACKET_SIZE>().0 {
                     let p = TsPacket::new(packet);
                     if p.pid() == VIDEO_PID
-                        && let Some((_, digest)) = digester.push(&p)
+                        && let Some((pts, digest)) = digester.push(&p)
                     {
                         seen.lock().unwrap().insert(digest);
+                        pts_seen.lock().unwrap().insert(pts, digest);
                     }
                 }
                 let data = Arc::new(buf[..n].to_vec());
@@ -213,11 +222,16 @@ impl Relays {
             stop,
             handles,
             keyframes,
+            by_pts,
         }
     }
 
     fn keyframes(&self) -> HashSet<u64> {
         self.keyframes.lock().unwrap().clone()
+    }
+
+    fn by_pts(&self) -> HashMap<u64, u64> {
+        self.by_pts.lock().unwrap().clone()
     }
 }
 
@@ -279,6 +293,8 @@ impl Node {
             .arg("-c")
             .arg(&self.config)
             .env("NO_COLOR", "1")
+            // Every GOP the playout buffer places, with its state (the restart table).
+            .env("RUST_LOG", "info,gammity_core::align::playout=debug")
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
@@ -516,6 +532,99 @@ fn wait_for(
     }
 }
 
+/// The moment of a log line (its RFC 3339 UTC timestamp, `2026-12-04T23:14:38.249041Z`) on
+/// the wrapped 27 MHz clock of [`unix_27mhz`].
+fn log_time(line: &str) -> Option<i128> {
+    let ts = line.split_whitespace().next()?.strip_suffix('Z')?;
+    let (date, time) = ts.split_once('T')?;
+    let mut d = date.split('-').map(|v| v.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let mut t = hms.split(':').map(|v| v.parse::<i64>().ok());
+    let (h, min, sec) = (t.next()??, t.next()??, t.next()??);
+    // Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let ns_frac: i128 = format!("{frac:0<9}")[..9].parse().ok()?;
+    let ns = i128::from(((days * 24 + h) * 60 + min) * 60 + sec) * 1_000_000_000 + ns_frac;
+    Some((ns * 27 / 1000).rem_euclid(WRAP_27MHZ))
+}
+
+/// The `key=value` fields of a log line (quotes taken off).
+fn log_fields(line: &str) -> HashMap<&str, &str> {
+    line.split_whitespace()
+        .filter_map(|w| w.split_once('='))
+        .map(|(k, v)| (k, v.trim_matches('"')))
+        .collect()
+}
+
+/// The first keyframes the restarted server placed (from its debug log `align: GOP placed`):
+/// per keyframe the moment it went out (seconds after the server was started), its align
+/// state, its error against the plan as the server saw it, and its offset to the other two
+/// servers as the captures saw it (its arrival minus the mean of theirs). Lines
+/// `align: new plan` and the end of the start hold are listed where they came, with their
+/// moment (`log_t_s`, seconds after the server was started).
+fn restart_keyframes(
+    log: &str,
+    by_pts: &HashMap<u64, u64>,
+    arrivals: &[BTreeMap<u64, i128>],
+    victim: usize,
+    spawn_wall: i128,
+) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for line in log.lines() {
+        let since_start = |t: i128| diff_ms(t, spawn_wall) / 1000.0;
+        for event in [
+            "align: new plan",
+            "align: start hold released onto the plan",
+            "align: start hold over without a plan",
+        ] {
+            if line.contains(event) {
+                rows.push(json!({
+                    "event": event,
+                    "log_t_s": log_time(line).map(since_start),
+                    "fields": log_fields(line),
+                }));
+            }
+        }
+        if !line.contains("align: GOP placed") {
+            continue;
+        }
+        let f = log_fields(line);
+        let Some(src) = f.get("src").and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let at = by_pts
+            .get(&src)
+            .and_then(|d| arrivals[victim].get(d).map(|&t| (*d, t)));
+        let offset = at.and_then(|(d, t)| {
+            let others: Vec<f64> = (0..arrivals.len())
+                .filter(|&i| i != victim)
+                .filter_map(|i| arrivals[i].get(&d).map(|&o| diff_ms(t, o)))
+                .collect();
+            (others.len() == arrivals.len() - 1)
+                .then(|| others.iter().sum::<f64>() / others.len() as f64)
+        });
+        rows.push(json!({
+            "t_s": at.map(|(_, t)| since_start(t)),
+            "log_t_s": log_time(line).map(since_start),
+            "src": src,
+            "state": f.get("state"),
+            "error_ms": f.get("error_ms").and_then(|v| v.parse::<f64>().ok()),
+            "held_ms": f.get("held_ms").and_then(|v| v.parse::<f64>().ok()),
+            "offset_to_others_ms": offset,
+        }));
+        if rows.len() >= 16 {
+            break;
+        }
+    }
+    rows
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return f64::NAN;
@@ -581,6 +690,8 @@ fn three_servers_send_the_same_keyframes_within_100_ms_for_the_whole_window() {
     let mut restarted = false;
     let mut kill_wall = 0i128;
     let mut back_wall = 0i128;
+    let mut spawn_wall = 0i128;
+    let mut log_mark = 0usize;
     while window_start.elapsed() < window {
         let t = window_start.elapsed();
         if !restarted && t >= restart_at {
@@ -588,7 +699,9 @@ fn three_servers_send_the_same_keyframes_within_100_ms_for_the_whole_window() {
             let down = Instant::now();
             kill_wall = unix_27mhz(SystemTime::now());
             nodes[victim].kill();
+            log_mark = nodes[victim].log().len();
             std::thread::sleep(Duration::from_secs(8));
+            spawn_wall = unix_27mhz(SystemTime::now());
             nodes[victim].spawn();
             let started = Instant::now();
             // Back in step: all three aligned again. The wait is part of the window; the
@@ -686,6 +799,24 @@ fn three_servers_send_the_same_keyframes_within_100_ms_for_the_whole_window() {
             bias[1].push(diff_ms(c, a));
         }
     }
+    let restart_table = restart_keyframes(
+        &nodes[victim].log()[log_mark.min(nodes[victim].log().len())..],
+        &relays.by_pts(),
+        &arrivals,
+        victim,
+        spawn_wall,
+    );
+    // The first keyframe the restarted server sent (seconds after it was started).
+    let first_after_start = restart_table
+        .iter()
+        .filter_map(|r| r["t_s"].as_f64())
+        .reduce(f64::min);
+    eprintln!(
+        "keyframes of the restarted server (t from its start, state when it was placed, offset to the others):"
+    );
+    for row in &restart_table {
+        eprintln!("  {row}");
+    }
     let stats = |restarting: bool| -> (Vec<f64>, Value, Option<u64>) {
         let mut sorted: Vec<f64> = spreads
             .iter()
@@ -728,6 +859,8 @@ fn three_servers_send_the_same_keyframes_within_100_ms_for_the_whole_window() {
         "restart": restart,
         "restarted_the_slowest": slowest,
         "restart_started_at_s_into_window": kill_offset_s,
+        "restart_keyframes": restart_table,
+        "first_keyframe_after_start_s": first_after_start,
         "polls_not_aligned_on_unrestarted": left_aligned,
         "end_states": end_states,
         "keyframes": per_keyframe,
@@ -756,12 +889,28 @@ fn three_servers_send_the_same_keyframes_within_100_ms_for_the_whole_window() {
         worst <= SPREAD_LIMIT_MS,
         "spread {worst:.1} ms is over {SPREAD_LIMIT_MS} ms (keyframe digest {worst_at:x?})"
     );
-    // A restarted server plays with its floor until it has its plan: for the slowest server
-    // that is a fraction of a second early (a faster one would be seconds early, by physics:
-    // it has to refill its buffer).
+    // A restarted server holds its output back until it has its plan again: its first
+    // keyframes are on the plan like every other one (without the hold the slowest server
+    // sent two keyframes about 175 ms early and the middle one two keyframes 6 s early).
     assert!(
-        !slowest || worst_during <= RESTART_LIMIT_MS,
+        worst_during <= SPREAD_LIMIT_MS,
         "the restarted server was {worst_during:.1} ms off while it started"
+    );
+    let off: Vec<&Value> = restart_table
+        .iter()
+        .filter(|r| {
+            r["offset_to_others_ms"]
+                .as_f64()
+                .is_some_and(|o| o.abs() > SPREAD_LIMIT_MS)
+        })
+        .collect();
+    assert!(
+        off.is_empty(),
+        "keyframes of the restarted server off the others: {off:?}"
+    );
+    assert!(
+        first_after_start.is_some(),
+        "the restarted server sent no keyframe"
     );
     assert_eq!(
         left_aligned

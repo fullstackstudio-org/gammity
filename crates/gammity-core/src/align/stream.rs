@@ -30,6 +30,10 @@ pub const PACE_QUANTUM: Duration = Duration::from_millis(4);
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 /// Ledger entries kept while no keyframe reads them.
 const MAX_LEDGER: usize = 64;
+/// How long a buffer that starts without a plan waits for it before it plays with its floor
+/// (measured on restarts: the plan came 2 to 4 s after the first GOP; see
+/// `docs/alignment.md`).
+pub const START_HOLD: Duration = Duration::from_secs(8);
 
 /// The alignment settings of a stream, resolved by the wiring.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +87,12 @@ impl AlignConfig {
             self.tolerance,
             self.slew_ppm,
         )
+        // Alone, no plan ever comes: nothing to wait for.
+        .with_start_hold(if self.alone {
+            Duration::ZERO
+        } else {
+            START_HOLD
+        })
     }
 
     /// The stable delay of input `input` (zero without stable mode).
