@@ -98,6 +98,10 @@ pub struct Scte35Record {
     pub section: SpliceInfoSection,
     /// The raw section (table id up to and including the CRC).
     pub raw: Vec<u8>,
+    /// The clock of the analyzed stream when the cue was seen (90 kHz, 33 bits): the PTS of
+    /// the latest video PES start, else the latest PCR base; `None` before either was seen.
+    /// `splice_pts - clock` is how far ahead the splice point was when the cue arrived.
+    pub clock: Option<u64>,
 }
 
 impl Scte35Record {
@@ -178,6 +182,18 @@ impl Scte35Log {
     /// Records a section that arrived on `pid` at `at_ms`. Returns the record when the
     /// section was new (not a repeat, not a heartbeat).
     pub fn push(&mut self, pid: u16, raw: &[u8], at_ms: u64) -> Option<Arc<Scte35Record>> {
+        self.push_clocked(pid, raw, at_ms, None)
+    }
+
+    /// Like [`Scte35Log::push`], with the stream clock at that moment
+    /// ([`Scte35Record::clock`]).
+    pub fn push_clocked(
+        &mut self,
+        pid: u16,
+        raw: &[u8],
+        at_ms: u64,
+        clock: Option<u64>,
+    ) -> Option<Arc<Scte35Record>> {
         if self
             .repeats
             .iter()
@@ -205,6 +221,7 @@ impl Scte35Log {
             pid,
             section,
             raw: raw.to_vec(),
+            clock,
         });
         if self.recent.len() == RECENT_CUES {
             self.recent.pop_front();
