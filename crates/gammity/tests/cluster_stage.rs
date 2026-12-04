@@ -597,16 +597,19 @@ fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
             .duration_since(killed);
         assert!(back <= budget, "web came back after {back:?}");
     }
-    // The exclusive job moves after the fence; its viewers follow.
-    c.wait_until("tv plays again", Duration::from_secs(30), |_| {
-        tv.iter()
-            .all(|v| v.first_after(killed + Duration::from_millis(300)).is_some())
-    });
+    // The exclusive job moves after the fence; its viewers follow. The survivor is a source
+    // first heard after the kill: the victim's last datagrams (sent while it was being killed,
+    // or still queued at a starved receiver) also arrive after `killed`, and so do bytes a
+    // loaded deliver node had not passed on yet.
     c.wait_until(
         "the push from the survivor",
         Duration::from_secs(30),
-        |_| rx.sources(killed).len() == 1 && rx.hearing(Duration::from_millis(500)),
+        |_| rx.hearing_new(Duration::from_millis(500), killed),
     );
+    let pushed = Instant::now();
+    c.wait_until("tv plays again", Duration::from_secs(30), |_| {
+        tv.iter().all(|v| v.first_after(pushed).is_some())
+    });
     let survivor = 1 - victim;
     let ctl = controller(&c, &[survivor, 2, 3]).unwrap_or(ctl);
     assert_eq!(
