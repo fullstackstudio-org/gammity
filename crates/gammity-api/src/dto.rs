@@ -26,6 +26,7 @@ mod scte35;
 mod srt;
 mod stats;
 mod testing;
+mod tr101290;
 mod transcode;
 pub use access::*;
 pub use cas::*;
@@ -45,6 +46,7 @@ pub use scte35::*;
 pub use srt::*;
 pub use stats::*;
 pub use testing::*;
+pub use tr101290::*;
 pub use transcode::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
@@ -2284,6 +2286,9 @@ pub enum ServerMessage {
     /// The PSI/SI tree of one side of a stream changed (topic `stream:<id>`).
     #[serde(rename = "stream.psi")]
     StreamPsi(Box<StreamPsi>),
+    /// The ETSI TR 101 290 report of one side of a stream changed (topic `stream:<id>`).
+    #[serde(rename = "stream.tr101290")]
+    StreamTr101290(Box<StreamTr101290>),
     /// All multiplexes; sent after subscribing to `multiplexes` and after a resync.
     #[serde(rename = "multiplexes.snapshot")]
     MuxesSnapshot(MuxesSnapshot),
@@ -4036,6 +4041,7 @@ struct ApiTypes {
     stream_status: StreamStatus,
     psi: PsiResponse,
     pids: PidsResponse,
+    tr101290: Tr101290Response,
     pid_select: PidSelectResponse,
     stream_media: StreamMedia,
     stream_quality: StreamQualityReport,

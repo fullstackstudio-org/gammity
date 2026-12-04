@@ -105,7 +105,7 @@ pub use link::{
 };
 pub use monitoring::{
     AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
-    SlackExporter, TelegramExporter, WebhookEvent, WebhookExporter, ZabbixExporter,
+    SlackExporter, TelegramExporter, Tr101290Alerts, WebhookEvent, WebhookExporter, ZabbixExporter,
 };
 pub use multiplex::{
     CableDelivery, CableModulation as MuxCableModulation, CodeRate, Constellation, Delivery,

@@ -552,6 +552,15 @@ are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `st
 | `input` | string (query) | no | An input id. Default: the outgoing stream. `404 stream_not_found` or `404 input_not_found`. |
 
 ```endpoint
+GET /api/v1/streams/{id}/tr101290
+POST /api/v1/streams/{id}/tr101290/reset
+```
+
+The ETSI TR 101 290 report of the outgoing stream or of one input (`?input=`), any dashboard role; `?format=csv` or
+`?format=json` answers a file to download. `reset` (administrators and operators) clears its counters. The indicators,
+fields and rules are in [tr101290.md](tr101290.md).
+
+```endpoint
 GET /api/v1/streams/{id}/pids/select
 ```
 
@@ -2491,7 +2500,9 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic
-`multiplex:<id>`), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
+`multiplex:<id>`), `stream.detail`, `stream.psi` and `stream.tr101290` (topic `stream:<id>`; `stream.tr101290` carries the
+[TR 101 290 report](tr101290.md) of one side whenever it changed), `config.changed` (with `streams` and `multiplexes`:
+the ids whose config changed).
 
 ```json tab="Subscribe"
 { "type": "subscribe", "topics": ["streams", "sessions"] }

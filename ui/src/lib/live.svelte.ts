@@ -18,6 +18,7 @@ import type {
   MuxRow,
   MuxStatus,
   PsiDetail,
+  Tr101290Report,
   ServerMessage,
   SessionInfo,
   CasSystemInfo,
@@ -159,6 +160,8 @@ class LiveState {
   detailHistory = $state.raw<Record<string, DetailHistory>>({});
   /** PSI/SI trees per stream and side (`OUT_SIDE` or an input id); null once cleared. */
   psi = $state.raw<Record<string, Record<string, PsiDetail | null>>>({});
+  /** TR 101 290 reports per stream and side (`OUT_SIDE` or an input id); null once cleared. */
+  tr101290 = $state.raw<Record<string, Record<string, Tr101290Report | null>>>({});
   /** Stream events per stream, newest first. */
   events = $state.raw<Record<string, StreamEventInfo[]>>({});
   /** The softcams (topic `cas`, while a page watches it). */
@@ -283,6 +286,7 @@ class LiveState {
     this.detailAt = {};
     this.detailHistory = {};
     this.psi = {};
+    this.tr101290 = {};
     this.events = {};
     this.softcams = [];
     this.softcamsLoaded = false;
@@ -647,6 +651,12 @@ class LiveState {
         const sides = { ...(this.psi[m.stream] ?? {}) };
         sides[m.input ?? OUT_SIDE] = m.tree ?? null;
         this.psi = { ...this.psi, [m.stream]: sides };
+        break;
+      }
+      case 'stream.tr101290': {
+        const sides = { ...(this.tr101290[m.stream] ?? {}) };
+        sides[m.input ?? OUT_SIDE] = m.report ?? null;
+        this.tr101290 = { ...this.tr101290, [m.stream]: sides };
         break;
       }
       case 'stream.event':

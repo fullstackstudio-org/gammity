@@ -4,8 +4,9 @@
 //!
 //! Events come from three places: the failover event bus (`input_switch`, `input_down`,
 //! `input_up`, `all_failed`, the quality events and the RTMP publish events), a once-a-second
-//! look at the stream states (`stream_onair`, `stream_offair`) and the error counters
-//! (`errors_high`), and the starts and ends of client sessions. The producer never waits for
+//! look at the stream states (`stream_onair`, `stream_offair`), the error counters
+//! (`errors_high`) and the ETSI TR 101 290 reports (`tr101290_p1`..`p3`), and the starts and
+//! ends of client sessions. The producer never waits for
 //! a sink: a sink that cannot keep up misses events on its own receiver.
 
 use std::collections::{BTreeSet, HashMap};
@@ -459,10 +460,60 @@ pub(super) fn onair_event(
     Some(ev)
 }
 
+/// Per stream, side (`None` = outgoing) and priority: whether the TR 101 290 errors of the
+/// last minute were at or over the threshold at the last look.
+pub(super) type Tr101290High = HashMap<(String, Option<String>, u8), bool>;
+
+/// The `tr101290_p1`..`p3` events of one side of a stream: one when the errors of a
+/// priority over the last minute reach its threshold, none again until they fell below it.
+pub(super) fn tr101290_events(
+    alerts: &gammity_config::model::Tr101290Alerts,
+    stream: &str,
+    input: Option<&str>,
+    report: &gammity_core::analyzer::tr101290::Tr101290Snapshot,
+    high: &mut Tr101290High,
+) -> Vec<AlertEvent> {
+    let mut events = Vec::new();
+    for (priority, kind) in [
+        (1u8, WebhookEvent::Tr101290P1),
+        (2, WebhookEvent::Tr101290P2),
+        (3, WebhookEvent::Tr101290P3),
+    ] {
+        let key = (stream.to_owned(), input.map(str::to_owned), priority);
+        let limit = alerts.threshold(priority);
+        if limit == 0 {
+            high.remove(&key);
+            continue;
+        }
+        let n = report.priority_last_1m(priority);
+        let is_high = n >= u64::from(limit);
+        let was_high = high.insert(key, is_high).unwrap_or(false);
+        if is_high && !was_high {
+            let names: Vec<String> = report
+                .indicators
+                .iter()
+                .filter(|i| i.indicator.priority() == priority && i.last_1m > 0)
+                .map(|i| format!("{} {}", i.indicator.name(), i.last_1m))
+                .collect();
+            let mut ev = AlertEvent::new(kind, stream);
+            ev.input = input.map(str::to_owned);
+            ev.value = Some(n);
+            ev.threshold = Some(limit);
+            ev.reason = Some(format!(
+                "{n} TR 101 290 priority {priority} errors in the last minute (threshold {limit}): {}",
+                names.join(", ")
+            ));
+            events.push(ev);
+        }
+    }
+    events
+}
+
 /// Watches the stream states and error counters and publishes the changes.
 async fn state_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) {
     // The last known state; the first look only records it.
     let mut onair: HashMap<String, bool> = HashMap::new();
+    let mut tr_high: Tr101290High = HashMap::new();
     // Per threshold: whether a stream's errors were at or over it.
     let mut high: HashMap<u32, HashMap<String, bool>> = HashMap::new();
     let thresholds = bus.thresholds.subscribe();
@@ -480,9 +531,21 @@ async fn state_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken
         for states in high.values_mut() {
             states.retain(|id, _| rows.iter().any(|r| &r.id == id));
         }
+        let alerts = api.config().effective().monitoring.tr101290;
+        let mut sides_seen: Vec<(String, Option<String>)> = Vec::new();
         for row in &rows {
             if let Some(ev) = onair_event(api, &mut onair, row) {
                 bus.publish(ev);
+            }
+            for (input, handle) in api.hub().analyzer_sides(&row.id) {
+                if let Some(report) = handle.tr101290() {
+                    for ev in
+                        tr101290_events(&alerts, &row.id, input.as_deref(), &report, &mut tr_high)
+                    {
+                        bus.publish(ev);
+                    }
+                }
+                sides_seen.push((row.id.clone(), input));
             }
             for &limit in &wanted {
                 let is_high = row.cc_errors_1m >= u64::from(limit);
@@ -503,6 +566,10 @@ async fn state_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken
                 }
             }
         }
+        // Sides that stopped (an input that went away) start over when they come back.
+        tr_high.retain(|(stream, input, _), _| {
+            sides_seen.iter().any(|(s, i)| s == stream && i == input)
+        });
     }
 }
 
@@ -548,6 +615,66 @@ mod tests {
         bus.publish(AlertEvent::new(WebhookEvent::InputUp, "news"));
         assert_eq!(a.recv().await.unwrap().stream, "news");
         assert_eq!(b.recv().await.unwrap().stream, "news");
+    }
+
+    #[test]
+    fn tr101290_alerts_fire_once_per_crossing_and_p3_is_off_by_default() {
+        use gammity_core::analyzer::tr101290::{
+            Indicator, IndicatorSnapshot, IndicatorStatus, Tr101290Snapshot,
+        };
+        let report = |cc: u64, nit: u64| Tr101290Snapshot {
+            indicators: Indicator::ALL
+                .iter()
+                .map(|&indicator| IndicatorSnapshot {
+                    indicator,
+                    status: IndicatorStatus::Ok,
+                    count: 0,
+                    first_unix_ms: None,
+                    last_unix_ms: None,
+                    last_1m: match indicator {
+                        Indicator::ContinuityCountError => cc,
+                        Indicator::NitActualError => nit,
+                        _ => 0,
+                    },
+                    last_15m: 0,
+                    last_1h: 0,
+                })
+                .collect(),
+            ..Tr101290Snapshot::default()
+        };
+        let alerts = gammity_config::model::Tr101290Alerts::default();
+        let mut high = Tr101290High::new();
+        let ev = tr101290_events(&alerts, "news", Some("main"), &report(3, 50), &mut high);
+        assert_eq!(ev.len(), 1, "P1 only: P3 is off by default");
+        assert_eq!(ev[0].kind, WebhookEvent::Tr101290P1);
+        assert_eq!(ev[0].input.as_deref(), Some("main"));
+        assert_eq!(ev[0].value, Some(3));
+        assert!(
+            ev[0]
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("Continuity_count_error 3"))
+        );
+        assert!(
+            tr101290_events(&alerts, "news", Some("main"), &report(5, 0), &mut high).is_empty()
+        );
+        assert!(
+            tr101290_events(&alerts, "news", Some("main"), &report(0, 0), &mut high).is_empty()
+        );
+        assert_eq!(
+            tr101290_events(&alerts, "news", Some("main"), &report(1, 0), &mut high).len(),
+            1,
+            "again after it fell below"
+        );
+        let p3 = gammity_config::model::Tr101290Alerts {
+            p3_threshold: 10,
+            ..alerts
+        };
+        let ev = tr101290_events(&p3, "news", None, &report(0, 50), &mut high);
+        assert_eq!(
+            ev.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [WebhookEvent::Tr101290P3]
+        );
     }
 
     #[test]

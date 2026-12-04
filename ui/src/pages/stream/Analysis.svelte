@@ -1,9 +1,10 @@
 <script lang="ts">
   // Analysis of one stream: the PID table with bit rate and continuity errors per PID, the PSI/SI
-  // tree, the numbers of the transport stream, subtitle tracks, SCTE-35 cues and the error charts,
+  // tree, the numbers of the transport stream, the ETSI TR 101 290 report, subtitle tracks,
+  // SCTE-35 cues and the error charts,
   // for the outgoing stream or any input. Two more views: the log of this stream, and the debug
   // tools (shown when the server has them).
-  import type { AnalyzerInfo, PsiDetail } from '../../lib/api-types';
+  import type { AnalyzerInfo, PsiDetail, Tr101290Report } from '../../lib/api-types';
   import { api } from '../../lib/api';
   import { bitrate, int } from '../../lib/format';
   import { features } from '../../lib/features.svelte';
@@ -15,6 +16,7 @@
   import PidTable from '../../lib/components/PidTable.svelte';
   import SubtitleTracks from '../../lib/components/SubtitleTracks.svelte';
   import Scte35Cues from '../../lib/components/Scte35Cues.svelte';
+  import Tr101290Panel from '../../lib/components/Tr101290Panel.svelte';
   import DebugTools from './DebugTools.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -49,11 +51,13 @@
   // The analyzers of a part other than the outgoing stream are read over REST while they are shown.
   let partAnalyzer = $state.raw<AnalyzerInfo | null>(null);
   let partTree = $state.raw<PsiDetail | null | undefined>(undefined);
+  let partTr = $state.raw<Tr101290Report | null | undefined>(undefined);
   $effect(() => {
     const query = partQuery(part);
     if (query === '') {
       partAnalyzer = null;
       partTree = undefined;
+      partTr = undefined;
       return;
     }
     let alive = true;
@@ -61,10 +65,15 @@
     const base = `/streams/${encodeURIComponent(st.id)}`;
     async function poll() {
       try {
-        const [pids, psi] = await Promise.all([api.get<{ analyzer: AnalyzerInfo }>(`${base}/pids${query}`), api.get<{ tree?: PsiDetail | null }>(`${base}/psi${query}`)]);
+        const [pids, psi, tr] = await Promise.all([
+          api.get<{ analyzer: AnalyzerInfo }>(`${base}/pids${query}`),
+          api.get<{ tree?: PsiDetail | null }>(`${base}/psi${query}`),
+          api.get<{ report?: Tr101290Report | null }>(`${base}/tr101290${query}`),
+        ]);
         if (!alive) return;
         partAnalyzer = pids.analyzer;
         partTree = psi.tree ?? null;
+        partTr = tr.report ?? null;
       } catch {
         // The last numbers stay on screen; the next poll tries again.
       }
@@ -72,6 +81,7 @@
     }
     partAnalyzer = null;
     partTree = undefined;
+    partTr = undefined;
     void poll();
     return () => {
       alive = false;
@@ -92,6 +102,10 @@
   });
   const pidTotal = $derived(analyzer ? Math.max(analyzer.bitrate_bps, 1) : 1);
   const tree = $derived(part?.part ? partTree : live.psi[st.id]?.[source === 'out' ? OUT_SIDE : source]);
+  /** The TR 101 290 report of the analyzer shown, and how to address it over REST. */
+  const trReport = $derived(part?.part ? partTr : live.tr101290[st.id]?.[source === 'out' ? OUT_SIDE : source]);
+  const trInput = $derived(part?.part || source === 'out' ? null : source);
+  const trQuery = $derived(part?.part ? partQuery(part) : trInput === null ? '' : `?input=${encodeURIComponent(trInput)}`);
 
   type View = 'analysis' | 'log' | 'debug';
   const viewItems = $derived<{ key: View; label: string }[]>([
@@ -173,6 +187,8 @@
         <div class="fs-kv"><dt>Sync errors</dt><dd class:bad={analyzer.sync_errors > 0}>{int(analyzer.sync_errors)}</dd></div>
         <div class="fs-kv"><dt>TEI</dt><dd class:bad={analyzer.tei_errors > 0}>{int(analyzer.tei_errors)}</dd></div>
       </dl>
+
+      <Tr101290Panel report={trReport} streamId={st.id} input={trInput} query={trQuery} />
 
       <section class="blk" aria-label="PIDs">
         <h3>PIDs <span class="n num">{int(analyzer.pids.length)}</span></h3>

@@ -5661,6 +5661,8 @@ export type ServerMessage = (Hello & {
   type: "stream.detail";
 }) | (StreamPsi & {
   type: "stream.psi";
+}) | (StreamTr101290 & {
+  type: "stream.tr101290";
 }) | (MuxesSnapshot & {
   type: "multiplexes.snapshot";
 }) | (MuxesUpdate & {
@@ -6544,6 +6546,17 @@ export interface StreamStatus {
   warnings: string[];
 }
 
+/** WebSocket `stream.tr101290`: the TR 101 290 report of one side of a stream changed (topic
+ * `stream:<id>`). */
+export interface StreamTr101290 {
+  /** The input; absent for the outgoing stream. */
+  input?: string | null;
+  /** The report; absent when it was cleared (input stopped, stream gone). */
+  report?: Tr101290Report | null;
+  /** Stream id. */
+  stream: string;
+}
+
 /** The transcoding of a stream that is transcoded inline, in its row of `GET /streams`. */
 export interface StreamTranscodeBadge {
   /** The GPU it runs on. */
@@ -6863,6 +6876,81 @@ export interface TotInfo {
   /** Descriptors (local time offsets). */
   descriptors: DescriptorInfo[];
 }
+
+/** One TR 101 290 indicator. */
+export interface Tr101290Indicator {
+  /** Errors since the counters started. */
+  count: number;
+  /** What it means, in one line. */
+  description: string;
+  /** First error, Unix milliseconds. */
+  first_ms?: number | null;
+  /** The indicator this one is part of (`PCR_error`, `NIT_error`, `SDT_error`, `EIT_error`). */
+  group?: string | null;
+  /** Errors in the last 15 minutes (1 min resolution). */
+  last_15m: number;
+  /** Errors in the last hour (1 min resolution). */
+  last_1h: number;
+  /** Errors in the last minute (15 s resolution). */
+  last_1m: number;
+  /** Last error, Unix milliseconds. */
+  last_ms?: number | null;
+  /** Official name (`PAT_error_2`, `PCR_accuracy_error`, ...). */
+  name: string;
+  /** Section number in TR 101 290 (`1.3.a`, `2.4`, ...). */
+  number: string;
+  /** Priority 1, 2 or 3. */
+  priority: number;
+  /** Current state. */
+  status: Tr101290Status;
+}
+
+/** The totals of one priority. */
+export interface Tr101290Priority {
+  /** Errors since the counters started. */
+  count: number;
+  /** An indicator of this priority is in error now. */
+  error: boolean;
+  /** Errors in the last minute. */
+  last_1m: number;
+  /** 1, 2 or 3. */
+  priority: number;
+}
+
+/** The TR 101 290 report of one analyzer. */
+export interface Tr101290Report {
+  /** The TS looked like constant bit rate in the last second (null packets, steady rate). */
+  constant_bitrate: boolean;
+  /** Every indicator, priority 1 first. */
+  indicators: Tr101290Indicator[];
+  /** Referenced PIDs that are missing now (at most 32). */
+  missing_pids: number[];
+  /** Largest PCR inaccuracy estimate of the last second, nanoseconds (constant bit rate
+   * only). */
+  pcr_accuracy_max_ns?: number | null;
+  /** Totals per priority (1, 2, 3). */
+  priorities: Tr101290Priority[];
+  /** Changes whenever the content changes. */
+  revision: number;
+  /** When the counters started (analyzer start or the last reset), Unix milliseconds. */
+  since_ms: number;
+  /** PIDs present that nothing refers to (at most 32). */
+  unreferenced_pids: number[];
+}
+
+/** `GET /streams/{id}/tr101290[?input=<id>]`. */
+export interface Tr101290Response {
+  /** The input analyzed; absent for the outgoing stream. */
+  input?: string | null;
+  /** The report; absent until the analyzer closed its first second (or while the input
+   * does not run). */
+  report?: Tr101290Report | null;
+  /** Stream id. */
+  stream: string;
+}
+
+/** The current state of one indicator. */
+export type Tr101290Status = "ok" | "error" | "not_present" | "not_applicable";
 
 /** One profile of `GET /transcoding/profiles`. */
 export interface TranscodeProfileUsage {

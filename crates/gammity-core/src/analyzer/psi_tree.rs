@@ -190,6 +190,16 @@ impl SiTracker {
 
     /// Feeds one packet; returns true when the tree changed. Other PIDs are ignored.
     pub fn push(&mut self, packet: &TsPacket<'_>) -> bool {
+        self.push_observed(packet, |_, _| {})
+    }
+
+    /// [`Self::push`], showing every complete section to `observe` (with its PID) before it
+    /// is used: whatever its table id, CRC or version.
+    pub fn push_observed<F: FnMut(u16, &[u8])>(
+        &mut self,
+        packet: &TsPacket<'_>,
+        mut observe: F,
+    ) -> bool {
         let pid = packet.pid();
         let which = match pid {
             p if p == self.nit_pid => ASM_NIT,
@@ -212,6 +222,7 @@ impl SiTracker {
         };
         let mut changed = false;
         asm.push(packet, |section| {
+            observe(pid, section);
             changed |= on_section(which, section, sections, tot, time_unix, cap_logged);
         });
         changed

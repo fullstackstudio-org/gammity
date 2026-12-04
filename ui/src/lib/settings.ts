@@ -287,6 +287,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'How many days before the HTTPS certificate of a listener expires an alert goes out (once more when it has expired). 0 turns it off.',
             only: ['tls_expiry_days'],
           },
+          {
+            path: 'monitoring',
+            title: 'TR 101 290 alerts',
+            intro: 'How many TR 101 290 errors of a priority in one minute, on a stream or one of its inputs, send an alert. 0 turns it off; priority 3 is off by default because many IP streams carry no DVB service information.',
+            only: ['tr101290'],
+          },
           { path: 'monitoring', title: 'Dashboard link', intro: 'The address of this dashboard, put in alerts so a click opens the stream.', only: ['dashboard_url'], advanced: true, parent: 'Exporters' },
         ],
       },
