@@ -7,8 +7,53 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Update every member of a cluster before you use per-node sharing or policies** (a node's `sync`, `own`, `dvr` and
+  `transcoding`; they need cluster protocol 1.2). The controller refuses to introduce or change them while a member may
+  be older, but it does not keep a node from joining: **a 0.8.0 node that joins after `own` is set shows as out of
+  sync** until it is updated.
+- **A node policy that names a transcoding profile a member lacks makes that member's config invalid**, the same as a
+  shared stream that names a missing profile: that member shows as out of sync until the profile is shared or added
+  there. Share the profile first.
+- **The DVR fallback default is now `proxy`** instead of `redirect`: a node answers catch-up of a recording it does
+  not hold by fetching it through the cluster link, no `play_url` needed. A cluster that leaves `dvr_fallback` out
+  changes behaviour; set `cluster.dvr_fallback: "redirect"` to keep the old behaviour (see Changed).
+- **The Cluster, Link and All servers pages are gone**: everything they held is on **Nodes**, and their old addresses
+  open it. Configs written the old way keep working unchanged.
+
 ### Added
 
+- **Nodes: one way to add another gammity server**, with its own docs page ([docs/nodes.md](docs/nodes.md)). A node is
+  a server and what it is to this one: `upstream` (this server pulls from it), `downstream` (it pulls from this
+  server), `neighbor` (a member of this server's cluster) or `managed` (only opened from this dashboard). In the config
+  it is one list, `nodes[]`, with a `relation` per entry; the entries are the same fields as `link.upstreams`,
+  `link.peers`, `cluster.nodes` and `ui.servers`, resolved into those lists when the config loads, so the link, the
+  election, the scheduler, the balancer, maintenance and join codes work as before. An upstream can carry `take` (the
+  channels it takes by itself, with failover upstreams: one mirror rule `_node_<id>`, so ids that start with an
+  underscore are reserved for mirror rules) and a `mirror` ceiling; any upstream, downstream or neighbor can carry
+  `manage { url, token, name }` to be opened from this dashboard too. The dashboard has one rail item, **Nodes**: a list
+  with relation, state in words, address and live facts, a four-step **Add node** wizard (what is it, connect with a
+  code or address, what is shared, check), and a page per node with Connection, Dashboard access, Sharing, Recording,
+  Transcoding and what flows now. New API: `GET /api/v1/nodes`, `GET /api/v1/nodes/{id}`, `POST /api/v1/nodes/codes`,
+  `join`, `cluster`, `test`, `rotate` and `convert`, and the WebSocket topic `nodes`; every older route keeps its shape.
+- **The older spelling stays and converts in one reviewed step**: `link.peers`, `link.upstreams`, `link.mirrors`,
+  `cluster.nodes` and `ui.servers` are accepted as before and nothing is rewritten on load. The Nodes page offers
+  **Convert** while entries are written that way (a diff, one config version, Undo), and
+  `gammity config convert-nodes [-c CONFIG] [--write]` does the same from the command line (the diff first; `--write`
+  keeps a `.bak`). Before it writes, gammity checks that the converted config resolves to the same peers, upstreams,
+  mirror rules, cluster nodes and dashboard servers. After conversion the file has a `nodes` key and does not load in an
+  older gammity: restore the version before the conversion to go back.
+- **What a node takes of the cluster, per component**: the cluster-wide `sync`, a group's `sync` and now the `sync` of
+  a node (a neighbor) decide, in that order, what a server takes: its channels and multiplexes (all, a selection by id,
+  category or tag, or none), its transcoders, parts it keeps local (`local`), and fields of the shared channels it keeps
+  for itself (`own`: `inputs`, `outputs`, `dvr`, `transcode`, `epg`, also as a default in `cluster.sync` and
+  `groups[].sync`). A node can only take less than is shared. A channel a node no longer takes is removed from that node
+  when its copy is the shared one (the fields the node keeps for itself aside); its own inputs go with it, and one config
+  version (or Undo) brings both back. Only the controller changes it. The node page lists every component with its value,
+  where it comes from and **Overridden, Reset**; a new neighbor starts with guide sources and transcoding profiles
+  shared and with channels and recording at **None, choose**. Needs cluster protocol 1.2 on every member. See
+  [docs/nodes.md](docs/nodes.md#sharing-and-inheritance).
 - **Hooks: your own code at fixed points, without forking**, with a page per hook ([docs/hooks.md](docs/hooks.md)). A hook is an HTTP endpoint that gammity calls with a signed, versioned JSON request (`X-Gammity-Hook`, `X-Gammity-Hook-Version`, `X-Gammity-Delivery` and, with a `secret`, `X-Gammity-Signature`: HMAC-SHA256 over `<t>.<body>`), with a time-out, a limit on parallel calls and a circuit breaker per endpoint. Never on the packet path. Endpoints live in `hooks.endpoints` and apply live. Three new hook points:
   - **`input.resolve`** ([docs](docs/hooks-input-resolve.md)): `inputs[].resolve` on `http`, `hls` and `rtsp` inputs and on `rtmp` and `srt` inputs in caller mode asks the hook for the address and credentials (a signed CDN URL, an SRT passphrase from a vault) on every connect and when the address was refused, and an HLS input refreshes it before it expires. Answers are cached by `ttl_s` or `cache_s`, an old answer is used while the hook fails (`max_stale_s`), then `on_error` (`fail` or the configured address) decides. The answer is checked (scheme per type, `allowed_hosts`, no loopback or link-local addresses unless listed, DNS answers included); `GET /streams/{id}/status` shows `resolve` per input.
   - **`config.validate`** ([docs](docs/hooks-config-validate.md)): validators are asked about every change through the API or the dashboard (and dry runs) after the built-in checks, and may refuse it with problems that show up in the usual `422`; `on_error` is `allow` or `deny`. The config file, startup, reload and shared cluster config never ask validators.
@@ -40,8 +85,12 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
-- Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of
-  redirecting; set `cluster.dvr_fallback: "redirect"` to keep the old behaviour. While the setting is left out, an
+- **The Cluster, Link and All servers pages of the dashboard are replaced by Nodes.** `#/cluster`, `#/cluster/link`,
+  `#/cluster/nodes` and `#/servers` open the Nodes list and `#/cluster/<tab>` the same tab under `#/nodes/<tab>`; the
+  Link & cluster block of Settings keeps the link id, the advertised address, SRT and the cluster form and links to
+  Nodes for the servers. No API route, config key, CLI command, metric or event was renamed or removed.
+- **Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of
+  redirecting.** Set `cluster.dvr_fallback: "redirect"` to keep the old behaviour. While the setting is left out, an
   archive with `dvr.encryption` is still redirected (the relay is clear). `GET /api/v1/config/changed-defaults`
   (System, Defaults) lists the setting for a cluster config that leaves it out.
 - **Config files with `hooks`, `resolve` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.

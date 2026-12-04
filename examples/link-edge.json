@@ -7,22 +7,22 @@
       { "bind": "0.0.0.0:8100", "roles": ["play"] }
     ]
   },
-  "link": {
-    "upstreams": [
-      {
-        "id": "origin-ams",
-        "url": "https://origin-ams.example.net:8443",
-        "peer": "edge-1",
-        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}"
-      },
-      {
-        "id": "origin-fra",
-        "url": "https://origin-fra.example.net:8443",
-        "peer": "edge-1",
-        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_FRA}"
-      }
-    ]
-  },
+  "nodes": [
+    {
+      "id": "origin-ams",
+      "relation": "upstream",
+      "url": "https://origin-ams.example.net:8443",
+      "peer": "edge-1",
+      "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}"
+    },
+    {
+      "id": "origin-fra",
+      "relation": "upstream",
+      "url": "https://origin-fra.example.net:8443",
+      "peer": "edge-1",
+      "key": "${env:GAMMITY_LINK_KEY_ORIGIN_FRA}"
+    }
+  ],
   "streams": [
     {
       "id": "ch1",

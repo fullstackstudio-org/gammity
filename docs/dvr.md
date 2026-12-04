@@ -405,9 +405,9 @@ archive holds the most of the retention window and shows its state per node in `
 [cluster.md](cluster.md#dvr-replication-between-nodes).
 
 Also in a cluster, a request for a range this node's archive lacks and another node holds is answered through that
-node: `cluster.dvr_fallback` (or the node's own `dvr.fallback`) is `proxy` (the default since 0.8.1: this node
+node: `cluster.dvr_fallback` (or the node's own `dvr.fallback`) is `proxy` (the default since 0.8.2: this node
 authorises the viewer and plays the other node's answer through the cluster link), `redirect` (`302` to the node's
-`play_url`, same path and query, marked `_r=1` so it is never redirected again; the default before 0.8.1) or `off`
+`play_url`, same path and query, marked `_r=1` so it is never redirected again; the default before 0.8.2) or `off`
 (`404`). While the setting is left out, an encrypted archive (`dvr.encryption`) is redirected, because the relay is
 clear. A stream with `dvr: { "enabled": false }` is a delivery node for the catch-up of the nodes that record it;
 `programme-{unix}` and the programmes list count their ranges as recorded. See
@@ -416,7 +416,8 @@ clear. A stream with `dvr: { "enabled": false }` is a delivery node for the catc
 Each node of a cluster can also have a DVR policy (`cluster.nodes[].dvr`): which channels it records
 (`record`), the most hours it keeps (`retention_h`, a ceiling over the streams' own retention), whether it exchanges
 archive data with other nodes (`storage_sync`) and its own `fallback`. A channel a node does not record is served
-there through the fallback. See [cluster.md](cluster.md#dvr-policy-per-node).
+there through the fallback. In the dashboard it is the **Recording on this server** section of the node page; see
+[nodes.md](nodes.md#dvr-per-server) and [cluster.md](cluster.md#dvr-policy-per-node).
 
 ### Access
 

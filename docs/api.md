@@ -1743,6 +1743,9 @@ opened from this dashboard). The list is built from the config (the `nodes` list
 is in any answer, and addresses lose their credentials. The older routes (`/link`, `/cluster`, `/servers`, pairing)
 keep their shape.
 
+The concepts behind these routes (relations, sharing, DVR and transcoding per server, dashboard access, the older
+spelling) are on [nodes.md](nodes.md).
+
 `GET /api/v1/nodes` (any dashboard role)
 
 ```json
@@ -2458,7 +2461,7 @@ that one service (a short gap on it). The plan (`POST /streams/{id}/plan?action=
 after) shows all of this as one `rename` item: severity `local`, or `wide` when other streams or multiplexes refer
 to the stream, with the old and new URLs, the referring channels and the changed `fields`.
 
-**Other servers follow.** Servers that pull the stream over the gammity link (link peers and the other nodes of a
+**Other servers follow.** Servers that pull the stream over the gammity link (downstream nodes, that is link peers, and the other nodes of a
 cluster) change their own references to the new id by themselves, and the old id keeps reaching the renamed stream
 for them until they have (at most 24 hours); see [link.md](link.md#renaming-a-stream). The plan names them in
 `link_followers` (`server`, `kind` as `peer`/`node`, `state`: `follows` in the plan before, `pending` in the `plan`

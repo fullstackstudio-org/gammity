@@ -1,5 +1,11 @@
 # The gammity link
 
+> [!NOTE]
+> In the dashboard the link is managed under **Nodes**: an *upstream* is a server this one pulls from, a *downstream*
+> is a server that pulls from this one (what this page calls a peer). This page explains how the link works; for adding
+> servers, choosing what they may take and seeing what flows, start at [nodes.md](nodes.md). In the config both
+> `nodes[]` and the older `link.peers` and `link.upstreams` are accepted, and they mean the same.
+
 The gammity link is a signed, read-only server-to-server protocol under `/link/v1/`. One gammity (the
 *publisher*) offers streams; another gammity (the *subscriber*) pulls them. It works without a cluster: origin and
 edge, a backup site, or handing channels to another operator.
@@ -224,12 +230,12 @@ cluster signature. A link key is accepted nowhere else: not on `/api/v1`, not as
 
 ## Pairing with a join code
 
-Nobody types or copies a link key. On the publisher (A), **Add peer** on the Link page (or
+Nobody types or copies a link key. On the publisher (A), **Add node, Downstream** on the Nodes page (or
 `POST /api/v1/link/join-codes { "url"?, "peer_id"?, "streams"?, "share"?, "expires_in_s"?, "allow_insecure"? }`, where
 `url` is A's link listener as the other server reaches it; left out, `link.advertise` is used, else the address
 derived from the listeners) makes a one-time join code for the new peer id with the grant it will get.
 `link.advertise` (for example `"https://origin.example:8443"`) is the address the dashboard remembers for these codes:
-Add peer saves the address you chose there, so it is the same next time and on every browser. Empty, it stands for an
+Add node saves the address you chose there, so it is the same next time and on every browser. Empty, it stands for an
 address gammity derives: the `url` of this node in `cluster.nodes` when there is a cluster, else the first listener
 with the `link` role whose address is not loopback (a listener on `0.0.0.0` or `[::]` takes the first address of an
 interface that is up, physical interfaces before Docker and VPN bridges), with `https` when that listener has TLS and
@@ -239,7 +245,7 @@ link listener on that port, and an expiry (15 minutes by default). It is shown o
 single use and revocable (`GET /api/v1/pairing/codes`, `DELETE /api/v1/pairing/codes/{id}`), audit-logged, never
 logged.
 
-On the subscriber (B), **Connect with a code** (or `POST /api/v1/link/join { "code", "upstream_id"?, "allow_insecure"? }`)
+On the subscriber (B), **Add node, Upstream** with the code (or `POST /api/v1/link/join { "code", "upstream_id"?, "allow_insecure"? }`)
 connects to A, accepts only the certificate of the code's fingerprint (`fingerprint_mismatch` otherwise, nothing is
 sent), and redeems the code at `POST /pair/v1/link` on A's link listener. A generates the key (256 random bits), adds
 the peer with the grant of the code, and answers with the key and its link id over that pinned connection; B adds A as
@@ -301,20 +307,24 @@ Keys from `${env:NAME}` are rotated by hand:
 
 ## The link in the dashboard
 
-The Link view is on the **Cluster** page (tab Link, `#/cluster/link`) and in **Settings, Link & cluster** (above the
-form of the link id and the cluster); it is one view, so use whichever is closer. A server that shares and pulls
-nothing has no Cluster item in the rail yet: start in Settings. Observers see everything and have no controls; every
-change is reviewed (the diff of the link section and what saving does to the streams) and written with the revision
-the review was opened at, so a change made by someone else in the meantime asks for a new review instead of being
-overwritten.
+The link is shown on the **Nodes** page ([nodes.md](nodes.md)): a server that pulls from this one is a *downstream* node,
+a server this one pulls from an *upstream* node, and the page of each node has what this section used to list. The
+older addresses (`#/cluster/link`) open the Nodes page. Observers see everything and have no controls; every change is
+reviewed (the diff of the config and what saving does to the streams) and written with the revision the review was
+opened at, so a change made by someone else in the meantime asks for a new review instead of being overwritten.
 
-- **Peers**: per peer its state (off, key unusable, not pulling, pulling n streams), which streams it may see, what it
-  may read, its pulls (stream, transport, bit rate, since; **Disconnect** ends one, the peer may pull again) and the
-  bytes sent. Add, edit, test, turn off and remove.
-- **Upstreams**: per upstream its state in words (`Connected`, `Connecting`, `Key refused`, `Incompatible version`,
+<!-- screenshot: nodes-downstream-page -->
+
+- **A downstream** (a peer): its state (off, key unusable, not pulling, pulling n streams), which channels it may see,
+  what it may read, its pulls (stream, transport, bit rate, since; **Disconnect** ends one, the peer may pull again)
+  and the bytes sent. Add, edit, test, rotate the key, turn off and remove are on its page.
+- **An upstream**: its state in words (`Connected`, `Connecting`, `Key refused`, `Incompatible version`,
   `Unreachable`) with the reason of the last failure under it and the hint about clocks that differ, the address, the
-  version and clock of the other server, what it lets this server read, and the streams pulled from it.
-- **Mirror rules** with the number of streams each derives now, and the warnings of the derivation.
+  version and clock of the other server, what it lets this server read, the channels pulled from it, and the
+  **Channels taken automatically** rule (the mirror rule of that upstream, see below).
+- **Mirror rules** with the number of streams each derives now, and the warnings of the derivation, are on the page of
+  the upstream they take from. A rule that names several upstreams or applies to other nodes of a cluster is under
+  **More rules** there.
 - **Streams pulled over the link**: every `gammity` input with its provider (and the servers the stream passed
   through), the other providers and what each is worth, the reason a pull is not running, its bit rate, and what the
   upstream does not share (for example "Preview not shared by the upstream").
@@ -322,8 +332,11 @@ overwritten.
   ("Copy"), and for a copy its state (`Starting`, `Catching up`, `Up to date`, `Not shared by the upstream`, `Upstream
   unavailable`, `Error`), how far it is behind (to the second) and how many bytes are still to copy.
 
-State arrives over the WebSocket topic `link` (the whole state on every message, latest wins); the lists are the
-entries of the config.
+The link id, the address other servers reach this one at and the SRT settings are in **Settings, Link & cluster**,
+which links to Nodes for the rest.
+
+State arrives over the WebSocket topic `link` (the whole state on every message, latest wins) and, for the Nodes list,
+`nodes`; the lists are the entries of the config.
 
 On a stream page, an input of type `gammity` shows its pull next to its settings (state and reason, provider, the
 service and tracks the upstream describes, "upstream: keyframes every 2 s, segments 6 s, on demand", what is not
@@ -333,7 +346,7 @@ over from the link (the whole stream of a mirror rule, or a guide, preview, arch
 
 ### Keys in the dashboard
 
-The usual way is a join code (**Add peer**, **Connect with a code**), above. A key entered by hand in a drawer is made by
+The usual way is a join code (**Add node**), above. A key entered by hand in a drawer is made by
 the server (**Generate key**: `POST /api/v1/secrets/generate`, 256 random bits), shown
 once in the drawer and once more in the **hand-over** after saving, and written to the config like any other value.
 It is never shown again: the review dialog shows a new key as "(new key)", and everything read back from the server
@@ -347,21 +360,22 @@ the other side; see [Rotating a peer's key](#rotating-a-peers-key).
 *Origin* is the server that has the streams, *edge* the one that pulls them. The origin needs a listener with the
 `link` role (see [A minimal publisher](#a-minimal-publisher)).
 
-1. **On the origin**: Settings, Link & cluster, set the **link id** (for example `origin`), then **Add a peer**. Give it
-   an id (`edge-1`), click **Generate key**, pick the streams it may see (streams with a link output, all, or a
-   selection) and **Save** (review, then confirm).
-2. **Give the details to the edge**: the hand-over opens. Copy the key now, and the address of the origin's link
-   listener (the field is filled with the address of this dashboard: change it to the link address, for example
-   `https://origin.example.com:8443`).
-3. **On the edge**: Settings, Link & cluster, **Add an upstream**. Name it `origin`, paste the address, your peer id
-   (`edge-1`) and the key, and press **Save & test**: the review, the save, then a test that says whether the origin
-   answers, which version it runs, how far its clock is off and how many streams it shows this server.
+1. **On the origin**: Settings, Link & cluster, set the **link id** (for example `origin`). Then Nodes, **Add node,
+   Downstream**: pick the channels the edge may see (those with a link output, a selection, all) and what it may read.
+2. **Give the code to the edge**: the last step of the wizard shows the join code once, with the address of the
+   origin's link listener (filled in from `link.advertise` or the listeners; change it when the edge reaches the origin
+   elsewhere). Copy it.
+3. **On the edge**: Nodes, **Add node, Upstream**, paste the code. The wizard pins the certificate, redeems the code
+   and saves the upstream; the node page shows the result of a test: whether the origin answers, which version it runs,
+   how far its clock is off and how many streams it shows this server. (No network path for a code? Enter the address,
+   the peer id and the key by hand under More options.)
 4. **Pick the stream**: make a stream (Streams, New stream, **Other gammity servers**), or open an existing stream's
-   inputs and add an input of type Gammity link: pick the upstream and search the stream in its catalogue. Or add a
-   **mirror rule** to take over every stream the origin offers.
+   inputs and add an input of type Gammity link: pick the upstream and search the stream in its catalogue. Or give the
+   upstream **Channels taken automatically** (All, or a selection) to take over every stream the origin offers.
 5. **See it arrive**: the stream comes on air with the guide, the preview picture and the archive of the origin
-   (marked **from link**, read-only), the Cluster page shows the pull on both servers (the edge's input and the
-   origin's peer with its pull and bit rate), and an archive kept as a copy shows how far behind it is.
+   (marked **from link**, read-only), the Nodes page shows the pull on both servers (the edge's upstream with its
+   channels, the origin's downstream with its pull and bit rate), and an archive kept as a copy shows how far behind it
+   is.
 
 ## What a peer learns: the descriptor
 
@@ -1246,6 +1260,19 @@ An edge that serves everything an origin offers it needs one rule instead of one
     ]
   }
 }
+```
+
+With nodes the usual case is one upstream with a `take` instead of a separate rule: `take` on the upstream node has
+`streams` (`"all"` or a selection), `exclude`, `failover` (the further upstreams, best first), `outputs`, `play`, `dvr`,
+`on_demand`, `mirror`, `filter` and `enabled`, and resolves into one rule with the id `_node_<id>` (ids that start with an
+underscore are reserved for that). The node's `mirror` is a ceiling over what any stream takes over from that upstream.
+See [nodes.md](nodes.md). A rule that is written by hand stays valid for what one `take` cannot say.
+
+```json
+{ "id": "origin-ams", "relation": "upstream", "url": "https://origin-ams.example.net:8443", "peer": "edge-1",
+  "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}",
+  "take": { "streams": { "categories": ["tv", "news"] }, "exclude": { "tags": ["internal"] },
+            "failover": ["origin-fra"], "on_demand": { "idle_timeout_s": 60 } } }
 ```
 
 For every stream in the catalogue of the upstreams in `from` that matches, the server derives a stream with the same

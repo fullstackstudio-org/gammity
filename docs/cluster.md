@@ -9,6 +9,12 @@ controller.
 
 Without a `cluster` section gammity is a single server and none of this runs.
 
+> [!NOTE]
+> In the dashboard a cluster is managed under **Nodes**: its members are *neighbor* nodes, and what they take of the
+> shared configuration, what they record and how they transcode is set per node. This page explains how the cluster
+> works; for adding servers and per-node choices start at [nodes.md](nodes.md). The members can be written as `nodes[]`
+> entries with `relation: "neighbor"` or, as in the examples on this page, as `cluster.nodes`; both mean the same.
+
 ## A minimal cluster
 
 Every node has the same `nodes` and `groups`, its own `id`, and the same secret. Three nodes on a private network:
@@ -74,7 +80,10 @@ A node (`nodes[]`):
 | `roles` | What the node may do: `controller`, `ingest`, `transcode`, `dvr`, `origin`, `deliver`, `balancer`. |
 | `zone` | A location label (site, data centre). |
 | `capacity` | Declared limits: `cpu` (cores), `mbps_in`, `mbps_out`, `sessions`, `dvr_gb`. What is not declared is probed (CPU cores, tuners, the link speed of the network interface for `mbps_in` and `mbps_out`, see [Bandwidth per node](#bandwidth-per-node)) or unlimited. |
+| `sync` | What the node takes of the shared configuration, see [What one node takes of it](#what-one-node-takes-of-it). Controller-managed. |
 | `dvr` | The node's DVR policy: `record`, `retention_h`, `storage_sync`, `fallback`; see [DVR policy per node](#dvr-policy-per-node). Controller-managed. |
+| `transcoding` | Lighter settings of shared transcode profiles on this node, see [Transcoding per node](#transcoding-per-node). Controller-managed. |
+| `manage` | `{ url, token, name }`: also open this node's dashboard from here, see [nodes.md](nodes.md#dashboard-access). |
 
 A group (`groups[]`) has an `id`, its member `nodes` and the `roles` it shares; every member must hold each of
 those roles. A node may be in several groups.
@@ -182,7 +191,7 @@ environment or a secrets store (`${env:NAME}`), never in a repository. It never 
 
 ### Adding a node with a join code
 
-Nobody copies the cluster secret. On a member (A), **Add node** on the Cluster page (or
+Nobody copies the cluster secret. On a member (A), **Add node, Neighbor** on the Nodes page (or
 `POST /api/v1/cluster/join-codes { "node_id"?, "roles"?, "zone"?, "expires_in_s"?, "allow_insecure"?, "url"? }`) makes a
 one-time **join code** for the new node's id: a random token (160 bits), A's cluster address (this node's `url` in
 `cluster.nodes`, or the optional `url` of the request when the new node reaches A elsewhere, for example over a separate
@@ -192,7 +201,7 @@ of the certificate A's cluster listener presents, and an expiry (15 minutes by d
 once, can be revoked (`DELETE /api/v1/pairing/codes/{id}`, listed by `GET /api/v1/pairing/codes`), and making, using,
 refusing and revoking it are in the audit log. Codes are never logged.
 
-On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Connect with a code**
+On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Add node, Neighbor, Join its cluster with a code**
 (or `POST /api/v1/cluster/join { "code", "url", "play_url"?, "api_url"?, "allow_insecure"? }`, where `url` is B's own
 cluster address) connects to A over TLS and accepts **only** the certificate of the fingerprint in the code: another
 certificate stops the join before anything is sent (`fingerprint_mismatch`). B sends the token and its address; A
@@ -234,7 +243,7 @@ A node on 0.8.0 can still join: it gets the cluster section without the fields i
 ### Rotating the cluster key
 
 Nobody rotates the cluster key by hand: gammity does it by itself, and the dashboard shows only one line (Cluster,
-Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
+Nodes, Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
 with **Rotate now** for when you think the key leaked.
 
 **Who and when.** The *rotator* is the controller (in a cluster without controller candidates, such as a hot-standby
@@ -632,6 +641,16 @@ pair is not part of this release); a single candidate already works as a majorit
 `GET /api/v1/cluster/shared` (admins) shows the sync state of this node, the revision it applied with the manifest
 and the documents (secrets redacted), and per node the shared parts and the scope they come from (`*` for the whole
 cluster, else the group).
+
+### What one node takes of it
+
+A node can take less than its cluster and groups share: `sync` on the node (the `sync` of a neighbor in `nodes[]`)
+narrows the shared channels, multiplexes and transcoders to `"none"` or a selection by id, category or tag, keeps
+parts local (`local`) and keeps fields of the shared channels for itself (`own`: `inputs`, `outputs`, `dvr`,
+`transcode`, `epg`; also valid in `cluster.sync` and `groups[].sync`, as the default of every node). A node can never
+take more than is shared. Like a node's `dvr` and `transcoding` it is written by the controller into every node's file
+and needs cluster protocol 1.2 on every node. The choices, how a narrowed-away channel leaves a node and what the
+dashboard shows are on [nodes.md](nodes.md#sharing-and-inheritance).
 
 ## Placement and the scheduler
 
@@ -1681,14 +1700,16 @@ does not matter.
 
 ## The dashboard
 
-The Cluster page of the dashboard (`#/cluster`) shows the whole cluster from the node the browser talks to. It reads
+The cluster views are tabs of the **Nodes** page (`#/nodes`, with the tabs below when the config has a `cluster`; the
+older addresses `#/cluster/<tab>` open the same tab). The page shows the whole cluster from the node the browser
+talks to. It reads
 one WebSocket topic, `cluster` (`cluster.snapshot` after subscribing, then `cluster.update` once per second while
 something changed; latest wins, a dropped message is replaced by the next), whose message holds the answers of
 `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer`. No browser-to-peer call is made and no node
 asks another for the page: what a node shows is the view it has (so a node that is cut off shows the others as down,
 and an observer sees exactly the same, read only). The tabs, with a cluster configured:
 
-- **Nodes**: state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
+- **Nodes**: the list of every other server, with the cluster's neighbors in it ([nodes.md](nodes.md)): state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
   outgoing bandwidth (`Out 3.2 / 10 Gbit/s`) and viewer sessions (against the declared or detected capacity; without
   a capacity only the number), GPUs with
   their sessions and memory and a mark when one is degraded, clock skew (red above 5 s), the shared-config state
@@ -1719,10 +1740,12 @@ and an observer sees exactly the same, read only). The tabs, with a cluster conf
   copy, the holes of a repair, and the time held.
 - **Balancer**: per node the status, load, weight and share of the viewers, the redirect counters per reason and the
   last decisions (see [The balancer](#the-balancer)).
-- **Link**: peers, upstreams and mirror rules (see [the link](link.md)); **Shared configuration**: what the nodes take
-  from the controller; **Settings**: the `cluster` section (nodes, groups, scheduler, balancer, standby, the rest
+- **Shared configuration**: what the cluster shares, as the defaults per component, and what each node takes of it
+  (the per-node choices are on the page of the node, see [nodes.md](nodes.md#sharing-and-inheritance));
+  **Settings**: the `cluster` section (groups, scheduler, balancer, standby, the catch-up fallback, the rest
   under Advanced) as the usual schema-driven form with a review before saving. The same keys are also in Settings,
-  Link & cluster.
+  Link & cluster. The link (peers, upstreams, mirror rules) is no tab of its own: its servers are nodes on the list
+  ([the link](link.md)).
 
 Placement is edited where the thing lives. On a stream (Overview, when a cluster is configured) and in a transcoder's
 settings the **Placement** form has group pickers (only groups that share the role the stage needs) with a capacity
