@@ -86,8 +86,10 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
         .build()
         .context("cannot build tokio runtime")?;
     let result = runtime.block_on(serve(store, log, logs));
-    // Do not wait for blocking tasks (a reload in progress): shutdown must stay fast.
-    runtime.shutdown_background();
+    // Wait briefly, bounded, so worker threads finish dropping their tasks (SRT sockets close
+    // through libsrt) before `exit()` destroys libsrt's static state; a blocking task such as a
+    // reload in progress is not waited for beyond that, so shutdown stays fast.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     tracing::info!("stopped");
     result
 }
