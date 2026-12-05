@@ -607,8 +607,9 @@ static THREAD: OnceLock<Result<(), String>> = OnceLock::new();
 static THREAD_START: Once = Once::new();
 /// The epoll thread's `pthread_t`, so the exit hook never waits for itself. Not a Rust
 /// `ThreadId`: `std::thread::current()` panics in an exit handler once the exiting thread's
-/// thread-locals are gone.
-static THREAD_ID: OnceLock<libc::pthread_t> = OnceLock::new();
+/// thread-locals are gone. Kept as an integer: `pthread_t` is a pointer on musl, which a
+/// static cannot hold.
+static THREAD_ID: OnceLock<usize> = OnceLock::new();
 /// True from just before the epoll thread is spawned (false again if spawning fails).
 static SPAWNED: AtomicBool = AtomicBool::new(false);
 /// Set by the exit hook: the epoll thread makes no further libsrt call.
@@ -627,7 +628,8 @@ extern "C" fn stop_before_libsrt_exit() {
     STOPPING.store(true, Ordering::SeqCst);
     if let Some(&epoll_thread) = THREAD_ID.get() {
         // SAFETY: `pthread_self` has no preconditions; `pthread_equal` compares two ids.
-        let on_epoll_thread = unsafe { libc::pthread_equal(epoll_thread, libc::pthread_self()) };
+        let on_epoll_thread =
+            unsafe { libc::pthread_equal(epoll_thread as libc::pthread_t, libc::pthread_self()) };
         if on_epoll_thread != 0 {
             return;
         }
@@ -660,7 +662,7 @@ pub(crate) fn runtime() -> Result<&'static Runtime, String> {
             .name("gammity-srt".into())
             .spawn(move || {
                 // SAFETY: `pthread_self` has no preconditions.
-                let _ = THREAD_ID.set(unsafe { libc::pthread_self() });
+                let _ = THREAD_ID.set(unsafe { libc::pthread_self() } as usize);
                 rt.run();
                 *lock(&STOPPED) = true;
                 STOPPED_CV.notify_all();
