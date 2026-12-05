@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::defaults::{self as d, is_default};
+use super::hooks::AlertEnrich;
 use crate::secret::Secret;
 
 /// The `monitoring` section.
@@ -173,6 +174,23 @@ impl Exporter {
             Self::Pagerduty(e) => e.enabled,
             Self::Opsgenie(e) => e.enabled,
             Self::Zabbix(e) => e.enabled,
+        }
+    }
+
+    /// The `alert_enrich` binding of an alert exporter, if it has one.
+    #[must_use]
+    pub fn enrich(&self) -> Option<&AlertEnrich> {
+        match self {
+            Self::Webhook(e) => e.enrich.as_ref(),
+            Self::Slack(e) => e.enrich.as_ref(),
+            Self::Telegram(e) => e.enrich.as_ref(),
+            Self::Email(e) => e.enrich.as_ref(),
+            // Not offered on the incident and Teams exporters yet (they came after round 3).
+            Self::Teams(_)
+            | Self::Pagerduty(_)
+            | Self::Opsgenie(_)
+            | Self::Influxdb(_)
+            | Self::Zabbix(_) => None,
         }
     }
 
@@ -770,6 +788,13 @@ pub struct WebhookExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
     /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
     /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -864,6 +889,13 @@ pub struct SlackExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
     /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
     /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -950,6 +982,13 @@ pub struct TelegramExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
     /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
     /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1744,6 +1783,13 @@ pub struct EmailExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
     /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
     /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]

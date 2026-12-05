@@ -1667,7 +1667,15 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
         && (path == crate::cluster::balancer::PREFIX || path.starts_with("/lb/"))
         && crate::cluster::balancer::is_balancer(api)
     {
-        match crate::cluster::balancer::answer(api, &parts.method, &parts.uri, client) {
+        match crate::cluster::balancer::answer(
+            api,
+            &parts.method,
+            &parts.uri,
+            &parts.headers,
+            client,
+        )
+        .await
+        {
             crate::cluster::balancer::Answer::Respond(response) => return response,
             crate::cluster::balancer::Answer::Local { uri, fallback } => {
                 lb_uri = Some(uri);

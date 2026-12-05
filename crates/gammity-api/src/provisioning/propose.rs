@@ -57,8 +57,23 @@ pub(crate) enum FieldValue {
 }
 
 impl FieldValue {
+    /// The field of `fields` this value belongs to.
+    pub(crate) fn field(&self) -> ProvisionField {
+        match self {
+            Self::Name(_) => ProvisionField::Name,
+            Self::Category(_) => ProvisionField::Category,
+            Self::Logo(_) => ProvisionField::Logo,
+            Self::TvgId(_) => ProvisionField::TvgId,
+            Self::Description(_) => ProvisionField::Description,
+            Self::Tags(_) => ProvisionField::Tags,
+            Self::Inputs(_) => ProvisionField::Inputs,
+            Self::ServiceName(_) => ProvisionField::ServiceName,
+            Self::Provider(_) => ProvisionField::Provider,
+        }
+    }
+
     /// The path of the field in the stream.
-    fn path(&self) -> &'static str {
+    pub(crate) fn path(&self) -> &'static str {
         match self {
             Self::Name(_) => "name",
             Self::Category(_) => "category",
@@ -87,7 +102,7 @@ impl FieldValue {
     }
 
     /// Whether the stream already has this value.
-    fn is_set(&self, s: &Stream) -> bool {
+    pub(crate) fn is_set(&self, s: &Stream) -> bool {
         match self {
             Self::Name(v) => s.name.as_deref() == Some(v),
             Self::Category(v) => s.category.as_deref() == Some(v),
@@ -135,8 +150,17 @@ pub struct Proposal {
     /// Set when the whole run is refused and `items` is empty: an empty answer for a source
     /// that manages streams without `confirm_empty`, or a template that does not exist.
     pub error: Option<String>,
-    /// How many streams carry this source's marker.
+    /// How many streams carry this source's marker (a `metadata` source: how many streams
+    /// it covers).
     pub managed: usize,
+    /// The proposal of a `metadata` source: its items name streams by id (the `key` is the
+    /// stream id) and are `update` items only.
+    pub metadata: bool,
+    /// A `metadata` source: how many stream ids of the answer are not covered (no such
+    /// stream, or one the source does not cover). They are ignored.
+    pub unknown: usize,
+    /// The first of them.
+    pub first_unknown: Option<String>,
 }
 
 impl Proposal {
@@ -232,7 +256,7 @@ pub fn propose(config: &Config, source: &DiscoverSource, answer: &Answer) -> Pro
         if ignored.contains(channel.key.as_str()) {
             continue;
         }
-        let values = owned_values(channel, &fields);
+        let mut values = owned_values(channel, &fields);
         match find(&channel.key) {
             None => {
                 let id = free_id(&prefix, &channel.key, &used);
@@ -259,6 +283,10 @@ pub fn propose(config: &Config, source: &DiscoverSource, answer: &Answer) -> Pro
                 });
             }
             Some(stream) => {
+                // A field that a `metadata` source covering this stream owns is kept in step
+                // by that source, not by this one (this one only sets it on `add`).
+                let shadowed = super::metadata::owned_elsewhere(config, stream);
+                values.retain(|v| !shadowed.contains(&v.field()));
                 let returned = stream.provisioned.as_ref().is_some_and(|p| p.missing);
                 let values: Vec<FieldValue> =
                     values.into_iter().filter(|v| !v.is_set(stream)).collect();
@@ -346,7 +374,7 @@ pub fn propose(config: &Config, source: &DiscoverSource, answer: &Answer) -> Pro
 }
 
 /// The values of the owned fields that the channel carries.
-fn owned_values(channel: &Channel, fields: &[ProvisionField]) -> Vec<FieldValue> {
+pub(crate) fn owned_values(channel: &Channel, fields: &[ProvisionField]) -> Vec<FieldValue> {
     let mut out = Vec::new();
     for field in fields {
         let value = match field {
@@ -424,8 +452,13 @@ pub fn apply(draft: &mut Config, proposal: &Proposal, keys: Option<&[String]>) {
                 }
             }
             Action::Update | Action::Enable | Action::Disable => {
-                let Some(stream) = draft.streams.iter_mut().find(|s| of_channel(s, &item.key))
-                else {
+                // A `metadata` proposal names its streams by id.
+                let found = if proposal.metadata {
+                    draft.streams.iter_mut().find(|s| s.id == item.stream)
+                } else {
+                    draft.streams.iter_mut().find(|s| of_channel(s, &item.key))
+                };
+                let Some(stream) = found else {
                     continue;
                 };
                 for v in &item.values {

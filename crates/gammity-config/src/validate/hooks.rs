@@ -8,8 +8,8 @@ use super::{ID_RULE, URL_RULE, Validator, is_http_url, unknown_reference, valid_
 use crate::model::{
     Config, EpgSource, HookEndpoint, HookExec, Input, MAX_EXEC_ARG_LEN, MAX_EXEC_ARGS,
     MAX_EXEC_CONCURRENCY, MAX_EXEC_ENV, MAX_RESOLVE_PARAM_LEN, MAX_RESOLVE_PARAMS,
-    MAX_SESSION_BATCH, MAX_URL_CONCURRENCY, Output, RtmpMode, RtmpOutputMode, SessionEventsHook,
-    SessionHookEvent, SrtMode,
+    MAX_URL_CONCURRENCY, Output, RtmpMode, RtmpOutputMode, SessionEventsHook, SessionHookEvent,
+    SrtMode,
 };
 use crate::secret::Secret;
 
@@ -30,6 +30,16 @@ pub(super) enum Wanted {
     OutputResolve,
     /// A `source_discover` endpoint, for `provisioning.sources[].hook`.
     SourceDiscover,
+    /// An `input_select` endpoint, for `streams[].backup.select.hook`.
+    InputSelect,
+    /// A `play_redirect` endpoint, for `cluster.balancer.redirect.hook`.
+    PlayRedirect,
+    /// A `stream_metadata` endpoint, for `provisioning.sources[].hook` of a `metadata` source.
+    StreamMetadata,
+    /// A `scte35_decide` endpoint, for `streams[].processing.scte35.decide.hook`.
+    Scte35Decide,
+    /// An `alert_enrich` endpoint, for `monitoring.exporters[].enrich.hook`.
+    AlertEnrich,
 }
 
 impl Wanted {
@@ -39,6 +49,11 @@ impl Wanted {
             Self::EpgFetch => "epg_fetch",
             Self::OutputResolve => "output_resolve",
             Self::SourceDiscover => "source_discover",
+            Self::InputSelect => "input_select",
+            Self::PlayRedirect => "play_redirect",
+            Self::StreamMetadata => "stream_metadata",
+            Self::Scte35Decide => "scte35_decide",
+            Self::AlertEnrich => "alert_enrich",
         }
     }
 
@@ -48,6 +63,11 @@ impl Wanted {
             Self::EpgFetch => "an epg_fetch hook endpoint",
             Self::OutputResolve => "an output_resolve hook endpoint",
             Self::SourceDiscover => "a source_discover hook endpoint",
+            Self::InputSelect => "an input_select hook endpoint",
+            Self::PlayRedirect => "a play_redirect hook endpoint",
+            Self::StreamMetadata => "a stream_metadata hook endpoint",
+            Self::Scte35Decide => "a scte35_decide hook endpoint",
+            Self::AlertEnrich => "an alert_enrich hook endpoint",
         }
     }
 }
@@ -221,7 +241,7 @@ impl Validator {
                         0,
                         MAX_CACHE_S,
                     );
-                    self.allowed_hosts(&base, &e.allowed_hosts, false);
+                    self.allowed_hosts(&base, &e.allowed_hosts, None);
                 }
                 HookEndpoint::OutputResolve(e) => {
                     self.range(&format!("{base}.cache_s"), e.cache_s.into(), 0, MAX_CACHE_S);
@@ -231,11 +251,21 @@ impl Validator {
                         0,
                         MAX_CACHE_S,
                     );
-                    self.allowed_hosts(&base, &e.allowed_hosts, true);
+                    self.allowed_hosts(&base, &e.allowed_hosts, Some("the stream"));
                 }
                 HookEndpoint::SourceDiscover(e) => {
-                    self.allowed_hosts(&base, &e.allowed_hosts, false);
+                    self.allowed_hosts(&base, &e.allowed_hosts, None);
                 }
+                HookEndpoint::PlayRedirect(e) => {
+                    self.play_redirect(&base, e);
+                    self.allowed_hosts(&base, &e.allowed_hosts, Some("the viewer"));
+                }
+                HookEndpoint::AlertEnrich(e) => self.alert_enrich_endpoint(&base, e),
+                HookEndpoint::RecordDone(e) => self.record_done(&base, c, e),
+                HookEndpoint::ConfigChanged(e) => self.config_changed(&base, e),
+                HookEndpoint::InputSelect(_)
+                | HookEndpoint::StreamMetadata(_)
+                | HookEndpoint::Scte35Decide(_) => {}
                 HookEndpoint::SessionEvents(e) => self.session_events(&base, c, e),
                 HookEndpoint::ConfigValidate(e) => {
                     if e.on_error == crate::model::ValidateOnError::Deny {
@@ -253,14 +283,14 @@ impl Validator {
     }
 
     /// The `allowed_hosts` of an endpoint. `star_warns`: a lone `*` is accepted but warned
-    /// about (the hook could then send the stream anywhere).
-    fn allowed_hosts(&mut self, base: &str, hosts: &[String], star_warns: bool) {
+    /// about (the hook could then send what is named, the stream or the viewer, anywhere).
+    fn allowed_hosts(&mut self, base: &str, hosts: &[String], star_warns: Option<&str>) {
         for (k, host) in hosts.iter().enumerate() {
             let path = format!("{base}.allowed_hosts[{k}]");
-            if star_warns && host == "*" {
+            if let Some(what) = star_warns.filter(|_| host == "*") {
                 self.warn(
                     &path,
-                    "\"*\" allows every host: the hook can send the stream anywhere",
+                    format!("\"*\" allows every host: the hook can send {what} anywhere"),
                 );
             } else if !valid_allowed_host(host) {
                 self.error(
@@ -273,25 +303,10 @@ impl Validator {
 
     /// The keys that only a `session_events` endpoint has.
     fn session_events(&mut self, base: &str, c: &Config, e: &SessionEventsHook) {
-        if e.max_concurrency.is_some() {
-            self.error(
-                &format!("{base}.max_concurrency"),
-                "is not accepted: session batches are delivered one at a time, in order",
-            );
-        }
-        self.range(
-            &format!("{base}.batch_max"),
-            e.batch_max.into(),
-            1,
-            MAX_SESSION_BATCH.into(),
-        );
-        self.range(&format!("{base}.batch_ms"), e.batch_ms.into(), 100, 60_000);
-        self.range(&format!("{base}.spool_mb"), e.spool_mb.into(), 1, 4096);
-        self.range(
-            &format!("{base}.max_age_s"),
-            e.max_age_s.into(),
-            60,
-            604_800,
+        self.notify_limits(
+            base,
+            e.max_concurrency,
+            [e.batch_max, e.batch_ms, e.spool_mb, e.max_age_s],
         );
         if e.update_s != 0 {
             self.range(&format!("{base}.update_s"), e.update_s.into(), 60, 86_400);
@@ -325,28 +340,28 @@ impl Validator {
             }
             seen.push(*event);
         }
-        for (k, selector) in e.streams.iter().enumerate() {
-            let path = format!("{base}.streams[{k}]");
-            if let Some(tag) = selector.strip_prefix("tag:") {
-                if tag.trim().is_empty() {
-                    self.error(&path, "a tag selector needs a tag: tag:<tag>");
-                }
-            } else if !valid_id(selector) {
-                self.error(&path, format!("a stream id or tag:<tag>. {ID_RULE}"));
-            } else if !c.streams.iter().any(|s| &s.id == selector) {
-                self.warn(
-                    &path,
-                    format!("stream {selector:?} does not exist (yet): nothing matches it"),
-                );
-            }
-        }
+        self.stream_selectors(base, "streams", c, &e.streams);
     }
 
     /// The url / exec choice and what belongs to each.
     fn hook_transport(&mut self, base: &str, endpoint: &HookEndpoint, scripts_enabled: bool) {
-        match (endpoint.url(), endpoint.exec()) {
+        // `play.redirect` is HTTP only: a script is refused whatever else is set.
+        let http_only = matches!(endpoint, HookEndpoint::PlayRedirect(_));
+        let exec = if http_only { None } else { endpoint.exec() };
+        if http_only && endpoint.exec().is_some() {
+            self.error(
+                &format!("{base}.exec"),
+                "is not accepted: play.redirect is HTTP only. Use a url",
+            );
+        }
+        match (endpoint.url(), exec) {
             (Some(_), Some(_)) => {
                 self.error(base, "specify either a url or an exec script, not both");
+            }
+            (None, None) if http_only => {
+                if endpoint.exec().is_none() {
+                    self.error(base, "specify a url");
+                }
             }
             (None, None) => self.error(base, "specify a url or an exec script"),
             (Some(url), None) => {
@@ -373,7 +388,7 @@ impl Validator {
                 }
             }
         }
-        if endpoint.is_script() {
+        if exec.is_some() {
             if endpoint.secret().is_some() {
                 self.error(
                     &format!("{base}.secret"),
@@ -465,11 +480,18 @@ impl Validator {
     /// `timeout_ms` and `max_concurrency` of one endpoint.
     fn hook_limits(&mut self, base: &str, endpoint: &HookEndpoint) {
         let (min, max) = match endpoint {
-            HookEndpoint::InputResolve(_) => (100, 30_000),
+            HookEndpoint::InputResolve(_)
+            | HookEndpoint::OutputResolve(_)
+            | HookEndpoint::InputSelect(_) => (100, 30_000),
             HookEndpoint::ConfigValidate(_) => (100, 10_000),
             HookEndpoint::EpgFetch(_) | HookEndpoint::SourceDiscover(_) => (1000, 300_000),
-            HookEndpoint::OutputResolve(_) => (100, 30_000),
-            HookEndpoint::SessionEvents(_) => (1000, 60_000),
+            HookEndpoint::SessionEvents(_)
+            | HookEndpoint::RecordDone(_)
+            | HookEndpoint::ConfigChanged(_) => (1000, 60_000),
+            HookEndpoint::PlayRedirect(_) => (50, 5000),
+            HookEndpoint::StreamMetadata(_) => (1000, 300_000),
+            HookEndpoint::Scte35Decide(_) => (100, 5000),
+            HookEndpoint::AlertEnrich(_) => (100, 10_000),
         };
         self.range(
             &format!("{base}.timeout_ms"),
@@ -477,10 +499,11 @@ impl Validator {
             min,
             max,
         );
-        // A session endpoint rejects the key altogether (see `session_events`).
-        let configured = match endpoint {
-            HookEndpoint::SessionEvents(_) => None,
-            other => other.max_concurrency_setting(),
+        // A notify endpoint rejects the key altogether (see `notify_limits`).
+        let configured = if endpoint.is_notify() {
+            None
+        } else {
+            endpoint.max_concurrency_setting()
         };
         if let Some(n) = configured {
             let limit = if endpoint.is_script() {

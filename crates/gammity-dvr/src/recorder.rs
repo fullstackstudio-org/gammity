@@ -53,6 +53,9 @@ struct HandleState {
     manager: Option<Arc<DvrManager>>,
     /// Why the manager could not be built.
     error: Option<String>,
+    /// The subscriber of the sealed extents; kept here so it survives a manager that is built
+    /// later or replaced.
+    sealed: Option<tokio::sync::mpsc::Sender<crate::sealed::SealedExtent>>,
 }
 
 impl DvrHandle {
@@ -75,8 +78,27 @@ impl DvrHandle {
     /// Installs (or removes) the manager.
     pub fn set(&self, manager: Option<Arc<DvrManager>>) {
         let mut state = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(m), Some(tx)) = (&manager, &state.sealed) {
+            m.sealed().connect(tx.clone());
+        }
         state.manager = manager;
         state.error = None;
+    }
+
+    /// Subscribes to the extents the recorders seal, also before the manager exists. A new
+    /// subscription replaces the old one. A full channel drops the notification (counted by
+    /// [`SealedHub::dropped`](crate::SealedHub::dropped) of the manager).
+    pub fn subscribe_sealed(
+        &self,
+        capacity: usize,
+    ) -> tokio::sync::mpsc::Receiver<crate::sealed::SealedExtent> {
+        let (tx, rx) = tokio::sync::mpsc::channel(capacity.max(1));
+        let mut state = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(m) = &state.manager {
+            m.sealed().connect(tx.clone());
+        }
+        state.sealed = Some(tx);
+        rx
     }
 
     /// Records that the manager could not be built: the recorders report it and retry.

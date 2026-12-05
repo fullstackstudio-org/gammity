@@ -678,3 +678,79 @@ fn a_shutdown_while_an_io_thread_goes_to_sleep_does_not_hang() {
         "shutdown hung: the I/O thread missed the wake-up"
     );
 }
+
+#[test]
+fn every_sealed_extent_is_announced_with_the_checksum_of_its_file() {
+    use sha2::{Digest, Sha256};
+
+    let (tmp, clock, disk) = setup("m-sealed");
+    let m = manager(&tmp, &clock, &disk, |c| {
+        c.writer.roll.max_duration_ms = 60_000;
+    });
+    let mut rx = m.sealed().subscribe(64);
+    let h = m
+        .open_archive("news", RetentionConfig::default())
+        .expect("open");
+    // 30 segments of 6 s: three extents of at most a minute; the last one stays open.
+    record(&h, &clock, T0, 30, 0);
+    let sealed = m
+        .reader("news")
+        .expect("reader")
+        .extents()
+        .iter()
+        .filter(|e| e.sealed())
+        .count();
+    assert!(sealed >= 2, "the roll rule sealed extents: {sealed}");
+    let mut got = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        got.push(e);
+    }
+    assert_eq!(got.len(), sealed, "one notification per sealed extent");
+    for e in &got {
+        assert_eq!(e.archive, "news");
+        assert!(
+            e.path.starts_with("news/") && e.path.ends_with(".ts"),
+            "{}",
+            e.path
+        );
+        assert!(e.to_ms > e.from_ms);
+        let data = std::fs::read(tmp.path().join("dvr").join(&e.path)).expect("data file");
+        assert_eq!(data.len() as u64, e.bytes);
+        let digest: String = Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(e.sha256, digest, "the checksum matches the file");
+    }
+    // Closing the archive seals the last extent too.
+    drop(h);
+    let t = Instant::now();
+    while rx.try_recv().is_err() {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "timed out waiting for the last notification"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(m.sealed().dropped(), 0);
+}
+
+#[test]
+fn a_full_channel_drops_notifications_without_blocking_the_writer() {
+    let (tmp, clock, disk) = setup("m-sealed-full");
+    let m = manager(&tmp, &clock, &disk, |c| {
+        c.writer.roll.max_duration_ms = 60_000;
+    });
+    let _rx = m.sealed().subscribe(1);
+    let h = m
+        .open_archive("news", RetentionConfig::default())
+        .expect("open");
+    record(&h, &clock, T0, 60, 0);
+    assert!(
+        m.sealed().dropped() >= 1,
+        "the notifications beyond the channel are counted"
+    );
+    // Recording went on regardless.
+    let r = m.reader("news").expect("reader");
+    assert_eq!(r.segments(T0, T0 + 400_000).expect("segments").len(), 60);
+}

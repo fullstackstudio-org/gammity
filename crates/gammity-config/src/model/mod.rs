@@ -101,11 +101,14 @@ pub use epg::{
 pub use fallback::{Fallback, FallbackFile, FallbackGammity, FallbackImage};
 pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
 pub use hooks::{
-    ConfigValidateHook, DEFAULT_EXEC_CONCURRENCY, DEFAULT_URL_CONCURRENCY, EpgFetchHook,
-    HookEndpoint, HookExec, HookScripts, Hooks, InputResolve, InputResolveHook, MAX_EXEC_ARG_LEN,
-    MAX_EXEC_ARGS, MAX_EXEC_CONCURRENCY, MAX_EXEC_ENV, MAX_RESOLVE_PARAM_LEN, MAX_RESOLVE_PARAMS,
-    MAX_SESSION_BATCH, MAX_URL_CONCURRENCY, OutputResolve, OutputResolveHook, ResolveOnError,
-    SessionEventsHook, SessionHookEvent, SourceDiscoverHook, ValidateOnError,
+    AlertEnrich, AlertEnrichHook, BalancerRedirect, ConfigChangeOrigin, ConfigChangedHook,
+    ConfigChangedInclude, ConfigValidateHook, DEFAULT_EXEC_CONCURRENCY, DEFAULT_URL_CONCURRENCY,
+    EpgFetchHook, HookEndpoint, HookExec, HookScripts, Hooks, InputResolve, InputResolveHook,
+    InputSelect, InputSelectHook, MAX_EXEC_ARG_LEN, MAX_EXEC_ARGS, MAX_EXEC_CONCURRENCY,
+    MAX_EXEC_ENV, MAX_RESOLVE_PARAM_LEN, MAX_RESOLVE_PARAMS, MAX_SESSION_BATCH,
+    MAX_URL_CONCURRENCY, OutputResolve, OutputResolveHook, PlayRedirectHook, RecordDoneHook,
+    RecordUnit, RedirectCacheKey, ResolveOnError, Scte35Decide, Scte35DecideHook,
+    SessionEventsHook, SessionHookEvent, SourceDiscoverHook, StreamMetadataHook, ValidateOnError,
 };
 pub use input::{
     CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,
@@ -151,8 +154,8 @@ pub use pid::{
     StreamSelect, codec_canonical, normalize_lang,
 };
 pub use provisioning::{
-    DiscoverSource, MAX_PROVISION_CHANNELS, MAX_PROVISION_IGNORE, ProvisionApply, ProvisionField,
-    ProvisionOnMissing, Provisioned, Provisioning, ProvisioningSource,
+    DiscoverSource, MAX_PROVISION_CHANNELS, MAX_PROVISION_IGNORE, MetadataSource, ProvisionApply,
+    ProvisionField, ProvisionOnMissing, Provisioned, Provisioning, ProvisioningSource,
 };
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{

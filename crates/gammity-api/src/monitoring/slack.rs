@@ -67,11 +67,7 @@ impl Slack {
         }
         match self.style {
             SlackStyle::Plain => {
-                let text = fields
-                    .iter()
-                    .map(Fields::describe)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text = fields.iter().map(slack_text).collect::<Vec<_>>().join("\n");
                 vec![json!({ "text": text }).to_string()]
             }
             SlackStyle::Rich => {
@@ -92,6 +88,18 @@ impl Slack {
             }
         }
     }
+}
+
+/// The plain message text: the event line, then one `key: value` line per enrichment field. The
+/// values come from a hook, so Slack's control characters are written as entities and a value
+/// cannot ping a channel (`<!channel>`) or hide a link.
+fn slack_text(fields: &Fields) -> String {
+    let mut text = fields.describe();
+    for line in fields.extra_lines() {
+        text.push('\n');
+        text.push_str(&slack_escape(&line));
+    }
+    text
 }
 
 /// Slack shows at most this many attachments per message.
@@ -117,7 +125,27 @@ pub(super) fn attachment(event: &AlertEvent, fields: &Fields) -> Value {
     if !fields.url.is_empty() {
         a["title_link"] = json!(fields.url);
     }
+    if !fields.extra.is_empty() {
+        // Enrichment from an alert.enrich hook: one long field per key, escaped like the
+        // plain text so a value cannot ping a channel or hide a link.
+        if let Some(list) = a["fields"].as_array_mut() {
+            for (key, value) in &fields.extra {
+                list.push(json!({
+                    "title": slack_escape(key),
+                    "value": slack_escape(value),
+                    "short": false,
+                }));
+            }
+        }
+    }
     a
+}
+
+/// Slack's control characters written as entities.
+fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 impl Delivery for Slack {

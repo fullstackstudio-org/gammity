@@ -312,6 +312,25 @@
       ],
       "type": "object"
     },
+    "AlertEnrich": {
+      "additionalProperties": false,
+      "description": "The binding of an alert exporter to an `alert_enrich` endpoint (`monitoring.exporters[].enrich`):\nasked in the exporter's own sink worker, so the alert producer never waits.",
+      "properties": {
+        "hook": {
+          "description": "Id of an `alert_enrich` endpoint in `hooks.endpoints`.",
+          "type": "string"
+        },
+        "may_suppress": {
+          "default": false,
+          "description": "Let the hook drop an alert for this exporter (`suppress: true` in its answer). Off by\ndefault: a hook that can only add fields cannot lose an alert.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hook"
+      ],
+      "type": "object"
+    },
     "AlertRule": {
       "additionalProperties": false,
       "description": "One alert rule.",
@@ -1323,6 +1342,17 @@
             "null"
           ]
         },
+        "select": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputSelect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ask an `input_select` hook which input to prefer or avoid. The hook advises and the\nfailover rules keep deciding: its preference holds only while that input is healthy,\nan operator's manual choice and an ad break come first, and advice that is not\nrenewed lapses, so a dead hook always ends in plain automatic failover. Needs two or\nmore inputs. See docs/hooks-input-select.md."
+        },
         "start_delay_s": {
           "description": "How long the input on air must be failing before the backups are started. Empty: the\nglobal setting.",
           "format": "uint32",
@@ -1398,6 +1428,20 @@
         }
       ]
     },
+    "BalancerRedirect": {
+      "additionalProperties": false,
+      "description": "The binding of the balancer to a `play_redirect` endpoint (`cluster.balancer.redirect`):\na balancer node asks the hook before it answers a `/lb/...` request with `302`. HTTP only.",
+      "properties": {
+        "hook": {
+          "description": "Id of a `play_redirect` endpoint in `hooks.endpoints`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hook"
+      ],
+      "type": "object"
+    },
     "BalancerSettings": {
       "additionalProperties": false,
       "description": "How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
@@ -1409,6 +1453,17 @@
           "maximum": 1.0,
           "minimum": 0.05,
           "type": "number"
+        },
+        "redirect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BalancerRedirect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ask a `play_redirect` hook where to send a viewer before the balancer answers `302`.\nThe hook can only choose among the candidates or a host in its `allowed_hosts`; it\ncan never refuse a viewer, and a failing, slow or refusing hook gives the balancer's\nown choice. See docs/hooks-play-redirect.md."
         },
         "zones": {
           "description": "Client networks and the zone they belong to (at most 64): a client in `cidr` is sent\nto a node of that `zone` (`cluster.nodes[].zone`) while one of them is available. The\nfirst matching entry wins; a client that matches none is not tied to a zone.",
@@ -2438,6 +2493,61 @@
         }
       },
       "type": "object"
+    },
+    "ConfigChangeOrigin": {
+      "description": "Where a config change came from (`origin` of a `config_changed` event).",
+      "oneOf": [
+        {
+          "const": "api",
+          "description": "The API or the dashboard.",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "The config file changed on disk and was reloaded.",
+          "type": "string"
+        },
+        {
+          "const": "restore",
+          "description": "A restore of an earlier version.",
+          "type": "string"
+        },
+        {
+          "const": "import",
+          "description": "An import of a whole config.",
+          "type": "string"
+        },
+        {
+          "const": "cluster",
+          "description": "Pushed by the cluster controller.",
+          "type": "string"
+        },
+        {
+          "const": "provision",
+          "description": "An applied provisioning proposal.",
+          "type": "string"
+        },
+        {
+          "const": "start",
+          "description": "The config as it was loaded at start.",
+          "type": "string"
+        }
+      ]
+    },
+    "ConfigChangedInclude": {
+      "description": "What a `config_changed` event carries.",
+      "oneOf": [
+        {
+          "const": "changes",
+          "description": "The paths that changed (at most 500).",
+          "type": "string"
+        },
+        {
+          "const": "config",
+          "description": "The paths and the whole config, redacted as in `GET /config`.",
+          "type": "string"
+        }
+      ]
     },
     "ConfigHistorySettings": {
       "additionalProperties": false,
@@ -5339,6 +5449,17 @@
               "description": "Disabled exporters do not run.",
               "type": "boolean"
             },
+            "enrich": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertEnrich"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with\n`may_suppress`, whether to send it at all). The hook is asked in this exporter's own\nsink worker, so a slow hook never delays an alert producer; a failing hook sends the\nalert unchanged. Not asked for `session_start`, `session_end` or test messages. See\ndocs/hooks-alert-enrich.md."
+            },
             "errors_threshold": {
               "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
               "format": "uint32",
@@ -5468,6 +5589,17 @@
               "default": true,
               "description": "Disabled exporters do not run.",
               "type": "boolean"
+            },
+            "enrich": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertEnrich"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with\n`may_suppress`, whether to send it at all). The hook is asked in this exporter's own\nsink worker, so a slow hook never delays an alert producer; a failing hook sends the\nalert unchanged. Not asked for `session_start`, `session_end` or test messages. See\ndocs/hooks-alert-enrich.md."
             },
             "errors_threshold": {
               "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
@@ -5720,6 +5852,17 @@
               "description": "Disabled exporters do not run.",
               "type": "boolean"
             },
+            "enrich": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertEnrich"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with\n`may_suppress`, whether to send it at all). The hook is asked in this exporter's own\nsink worker, so a slow hook never delays an alert producer; a failing hook sends the\nalert unchanged. Not asked for `session_start`, `session_end` or test messages. See\ndocs/hooks-alert-enrich.md."
+            },
             "errors_threshold": {
               "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
               "format": "uint32",
@@ -5835,6 +5978,17 @@
               "default": true,
               "description": "Disabled exporters do not run.",
               "type": "boolean"
+            },
+            "enrich": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertEnrich"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with\n`may_suppress`, whether to send it at all). The hook is asked in this exporter's own\nsink worker, so a slow hook never delays an alert producer; a failing hook sends the\nalert unchanged. Not asked for `session_start`, `session_end` or test messages. See\ndocs/hooks-alert-enrich.md."
             },
             "errors_threshold": {
               "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
@@ -7804,6 +7958,646 @@
             },
             "url": {
               "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`input.select`: advises the failover controller which input of a stream to prefer or\navoid. Bound per stream with `streams[].backup.select`.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not asked: a stream bound to one fails over by its own rules.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `streams[].backup.select.hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 3000,
+              "description": "Timeout of one call, in milliseconds. Default: 3000.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "type": {
+              "const": "input_select",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`play.redirect`: tells a balancer node where to send a viewer (HTTP only). Bound with\n`cluster.balancer.redirect`.",
+          "properties": {
+            "allowed_hosts": {
+              "description": "Host names an answer's `url` may point at: names, `*.suffix` patterns or IP addresses.\nRequired before a `url` answer is accepted; without it only `node` answers work.\nLoopback, link-local, unspecified and multicast addresses and `localhost` are refused\nunless listed here.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cache_key": {
+              "description": "What an answer is cached under, a list of `stream`, `country`, `family` and `ip`.\nEmpty (default): `stream` and `country`.",
+              "items": {
+                "$ref": "#/$defs/RedirectCacheKey"
+              },
+              "type": "array"
+            },
+            "cache_s": {
+              "description": "Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks\nfor every request.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not asked: the balancer uses its own choice.",
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `cluster.balancer.redirect.hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 500,
+              "description": "Timeout of one call, in milliseconds. A balancer must answer fast, so the default is\nshort. Default: 500.",
+              "format": "uint32",
+              "maximum": 5000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "type": {
+              "const": "play_redirect",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request (required). Redirects are never\nfollowed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`stream.metadata`: delivers names, descriptions, logos and the like of existing streams\nto a `provisioning.sources` entry of type `metadata`.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not called: a source that names one keeps its last answer.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `provisioning.sources[].hook` of a `metadata` source refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 30000,
+              "description": "Timeout of one call, in milliseconds. Default: 30000.",
+              "format": "uint32",
+              "maximum": 300000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "stream_metadata",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`scte35.decide`: asked once per ad break whether to pass it, switch to a slate or\nswitch to another input. Bound per stream with `streams[].processing.scte35.decide`.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not asked: every break passes.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `streams[].processing.scte35.decide.hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 1000,
+              "description": "Timeout of one call, in milliseconds. The answer is only useful before the splice\npoint, so the default is short. Default: 1000.",
+              "format": "uint32",
+              "maximum": 5000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "type": {
+              "const": "scte35_decide",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`alert.enrich`: adds fields to an alert, and may suppress it, before an alert exporter\nsends it. Bound per exporter with `monitoring.exporters[].enrich`.",
+          "properties": {
+            "cache_s": {
+              "description": "Seconds an answer is reused for the same event kind, stream and input. 0 (default)\nasks for every alert.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not asked: alerts go out unchanged.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `monitoring.exporters[].enrich.hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 1000,
+              "description": "Timeout of one call, in milliseconds. Default: 1000.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "type": {
+              "const": "alert_enrich",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`record.done`: receives one event per finished recording unit in ordered batches, at\nleast once, for archiving and post-processing.",
+          "properties": {
+            "batch_max": {
+              "default": 200,
+              "description": "Most events in one batch. Default: 200.",
+              "format": "uint32",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "batch_ms": {
+              "default": 1000,
+              "description": "Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints receive nothing and keep no spool.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; also the name of its spool directory below `settings.data_dir`.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_age_s": {
+              "default": 86400,
+              "description": "Seconds an undelivered event is kept; older events are dropped (and counted).\nDefault: 86400.",
+              "format": "uint32",
+              "maximum": 604800,
+              "minimum": 60,
+              "type": "integer"
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "spool_mb": {
+              "default": 64,
+              "description": "Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,\nthe oldest events are dropped (and counted). Default: 64.",
+              "format": "uint32",
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "streams": {
+              "description": "Only the recordings of these streams: stream ids or `tag:<tag>`. Empty (default):\nevery stream.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 10000,
+              "description": "Timeout of one batch, in milliseconds. Default: 10000.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "record_done",
+              "type": "string"
+            },
+            "units": {
+              "description": "Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and\n`programme` (a finished per-programme file). Empty (default): `programme` when this\nbuild has per-programme files, else `extent`.",
+              "items": {
+                "$ref": "#/$defs/RecordUnit"
+              },
+              "type": "array"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the batches. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`config.changed`: receives every config change, whatever its origin, in ordered\nbatches, at least once, for example to commit each version to git.",
+          "properties": {
+            "batch_max": {
+              "default": 200,
+              "description": "Most events in one batch. Default: 200.",
+              "format": "uint32",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "batch_ms": {
+              "default": 1000,
+              "description": "Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints receive nothing and keep no spool.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; also the name of its spool directory below `settings.data_dir`.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "include": {
+              "$ref": "#/$defs/ConfigChangedInclude",
+              "default": "changes",
+              "description": "What an event carries: `changes` (default) the paths that changed, or `config` those\nand the whole config, redacted as in `GET /config`."
+            },
+            "max_age_s": {
+              "default": 86400,
+              "description": "Seconds an undelivered event is kept; older events are dropped (and counted).\nDefault: 86400.",
+              "format": "uint32",
+              "maximum": 604800,
+              "minimum": 60,
+              "type": "integer"
+            },
+            "origins": {
+              "description": "Only changes from these origins. Empty (default): every origin.",
+              "items": {
+                "$ref": "#/$defs/ConfigChangeOrigin"
+              },
+              "type": "array"
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "spool_mb": {
+              "default": 64,
+              "description": "Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,\nthe oldest events are dropped (and counted). Default: 64.",
+              "format": "uint32",
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 10000,
+              "description": "Timeout of one batch, in milliseconds. Default: 10000.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "config_changed",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the batches. Exactly one of `url` and\n`exec`. Redirects are never followed. The events can carry the whole config (redacted\nas in `GET /config`): use `https://` and a `secret`.",
               "type": [
                 "string",
                 "null"
@@ -10021,6 +10815,35 @@
           },
           "description": "Values sent to the hook with every call (at most 16 entries of 256 characters), for\nexample the channel name at the provider. They are shown in the dashboard and the API:\ndo not put credentials here.",
           "type": "object"
+        }
+      },
+      "required": [
+        "hook"
+      ],
+      "type": "object"
+    },
+    "InputSelect": {
+      "additionalProperties": false,
+      "description": "The binding of a stream to an `input_select` endpoint (`streams[].backup.select`): the hook\nadvises which input to prefer or avoid. It is asked in a background task, never inside the\nfailover controller, and its advice lapses by itself, so a dead hook always ends in plain\nautomatic failover.",
+      "properties": {
+        "hook": {
+          "description": "Id of an `input_select` endpoint in `hooks.endpoints`.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values sent to the hook with every call (at most 16 entries of 256 characters). They\nare shown in the dashboard and the API: do not put credentials here.",
+          "type": "object"
+        },
+        "refresh_s": {
+          "default": 60,
+          "description": "Seconds between two questions besides the ones asked at start and after every input\nhealth change or switch. 0 asks on events only, else 10 to 3600. Default: 60.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -15642,6 +16465,77 @@
             "template"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`metadata`: names, descriptions, logos and the like of streams that already exist are\nkept in step with an external system (a CMS, an EPG manager). It never creates,\ndisables or removes a stream.",
+          "properties": {
+            "apply": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProvisionApply"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "auto",
+              "description": "`auto` (default): gammity applies the change itself after every run, because these\nfields restart nothing. `review`: the operator applies the proposal."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled sources are not asked and propose nothing.",
+              "type": "boolean"
+            },
+            "fields": {
+              "description": "The stream fields the source owns. A field the answer leaves out is left alone.\nEmpty (default): `name`, `description`, `category`, `logo`, `tvg_id`, `service_name`\nand `provider`. `inputs` and `tags` are not available here.",
+              "items": {
+                "$ref": "#/$defs/ProvisionField"
+              },
+              "type": "array"
+            },
+            "hook": {
+              "description": "Id of a `stream_metadata` endpoint in `hooks.endpoints`.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Unique id; used as the actor `hook:<id>` of an automatic apply.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Values sent to the hook with every call (at most 16 entries of 256 characters). They\nare shown in the dashboard and the API: do not put credentials here.",
+              "type": "object"
+            },
+            "refresh_s": {
+              "default": 3600,
+              "description": "Seconds between two runs. 0 asks only on demand (\"Run now\"), else 60 to 604800.\nDefault: 3600.",
+              "format": "uint32",
+              "maximum": 604800,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "streams": {
+              "description": "The streams the source covers: stream ids or `tag:<tag>`. Empty (default): every\nstream, except the ones a `discover` source made and that this source does not name.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "metadata",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "hook"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -15999,6 +16893,46 @@
         {
           "const": "auto",
           "description": "Also by itself, guarded (one job per 30 s, a node above 85% and another below 50%).",
+          "type": "string"
+        }
+      ]
+    },
+    "RecordUnit": {
+      "description": "The units a `record_done` endpoint can be sent.",
+      "oneOf": [
+        {
+          "const": "extent",
+          "description": "A sealed extent of the archive (10 minutes).",
+          "type": "string"
+        },
+        {
+          "const": "programme",
+          "description": "A finished per-programme file.",
+          "type": "string"
+        }
+      ]
+    },
+    "RedirectCacheKey": {
+      "description": "What an answer of a `play_redirect` endpoint is cached under (`cache_key`).",
+      "oneOf": [
+        {
+          "const": "stream",
+          "description": "The stream id.",
+          "type": "string"
+        },
+        {
+          "const": "country",
+          "description": "The viewer's country, from the GeoIP database.",
+          "type": "string"
+        },
+        {
+          "const": "family",
+          "description": "The delivery family (`hls`, `dash`, `http_ts`, ...).",
+          "type": "string"
+        },
+        {
+          "const": "ip",
+          "description": "The viewer's IP address.",
           "type": "string"
         }
       ]
@@ -16877,6 +17811,17 @@
       "additionalProperties": false,
       "description": "SCTE-35 cue insertion (`processing.scte35`).",
       "properties": {
+        "decide": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35Decide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ask a `scte35_decide` hook what to do with every ad break (a `splice_insert` out or a\n`time_signal` that starts a break): pass it, switch to the `slate` input, or switch to\nanother input of the stream for the length of the break. Works without `insert`. The\ncue itself passes through unchanged. See docs/hooks-scte35-decide.md."
+        },
         "insert": {
           "description": "Lets operators start and end ad breaks on this stream from the dashboard or the API.\nOff: only the ad markers of the input pass through.",
           "type": "boolean"
@@ -16890,6 +17835,42 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "Scte35Decide": {
+      "additionalProperties": false,
+      "description": "The binding of the ad breaks of a stream to a `scte35_decide` endpoint\n(`processing.scte35.decide`): asked once per break, the hook says whether the stream passes\nit, switches to a slate, or switches to another input for a while.",
+      "properties": {
+        "hook": {
+          "description": "Id of a `scte35_decide` endpoint in `hooks.endpoints`.",
+          "type": "string"
+        },
+        "max_break_s": {
+          "default": 600,
+          "description": "Longest an ad break may take over the stream, in seconds (1 to 3600). Default: 600.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values sent to the hook with every call (at most 16 entries of 256 characters). They\nare shown in the dashboard and the API: do not put credentials here.",
+          "type": "object"
+        },
+        "slate": {
+          "description": "Id of the input of this stream that the answer `slate` switches to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hook"
+      ],
       "type": "object"
     },
     "SdtServiceDef": {

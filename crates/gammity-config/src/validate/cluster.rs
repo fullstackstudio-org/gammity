@@ -1318,6 +1318,7 @@ impl Validator {
             .nodes
             .iter()
             .any(|n| n.has_role(ClusterRole::Balancer));
+        self.balancer_redirect(c, balancers);
         // On a balancer node `/lb/` belongs to the balancer: a play path below it is never served.
         if cluster
             .own()
@@ -1355,7 +1356,11 @@ impl Validator {
                     "a node has the balancer role but no node has the deliver role: /lb/ has nowhere to send viewers",
                 );
             }
-        } else if settings != &crate::model::BalancerSettings::default() {
+        } else if (crate::model::BalancerSettings {
+            redirect: None,
+            ..settings.clone()
+        }) != crate::model::BalancerSettings::default()
+        {
             self.warn(
                 "cluster.balancer",
                 "no node has the balancer role: the settings have no effect",

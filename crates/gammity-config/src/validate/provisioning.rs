@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use super::hooks::Wanted;
 use super::{ID_RULE, Validator, unknown_reference, valid_id};
 use crate::model::{
-    Config, DiscoverSource, MAX_PROVISION_CHANNELS, MAX_PROVISION_IGNORE, ProvisionApply,
-    ProvisionOnMissing, ProvisioningSource, Stream,
+    Config, DiscoverSource, MAX_PROVISION_CHANNELS, MAX_PROVISION_IGNORE, MetadataSource,
+    ProvisionApply, ProvisionField, ProvisionOnMissing, ProvisioningSource, Stream,
 };
 
 /// What an `id_prefix` must look like: `^[a-z0-9][a-z0-9_-]{0,15}$`.
@@ -62,11 +62,73 @@ impl Validator {
                         );
                     }
                 }
+                ProvisioningSource::Metadata(s) => self.metadata_source(&base, c, s),
             }
         }
         for (i, stream) in c.streams.iter().enumerate() {
             self.provisioned(&format!("streams[{i}]"), c, stream);
         }
+    }
+
+    /// A `metadata` source: the keys it shares with `discover`, and the ones it refuses
+    /// because it never makes, disables or removes a stream.
+    fn metadata_source(&mut self, base: &str, c: &Config, s: &MetadataSource) {
+        if s.hook.is_empty() {
+            self.error(
+                &format!("{base}.hook"),
+                "is required: the id of a stream_metadata endpoint in hooks.endpoints",
+            );
+        } else {
+            self.hook_reference(
+                &format!("{base}.hook"),
+                &s.hook,
+                Wanted::StreamMetadata,
+                "the source keeps its last answer",
+            );
+        }
+        self.hook_params(&format!("{base}.params"), &s.params);
+        if s.refresh_s != 0 {
+            self.range(
+                &format!("{base}.refresh_s"),
+                s.refresh_s.into(),
+                60,
+                604_800,
+            );
+        }
+        for (name, set) in [
+            ("template", s.template.is_some()),
+            ("id_prefix", s.id_prefix.is_some()),
+            ("on_missing", s.on_missing.is_some()),
+            ("max_missing_pct", s.max_missing_pct.is_some()),
+            ("ignore", !s.ignore.is_empty()),
+        ] {
+            if set {
+                self.error(
+                    &format!("{base}.{name}"),
+                    "only valid for sources of type \"discover\": a metadata source never \
+                     makes, disables or removes a stream",
+                );
+            }
+        }
+        let mut fields = Vec::new();
+        for (k, field) in s.fields.iter().enumerate() {
+            let path = format!("{base}.fields[{k}]");
+            if fields.contains(field) {
+                self.error(&path, format!("{:?} is listed twice", field.as_str()));
+            }
+            if matches!(field, ProvisionField::Inputs | ProvisionField::Tags) {
+                self.error(
+                    &path,
+                    format!(
+                        "{:?} cannot be owned by a metadata source: it only carries name, \
+                         description, category, logo, tvg_id, service_name and provider",
+                        field.as_str()
+                    ),
+                );
+            }
+            fields.push(*field);
+        }
+        self.stream_selectors(base, "streams", c, &s.streams);
     }
 
     fn discover_source(&mut self, base: &str, c: &Config, s: &DiscoverSource) {

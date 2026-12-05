@@ -363,12 +363,43 @@ pub struct Analyzer {
     triplets: Vec<gammity_ts::cea608::CcTriplet>,
     /// Section reassembly per SCTE-35 PID of the PMTs.
     scte35: Vec<(u16, gammity_ts::SectionAssembler)>,
+    /// The stream clock an SCTE-35 cue is measured against (90 kHz): the PTS of the latest
+    /// video PES start, or, as long as no video PTS was seen, the base of the latest PCR.
+    /// One word to keep the measurement state small (see [`Analyzer::state_bytes`]).
+    clock: CueClock,
     /// TR 101 290 state.
     tr: tr101290::Tr101290,
     /// The reset request of the handle last acted on.
     tr_reset_seen: u64,
     /// Arrival time of the current batch, nanoseconds since `epoch`.
     now_ns: u64,
+}
+
+/// The SCTE-35 stream clock in one word: the 33-bit value, bit 63 set when it is a video PTS;
+/// all ones when there is none yet.
+#[derive(Debug, Clone, Copy)]
+struct CueClock(u64);
+
+impl CueClock {
+    const NONE: Self = Self(u64::MAX);
+    const VIDEO: u64 = 1 << 63;
+    const VALUE: u64 = (1 << 33) - 1;
+
+    /// A video PTS: always taken.
+    fn video(&mut self, pts: u64) {
+        self.0 = Self::VIDEO | (pts & Self::VALUE);
+    }
+
+    /// A PCR base: taken until a video PTS was seen.
+    fn pcr(&mut self, base: u64) {
+        if self.0 == u64::MAX || self.0 & Self::VIDEO == 0 {
+            self.0 = base & Self::VALUE;
+        }
+    }
+
+    fn get(self) -> Option<u64> {
+        (self.0 != u64::MAX).then_some(self.0 & Self::VALUE)
+    }
 }
 
 /// Windows a caption channel stays listed after it was last seen.
@@ -450,6 +481,7 @@ impl Analyzer {
             captions: Vec::new(),
             triplets: Vec::new(),
             scte35: Vec::new(),
+            clock: CueClock::NONE,
             tr: tr101290::Tr101290::new(),
             tr_reset_seen: 0,
             now_ns: 0,
@@ -599,6 +631,7 @@ impl Analyzer {
                 state.pcr = slot;
             }
             if let (Some(tracker), Some(value)) = (self.pcrs.get_mut(usize::from(slot)), p.pcr()) {
+                self.clock.pcr(value.base);
                 let ticks = value.to_27mhz();
                 let event = tracker.push(ticks, arrival_ns, raw[5] & 0x80 != 0);
                 match event {
@@ -617,6 +650,9 @@ impl Analyzer {
             && let Ok(h) = gammity_ts::PesHeader::parse(payload)
             && let Some(es) = payload.get(h.payload_offset..)
         {
+            if let Some(pts) = h.pts {
+                self.clock.video(pts);
+            }
             self.triplets.clear();
             gammity_ts::cea608::extract(c.codec, es, &mut self.triplets);
             for t in &self.triplets {
@@ -655,13 +691,14 @@ impl Analyzer {
             if !self.scte35.is_empty()
                 && let Some((_, asm)) = self.scte35.iter_mut().find(|(p, _)| *p == pid)
             {
+                let clock = self.clock.get();
                 let handle = &self.handle;
                 asm.push(&p, |section| {
                     if section.first() == Some(&gammity_ts::scte35::TABLE_ID) {
                         let at = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_millis() as u64);
-                        handle.scte35_log().push(pid, section, at);
+                        handle.scte35_log().push_clocked(pid, section, at, clock);
                     }
                 });
             }

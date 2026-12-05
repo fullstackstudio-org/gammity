@@ -123,18 +123,7 @@ pub fn parse(bytes: &[u8], config: &Config, source: &DiscoverSource) -> Result<P
     if flag(&map, "unchanged")? {
         return Ok(Parsed::Unchanged);
     }
-    let etag = match map.get("etag") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.contains("${") => {
-            return Err("`etag` may not contain a `${...}` reference".to_owned());
-        }
-        Some(Value::String(s)) if s.len() <= MAX_TEXT_LEN => Some(s.clone()),
-        Some(_) => {
-            return Err(format!(
-                "`etag` must be a string of at most {MAX_TEXT_LEN} characters"
-            ));
-        }
-    };
+    let etag = etag_of(&map)?;
     let complete = flag(&map, "complete")?;
     let confirm_empty = flag(&map, "confirm_empty")?;
     let list = match map.get("channels") {
@@ -194,8 +183,23 @@ pub(crate) fn allowed_hosts_of<'a>(config: &'a Config, source: &DiscoverSource) 
         .unwrap_or_default()
 }
 
+/// The `etag` of an answer: absent, `null` or a string of at most [`MAX_TEXT_LEN`]
+/// characters without a `${...}` reference.
+pub(crate) fn etag_of(map: &Map<String, Value>) -> Result<Option<String>, String> {
+    match map.get("etag") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.contains("${") => {
+            Err("`etag` may not contain a `${...}` reference".to_owned())
+        }
+        Some(Value::String(s)) if s.len() <= MAX_TEXT_LEN => Ok(Some(s.clone())),
+        Some(_) => Err(format!(
+            "`etag` must be a string of at most {MAX_TEXT_LEN} characters"
+        )),
+    }
+}
+
 /// A boolean top-level field; absent or `null` is `false`.
-fn flag(map: &Map<String, Value>, name: &str) -> Result<bool, String> {
+pub(crate) fn flag(map: &Map<String, Value>, name: &str) -> Result<bool, String> {
     match map.get(name) {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),
@@ -233,35 +237,51 @@ fn check_channel(
         ));
     }
     let fail = |reason: String| (Some(key.clone()), reason);
+    let mut channel = descriptive(raw, &key).map_err(fail)?;
+    channel.tags = tags(map).map_err(fail)?;
+    channel.inputs = inputs(map, config, allowed_hosts).map_err(fail)?;
+    Ok(channel)
+}
+
+/// The descriptive fields of one entry (`name`, `category`, `logo`, `tvg_id`, `description`,
+/// `service_name`, `provider`) as a [`Channel`] with `key`; `tags` and `inputs` are not read.
+/// Shared with the answer of `stream.metadata`.
+///
+/// # Errors
+///
+/// Why the entry is skipped: not an object, a `${...}` reference anywhere in it, a field of
+/// the wrong type, too long or with control characters, or a `logo` that is not an http(s) URL.
+pub(crate) fn descriptive(raw: &Value, key: &str) -> Result<Channel, String> {
+    let Some(map) = raw.as_object() else {
+        return Err("is not an object".to_owned());
+    };
     // No `${...}` anywhere: a provisioned input is parsed with the config model, whose secret
     // fields resolve `${env:NAME}` when used, so a reference would make gammity send one of
     // its own environment variables to a host the provider chose.
     if let Some(at) = reference_path(raw) {
-        return Err(fail(format!(
+        return Err(format!(
             "`{at}` contains a `${{...}}` reference; env and file references are not allowed in \
              a hook answer"
-        )));
+        ));
     }
-    let mut channel = Channel {
-        key: key.clone(),
-        name: text(map, "name", MAX_TEXT_LEN).map_err(fail)?,
-        category: text(map, "category", MAX_TEXT_LEN).map_err(fail)?,
-        tvg_id: text(map, "tvg_id", MAX_TEXT_LEN).map_err(fail)?,
-        description: text(map, "description", MAX_DESCRIPTION_LEN).map_err(fail)?,
-        service_name: text(map, "service_name", MAX_TEXT_LEN).map_err(fail)?,
-        provider: text(map, "provider", MAX_TEXT_LEN).map_err(fail)?,
+    let channel = Channel {
+        key: key.to_owned(),
+        name: text(map, "name", MAX_TEXT_LEN)?,
+        category: text(map, "category", MAX_TEXT_LEN)?,
+        tvg_id: text(map, "tvg_id", MAX_TEXT_LEN)?,
+        description: text(map, "description", MAX_DESCRIPTION_LEN)?,
+        service_name: text(map, "service_name", MAX_TEXT_LEN)?,
+        provider: text(map, "provider", MAX_TEXT_LEN)?,
+        logo: text(map, "logo", MAX_LOGO_LEN)?,
         ..Channel::default()
     };
-    channel.logo = text(map, "logo", MAX_LOGO_LEN).map_err(fail)?;
     if let Some(logo) = &channel.logo {
         let ok = reqwest::Url::parse(logo)
             .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
         if !ok {
-            return Err(fail("`logo` must be an http:// or https:// URL".to_owned()));
+            return Err("`logo` must be an http:// or https:// URL".to_owned());
         }
     }
-    channel.tags = tags(map).map_err(fail)?;
-    channel.inputs = inputs(map, config, allowed_hosts).map_err(fail)?;
     Ok(channel)
 }
 

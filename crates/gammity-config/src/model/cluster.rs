@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::defaults::is_false;
+use super::hooks::BalancerRedirect;
 use super::net::Cidr;
 use crate::secret::Secret;
 
@@ -195,6 +196,12 @@ pub struct BalancerSettings {
     /// first matching entry wins; a client that matches none is not tied to a zone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<BalancerZone>,
+    /// Ask a `play_redirect` hook where to send a viewer before the balancer answers `302`.
+    /// The hook can only choose among the candidates or a host in its `allowed_hosts`; it
+    /// can never refuse a viewer, and a failing, slow or refusing hook gives the balancer's
+    /// own choice. See docs/hooks-play-redirect.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<BalancerRedirect>,
 }
 
 impl Default for BalancerSettings {
@@ -202,6 +209,7 @@ impl Default for BalancerSettings {
         Self {
             max_load: balancer_max_load::get(),
             zones: Vec::new(),
+            redirect: None,
         }
     }
 }

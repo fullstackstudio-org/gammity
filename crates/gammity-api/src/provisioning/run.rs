@@ -1,5 +1,5 @@
-//! The provisioning runner: asks the `source.discover` hook of each source on its schedule
-//! (`refresh_s`) and on demand, keeps the last good answer in
+//! The provisioning runner: asks the `source.discover` or `stream.metadata` hook of each
+//! source on its schedule (`refresh_s`) and on demand, keeps the last good answer in
 //! `<data_dir>/provisioning/<source id>.json`, keeps the proposal of each source in step with
 //! the running config and the answer, and applies proposals through the one mutation path
 //! (`routes::mutate::run_as`, origin `provision`).
@@ -22,6 +22,8 @@
 //! - The host names of provisioned inputs are resolved when an answer is checked (with a short
 //!   timeout); a name that resolves to a loopback, link-local, unspecified or multicast
 //!   address, or does not resolve, skips its channel unless `allowed_hosts` lists it.
+//! - The two source types differ only in their request, answer, proposal and guard
+//!   ([`super::metadata`] for `metadata`); everything else here is shared.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -42,6 +44,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::answer::{self, Answer, Parsed};
+use super::metadata;
 use super::propose::{self, Action, Proposal};
 use crate::ApiState;
 use crate::audit::context::{Hint, RequestAudit};
@@ -156,7 +159,7 @@ struct Stored {
     parsed: Option<(ParseKey, Arc<Answer>)>,
 }
 
-type ParseKey = (Vec<HookEndpoint>, DiscoverSource);
+type ParseKey = (Vec<HookEndpoint>, ProvisioningSource);
 
 struct RunRecord {
     at_ms: u64,
@@ -369,20 +372,20 @@ impl Registry {
         source: Option<&Source>,
         computed: Option<&Computed>,
     ) -> ProvisioningSourceStatus {
-        let ProvisioningSource::Discover(d) = def;
         let at = |ms: u64| rfc3339_utc(UNIX_EPOCH + Duration::from_millis(ms));
         let schedules = schedules(api);
+        let enabled = def.enabled();
         let mut status = ProvisioningSourceStatus {
-            id: d.id.clone(),
+            id: def.id().to_owned(),
             kind: def.kind().to_owned(),
-            hook: d.hook.clone(),
-            enabled: d.enabled,
-            apply: match d.apply {
+            hook: def.hook().to_owned(),
+            enabled,
+            apply: match apply_of(def) {
                 ProvisionApply::Review => "review",
                 ProvisionApply::Auto => "auto",
             }
             .to_owned(),
-            state: if d.enabled { "idle" } else { "disabled" }.to_owned(),
+            state: if enabled { "idle" } else { "disabled" }.to_owned(),
             last_run: None,
             last_success: None,
             next_run: None,
@@ -399,7 +402,7 @@ impl Registry {
             return status;
         };
         let state = source.state();
-        if d.enabled {
+        if enabled {
             if state.running {
                 "running".clone_into(&mut status.state);
             } else if state.error.is_some() {
@@ -415,7 +418,7 @@ impl Registry {
         });
         status.last_success = state.last_success_ms.map(at);
         if schedules {
-            status.next_run = next_run_ms(d, &state).map(at);
+            status.next_run = next_run_ms(def, &state).map(at);
         }
         status.has_answer = state.stored.is_some();
         status.error.clone_from(&state.error);
@@ -429,6 +432,20 @@ impl Registry {
                 status
                     .skipped_reason
                     .clone_from(&answer.skipped.first_reason);
+            }
+            // A `metadata` answer's stream ids that are not covered are ignored and counted
+            // with the skipped entries.
+            if c.proposal.unknown > 0 {
+                status.skipped += c.proposal.unknown;
+                if status.skipped_reason.is_none() {
+                    status.skipped_reason = c.proposal.first_unknown.as_ref().map(|id| {
+                        format!(
+                            "stream {id:?}: no such stream, or the source does not cover it \
+                             ({} in all, ignored)",
+                            c.proposal.unknown
+                        )
+                    });
+                }
             }
             status.managed = c.proposal.managed;
             status.pending = counts(&c.proposal, |_| true);
@@ -460,7 +477,7 @@ impl Registry {
     /// with a config that was just changed.
     async fn wait_for(&self, api: &ApiState, id: &str) -> Result<Arc<Source>, SourceError> {
         for _ in 0..50 {
-            if discover(&api.config().config(), id).is_none() {
+            if source_of(&api.config().config(), id).is_none() {
                 return Err(SourceError::Unknown);
             }
             if let Some(source) = self.get(id) {
@@ -479,7 +496,7 @@ impl Registry {
     /// The source does not exist or is disabled.
     pub(crate) async fn run_now(&self, api: &ApiState, id: &str) -> Result<(), SourceError> {
         let source = self.wait_for(api, id).await?;
-        if !discover(&api.config().config(), id).is_some_and(|d| d.enabled) {
+        if !source_of(&api.config().config(), id).is_some_and(ProvisioningSource::enabled) {
             return Err(SourceError::Disabled);
         }
         self.run(api, &source, Trigger::Manual).await;
@@ -496,10 +513,10 @@ impl Registry {
             return;
         }
         let config = api.config().config();
-        let Some(def) = discover(&config, &source.id).cloned() else {
+        let Some(def) = source_of(&config, &source.id).cloned() else {
             return;
         };
-        if !def.enabled {
+        if !def.enabled() {
             return;
         }
         let etag = {
@@ -567,13 +584,13 @@ impl Registry {
         // The proposal of the new answer, for the status and the topic.
         let _ = self.computed(api, source).await;
         self.bump();
-        if ok && def.apply == ProvisionApply::Auto {
+        if ok && apply_of(&def) == ProvisionApply::Auto {
             self.auto_apply(api, source, &def).await;
         }
     }
 
     /// The automatic apply after a run (AD-H23), as actor `hook:<source id>`.
-    async fn auto_apply(&self, api: &ApiState, source: &Source, def: &DiscoverSource) {
+    async fn auto_apply(&self, api: &ApiState, source: &Source, def: &ProvisioningSource) {
         let computed = self.computed(api, source).await;
         if computed.answer.is_none() || computed.proposal.is_empty() {
             let mut state = source.state();
@@ -591,7 +608,7 @@ impl Registry {
                 None => {}
             }
         }
-        if let Some(reason) = held_reason(def, &computed.proposal) {
+        if let Some(reason) = held(def, &computed.proposal) {
             self.hold(api, source, fingerprint, &reason);
             return;
         }
@@ -737,7 +754,7 @@ async fn source_loop(api: ApiState, registry: Arc<Registry>, source: Arc<Source>
     loop {
         let wait = {
             let config = api.config().config();
-            let Some(def) = discover(&config, &source.id) else {
+            let Some(def) = source_of(&config, &source.id) else {
                 return;
             };
             if schedules(&api) {
@@ -766,11 +783,12 @@ pub(crate) fn schedules(api: &ApiState) -> bool {
 }
 
 /// When source `def` is due next (Unix ms); `None` when it has no schedule.
-fn next_run_ms(def: &DiscoverSource, state: &State) -> Option<u64> {
-    if !def.enabled || def.refresh_s == 0 {
+fn next_run_ms(def: &ProvisioningSource, state: &State) -> Option<u64> {
+    let refresh_s = refresh_s_of(def);
+    if !def.enabled() || refresh_s == 0 {
         return None;
     }
-    let refresh = Duration::from_secs(u64::from(def.refresh_s));
+    let refresh = Duration::from_secs(u64::from(refresh_s));
     let Some(last) = state.last_attempt_ms else {
         return Some(0);
     };
@@ -793,10 +811,76 @@ fn retry_delay(failures: u32, refresh: Duration) -> Duration {
 }
 
 /// The `discover` source `id` of `config`.
-pub(crate) fn discover<'a>(config: &'a Config, id: &str) -> Option<&'a DiscoverSource> {
+#[cfg(test)]
+fn discover<'a>(config: &'a Config, id: &str) -> Option<&'a DiscoverSource> {
     config.provisioning.sources.iter().find_map(|s| match s {
         ProvisioningSource::Discover(d) => (d.id == id).then_some(d),
+        ProvisioningSource::Metadata(_) => None,
     })
+}
+
+/// The source `id` of `config`, of either type.
+pub(crate) fn source_of<'a>(config: &'a Config, id: &str) -> Option<&'a ProvisioningSource> {
+    config.provisioning.sources.iter().find(|s| s.id() == id)
+}
+
+/// `refresh_s` of a source.
+fn refresh_s_of(def: &ProvisioningSource) -> u32 {
+    match def {
+        ProvisioningSource::Discover(d) => d.refresh_s,
+        ProvisioningSource::Metadata(m) => m.refresh_s,
+    }
+}
+
+/// How a source's proposals are applied (`metadata`: `auto` unless it says otherwise).
+fn apply_of(def: &ProvisioningSource) -> ProvisionApply {
+    match def {
+        ProvisioningSource::Discover(d) => d.apply,
+        ProvisioningSource::Metadata(m) => m.apply(),
+    }
+}
+
+/// The `allowed_hosts` of the hook endpoint of `def` (empty when it has none).
+fn allowed_hosts_of<'a>(config: &'a Config, def: &ProvisioningSource) -> &'a [String] {
+    config
+        .hooks
+        .endpoints
+        .iter()
+        .find(|e| e.id() == def.hook())
+        .map(HookEndpoint::allowed_hosts)
+        .unwrap_or_default()
+}
+
+/// Parses an answer of the hook of `def` (blocking).
+fn parse_answer(bytes: &[u8], config: &Config, def: &ProvisioningSource) -> Result<Parsed, String> {
+    match def {
+        ProvisioningSource::Discover(d) => answer::parse(bytes, config, d),
+        ProvisioningSource::Metadata(_) => metadata::parse(bytes),
+    }
+}
+
+/// The proposal of `def` for `config` and `answer`, its problems not yet filled in.
+fn propose_of(config: &Config, def: &ProvisioningSource, answer: &Answer) -> Proposal {
+    match def {
+        ProvisioningSource::Discover(d) => propose::propose(config, d, answer),
+        ProvisioningSource::Metadata(m) => metadata::propose(config, m, answer),
+    }
+}
+
+/// How many streams `def` manages (a `metadata` source: covers).
+fn managed_of(config: &Config, def: &ProvisioningSource) -> usize {
+    match def {
+        ProvisioningSource::Discover(d) => propose::known_keys(config, d).len(),
+        ProvisioningSource::Metadata(m) => metadata::covered(config, m).len(),
+    }
+}
+
+/// Why an automatic apply of `proposal` must wait for review; `None`: it may go.
+fn held(def: &ProvisioningSource, proposal: &Proposal) -> Option<String> {
+    match def {
+        ProvisioningSource::Discover(d) => held_reason(d, proposal),
+        ProvisioningSource::Metadata(_) => metadata::held_reason(proposal),
+    }
 }
 
 /// The directory of the last good answers.
@@ -815,6 +899,14 @@ pub(crate) fn request_fields(config: &Config, def: &DiscoverSource, etag: Option
     })
 }
 
+/// The request fields of the hook of `def`.
+fn request_fields_of(config: &Config, def: &ProvisioningSource, etag: Option<&str>) -> Value {
+    match def {
+        ProvisioningSource::Discover(d) => request_fields(config, d, etag),
+        ProvisioningSource::Metadata(m) => metadata::request_fields(config, m, etag),
+    }
+}
+
 /// What a fetch brought.
 enum Fetched {
     /// A new answer (the bytes as received and the parsed answer).
@@ -830,44 +922,49 @@ enum Fetched {
 async fn fetch(
     api: &ApiState,
     config: &Arc<Config>,
-    def: &DiscoverSource,
+    def: &ProvisioningSource,
     etag: Option<String>,
 ) -> Result<Fetched, String> {
-    let Some(endpoint) = config.hooks.endpoints.iter().find(|e| e.id() == def.hook) else {
-        return Err(format!("there is no hook {:?}", def.hook));
+    let hook = def.hook();
+    let Some(endpoint) = config.hooks.endpoints.iter().find(|e| e.id() == hook) else {
+        return Err(format!("there is no hook {hook:?}"));
     };
-    if !matches!(endpoint, HookEndpoint::SourceDiscover(_)) {
-        return Err(format!(
-            "hook {:?} does not deliver channel lists",
-            def.hook
-        ));
+    match (def, endpoint) {
+        (ProvisioningSource::Discover(_), HookEndpoint::SourceDiscover(_))
+        | (ProvisioningSource::Metadata(_), HookEndpoint::StreamMetadata(_)) => {}
+        (ProvisioningSource::Discover(_), _) => {
+            return Err(format!("hook {hook:?} does not deliver channel lists"));
+        }
+        (ProvisioningSource::Metadata(_), _) => {
+            return Err(format!("hook {hook:?} does not deliver stream metadata"));
+        }
     }
     if !endpoint.enabled() {
-        return Err(format!("hook {:?} is disabled", def.hook));
+        return Err(format!("hook {hook:?} is disabled"));
     }
     let caller = api
         .hooks()
-        .get(config, &def.hook)
-        .ok_or_else(|| format!("there is no hook {:?}", def.hook))?;
-    let fields = request_fields(config, def, etag.as_deref());
+        .get(config, hook)
+        .ok_or_else(|| format!("there is no hook {hook:?}"))?;
+    let fields = request_fields_of(config, def, etag.as_deref());
     match caller.call(&fields, CallOpts::discover()).await {
         Ok(HookAnswer::NoOpinion) => Ok(Fetched::Unchanged),
         Ok(HookAnswer::Refused { status, reason }) => Err(match reason {
             Some(reason) => format!("the hook refused (HTTP {status}): {reason}"),
             None => format!("the hook refused (HTTP {status})"),
         }),
-        Err(failure) => Err(format!("hook {}: {failure}", def.hook)),
+        Err(failure) => Err(format!("hook {hook}: {failure}")),
         Ok(HookAnswer::Answer(bytes)) => {
             let (task_config, task_def) = (Arc::clone(config), def.clone());
             let parsed = tokio::task::spawn_blocking(move || {
-                answer::parse(&bytes, &task_config, &task_def).map(|p| (bytes, p))
+                parse_answer(&bytes, &task_config, &task_def).map(|p| (bytes, p))
             })
             .await
             .map_err(|_| "the answer could not be parsed".to_owned())?;
             match parsed {
                 Ok((_, Parsed::Unchanged)) => Ok(Fetched::Unchanged),
                 Ok((bytes, Parsed::Answer(mut answer))) => {
-                    screen(&mut answer, answer::allowed_hosts_of(config, def)).await;
+                    screen(&mut answer, allowed_hosts_of(config, def)).await;
                     Ok(Fetched::New {
                         raw: Arc::new(bytes),
                         answer: Arc::new(answer),
@@ -898,10 +995,10 @@ fn compute(
             ..Proposal::default()
         },
     };
-    let Some(def) = discover(config, id) else {
+    let Some(def) = source_of(config, id) else {
         return (empty(None, 0), None);
     };
-    let managed = propose::known_keys(config, def).len();
+    let managed = managed_of(config, def);
     let Some(raw) = raw else {
         return (empty(None, managed), None);
     };
@@ -910,13 +1007,9 @@ fn compute(
         Some((k, a)) if k == key => a,
         // Parsed here only without a runtime to resolve host names (tests): unlisted names
         // count as unresolved, so their channels are skipped.
-        _ => match answer::parse(raw, config, def) {
+        _ => match parse_answer(raw, config, def) {
             Ok(Parsed::Answer(mut a)) => {
-                answer::screen_names(
-                    &mut a,
-                    answer::allowed_hosts_of(config, def),
-                    &BTreeMap::new(),
-                );
+                answer::screen_names(&mut a, allowed_hosts_of(config, def), &BTreeMap::new());
                 Arc::new(a)
             }
             Ok(Parsed::Unchanged) => return (empty(None, managed), None),
@@ -933,7 +1026,7 @@ fn compute(
             }
         },
     };
-    let mut proposal = propose::propose(config, def, &answer);
+    let mut proposal = propose_of(config, def, &answer);
     fill_problems(config, &mut proposal);
     (
         Computed {
@@ -949,7 +1042,7 @@ fn compute(
 
 /// What a parse of source `id` in `config` depends on.
 fn parse_key(config: &Config, id: &str) -> Option<ParseKey> {
-    discover(config, id).map(|d| (config.hooks.endpoints.clone(), d.clone()))
+    source_of(config, id).map(|d| (config.hooks.endpoints.clone(), d.clone()))
 }
 
 /// Parses the stored answer of source `id` for `config` on the blocking pool and screens the
@@ -961,13 +1054,13 @@ async fn parse_screened(
 ) -> Option<(ParseKey, Arc<Answer>)> {
     let key = parse_key(config, id)?;
     let (task_config, def, bytes) = (Arc::clone(config), key.1.clone(), Arc::clone(raw));
-    let parsed = tokio::task::spawn_blocking(move || answer::parse(&bytes, &task_config, &def))
+    let parsed = tokio::task::spawn_blocking(move || parse_answer(&bytes, &task_config, &def))
         .await
         .ok()?;
     let Ok(Parsed::Answer(mut answer)) = parsed else {
         return None;
     };
-    screen(&mut answer, answer::allowed_hosts_of(config, &key.1)).await;
+    screen(&mut answer, allowed_hosts_of(config, &key.1)).await;
     Some((key, Arc::new(answer)))
 }
 
@@ -1027,6 +1120,10 @@ pub(crate) fn fill_problems(config: &Config, proposal: &mut Proposal) {
             .streams
             .iter()
             .map(|s| {
+                if proposal.metadata {
+                    // The items of a `metadata` proposal are keyed by stream id.
+                    return Some(s.id.clone());
+                }
                 s.provisioned
                     .as_ref()
                     .filter(|p| p.source == source)
@@ -1260,14 +1357,14 @@ pub(crate) fn mutation(
     move |draft: &mut Draft| {
         let (proposal, hook) = {
             let config: &Config = draft;
-            let Some(def) = discover(config, &id) else {
+            let Some(def) = source_of(config, &id) else {
                 return Err(MutationError::rejected(
                     404,
                     "not_found",
                     format!("there is no provisioning source {id:?}"),
                 ));
             };
-            if !def.enabled {
+            if !def.enabled() {
                 return Err(MutationError::rejected(
                     409,
                     "source_disabled",
@@ -1277,7 +1374,7 @@ pub(crate) fn mutation(
             let proposal = match prepared {
                 Some(p) if *p.config == *config => p.proposal,
                 _ => {
-                    let proposal = propose::propose(config, def, &answer);
+                    let proposal = propose_of(config, def, &answer);
                     if proposal.error.is_none() && !validates(config, &proposal) {
                         return Err(MutationError::rejected(
                             409,
@@ -1298,11 +1395,11 @@ pub(crate) fn mutation(
                 ));
             }
             if mode == ApplyMode::Auto
-                && let Some(reason) = held_reason(def, &proposal)
+                && let Some(reason) = held(def, &proposal)
             {
                 return Err(MutationError::rejected(409, "provisioning_held", reason));
             }
-            (proposal, def.hook.clone())
+            (proposal, def.hook().to_owned())
         };
         let selected = |i: &propose::Item| keys.as_ref().is_none_or(|k| k.contains(&i.key));
         let applied = counts(&proposal, |i| selected(i) && i.problems.is_empty());
@@ -1809,11 +1906,10 @@ mod tests {
         assert!(source.state().computed.is_none());
         // Every apply renames the new stream afterwards: applying never empties the proposal.
         *registry.tamper.lock().expect("lock") = Some(("news".to_owned(), 0));
-        let ProvisioningSource::Discover(d) = def.clone();
 
         // Run 1: applied, one item left pending, the loop guard stops.
         let before = api.config().revision().as_str().to_owned();
-        registry.auto_apply(&api, &source, &d).await;
+        registry.auto_apply(&api, &source, &def).await;
         let first = api.config().revision().as_str().to_owned();
         assert_ne!(first, before, "the first automatic apply writes");
         assert_eq!(
@@ -1838,7 +1934,7 @@ mod tests {
         assert_eq!(status.pending.update, 1);
 
         // Run 2, same answer, same proposal: nothing is applied again.
-        registry.auto_apply(&api, &source, &d).await;
+        registry.auto_apply(&api, &source, &def).await;
         assert_eq!(api.config().revision().as_str(), first);
         assert_eq!(source.state().stopped, stopped);
         assert!(registry.status(&api, &def).await.held.is_some());

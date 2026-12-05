@@ -9,6 +9,10 @@
 //! - With one edge over `max_load` (its session capacity used up by a viewer) every redirect
 //!   goes to the other; `GET /cluster/balancer` shows the weights, counters and decisions.
 //! - A stream no edge has, and a path that is no play path, are not redirected anywhere.
+//! - With `cluster.balancer.redirect` a local `play_redirect` hook steers viewers: a `node`
+//!   answer and an allowed `url` answer redirect with path and query intact; a foreign host, a
+//!   node that is no candidate, a refusal, a timeout and no opinion give the balancer's own
+//!   choice; the hook never sees the path or the viewer token.
 //!
 //! Nothing here sends mail or touches a customer: the nodes are local processes.
 
@@ -19,6 +23,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -362,4 +367,217 @@ fn the_balancer_sends_viewers_to_an_edge_and_leaves_an_overloaded_one_alone() {
     c.wait_until("n1 has room again", Duration::from_secs(60), |c| {
         status_of(&balancer_view(c), "n1").as_deref() == Some("available")
     });
+}
+
+// ------------------------------------------------------------------ play.redirect
+
+/// A local `play_redirect` hook. What it answers depends on the viewer's `User-Agent` (which
+/// the balancer passes on): `node:<id>`, `cdn`, `foreign`, `ghost`, `refuse`, `slow`, and no
+/// opinion otherwise. Returns its URL and the request bodies it received.
+fn redirect_hook() -> (String, Arc<Mutex<Vec<Value>>>) {
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+
+    async fn handle(State(seen): State<Arc<Mutex<Vec<Value>>>>, body: Bytes) -> Response {
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let agent = body["user_agent"].as_str().unwrap_or("").to_owned();
+        seen.lock().unwrap().push(body);
+        let answer = |v: Value| (StatusCode::OK, axum::Json(v)).into_response();
+        match agent.as_str() {
+            a if a.starts_with("node:") => answer(json!({ "node": &a[5..] })),
+            "cdn" => answer(json!({ "url": "https://cdn.example.net/live/" })),
+            "foreign" => answer(json!({ "url": "https://foreign.example.org/live" })),
+            "ghost" => answer(json!({ "node": "n9" })),
+            "refuse" => (StatusCode::FORBIDDEN, "{\"reason\":\"no\"}").into_response(),
+            "slow" => {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                answer(json!({ "node": "n1" }))
+            }
+            "slow-ok" => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                answer(json!({ "url": "https://cdn.example.net/live" }))
+            }
+            _ => StatusCode::NO_CONTENT.into_response(),
+        }
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let app = axum::Router::new()
+                .route("/hook", axum::routing::post(handle))
+                .with_state(state);
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    (url, seen)
+}
+
+/// A request to the balancer as viewer `client` with `User-Agent: agent`.
+fn lb_as(c: &TestCluster, path: &str, client: &str, agent: &str) -> Reply {
+    send(
+        c.nodes[0].api(),
+        "GET",
+        path,
+        None,
+        &[("X-Forwarded-For", client), ("User-Agent", agent)],
+    )
+    .expect("an answer from the balancer")
+}
+
+#[test]
+fn a_play_redirect_hook_steers_viewers_and_falls_back_to_the_balancer() {
+    let (hook_url, seen) = redirect_hook();
+    let mut balancer = local();
+    balancer["hooks"] = json!({ "endpoints": [{
+        "type": "play_redirect", "id": "geo", "url": hook_url,
+        "timeout_ms": 400, "allowed_hosts": ["cdn.example.net"]
+    }] });
+    let options = Options {
+        roles: vec![
+            (0, json!(["controller", "balancer"])),
+            (1, json!(["controller", "deliver"])),
+            (2, json!(["controller", "deliver"])),
+        ],
+        extra: vec![(0, balancer), (1, edge()), (2, edge())],
+        cluster_extra: vec![(0, json!({ "balancer": { "redirect": { "hook": "geo" } } }))],
+        play: vec![0, 1, 2],
+        play_urls: true,
+        http_extra: vec![(0, json!({ "trusted_proxies": ["127.0.0.0/8"] }))],
+        ..Options::default()
+    };
+    let c = TestCluster::start("balancer-hook", 3, &options);
+    c.wait_until(
+        "n0 sees both edges as available",
+        Duration::from_secs(60),
+        |c| {
+            let v = balancer_view(c);
+            status_of(&v, "n1").as_deref() == Some("available")
+                && status_of(&v, "n2").as_deref() == Some("available")
+        },
+    );
+    c.wait_until("n0 has both catalogues", Duration::from_secs(60), |c| {
+        (0..2).all(|k| {
+            let id = format!("n{}", k + 1);
+            c.nodes_view(0)
+                .as_array()
+                .and_then(|a| a.iter().find(|n| n["id"] == id.as_str()).cloned())
+                .is_some_and(|n| n["catalogue_streams"].as_u64() == Some(1))
+        })
+    });
+    let path = "/lb/hls/cam/index.m3u8?token=tok-5e1f9a&x=1";
+    let rest = "/hls/cam/index.m3u8?token=tok-5e1f9a&x=1";
+    let play_url = |i: usize| format!("http://{}", c.nodes[i].api());
+
+    // The balancer's own choice for this viewer (the hook has no opinion).
+    let own = lb_as(&c, path, &client(3), "plain");
+    assert_eq!(own.status, 302, "{}", own.body);
+    let own = own.header("location").unwrap().to_owned();
+    let own_node = target(&c, &own);
+    let other = 3 - own_node;
+
+    // ---- a node answer: that node, with path and query ----
+    let r = lb_as(&c, path, &client(3), &format!("node:n{other}"));
+    assert_eq!(r.status, 302, "{}", r.body);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        r.header("location"),
+        Some(format!("{}{rest}", play_url(other)).as_str())
+    );
+
+    // ---- a url answer on an allowed host: that base, with path and query ----
+    let r = lb_as(&c, path, &client(3), "cdn");
+    assert_eq!(r.status, 302, "{}", r.body);
+    assert_eq!(
+        r.header("location"),
+        Some(format!("https://cdn.example.net/live{rest}").as_str())
+    );
+
+    // ---- everything else: the balancer's own choice ----
+    for agent in ["foreign", "ghost", "refuse", "slow", "plain"] {
+        let started = Instant::now();
+        let r = lb_as(&c, path, &client(3), agent);
+        assert_eq!(r.status, 302, "{agent}: {}", r.body);
+        assert_eq!(r.header("location"), Some(own.as_str()), "{agent}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1400),
+            "{agent} took {:?}",
+            started.elapsed()
+        );
+    }
+
+    // ---- many viewers at once: every one gets a redirect ----
+    let handles: Vec<_> = (0..40)
+        .map(|i| {
+            let addr = c.nodes[0].api();
+            std::thread::spawn(move || {
+                send(
+                    addr,
+                    "GET",
+                    "/lb/play/cam?token=tok-5e1f9a",
+                    None,
+                    &[
+                        ("X-Forwarded-For", &client(100 + i)),
+                        ("User-Agent", "slow-ok"),
+                    ],
+                )
+                .map(|r| r.status)
+            })
+        })
+        .collect();
+    for h in handles {
+        assert_eq!(h.join().unwrap(), Some(302));
+    }
+
+    // ---- what the hook saw: no path, no query, no token ----
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.len() >= 8, "{seen:?}");
+    let first = &seen[0];
+    assert_eq!(first["hook"], "play.redirect");
+    assert_eq!(first["stream"], "cam");
+    assert_eq!(first["family"], "hls");
+    assert_eq!(first["ip"], client(3));
+    assert_eq!(first["default"], format!("n{own_node}"));
+    let nodes: BTreeSet<String> = first["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["node"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(nodes, BTreeSet::from(["n1".to_owned(), "n2".to_owned()]));
+    for body in &seen {
+        let text = body.to_string();
+        assert!(
+            !text.contains("tok-5e1f9a"),
+            "the token reached the hook: {text}"
+        );
+        assert!(
+            !text.contains("index.m3u8"),
+            "the path reached the hook: {text}"
+        );
+    }
+
+    // ---- the decisions say the hook chose ----
+    let view = balancer_view(&c);
+    assert!(
+        view["counters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["reason"] == "hook" && x["node"] == format!("n{other}").as_str()),
+        "{view}"
+    );
+    assert!(!view.to_string().contains("tok-5e1f9a"));
 }

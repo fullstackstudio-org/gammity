@@ -37,6 +37,8 @@ mod alert_tests;
 #[cfg(test)]
 mod email_tests;
 #[cfg(test)]
+mod enrich_tests;
+#[cfg(test)]
 mod inline_tests;
 #[cfg(test)]
 mod log_tests;
@@ -55,6 +57,7 @@ use gammity_config::model::{Exporter, WebhookEvent};
 use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
+use crate::hooks::enrich::Enricher;
 use sink::{Context, Delivery, DeliveryError, SinkConfig, SinkStats};
 
 pub use events::{AlertBus, AlertEvent, AlertEvent as Event};
@@ -443,7 +446,15 @@ impl MonitoringManager {
     fn start_alert(&self, exporter: &Exporter, cancel: CancellationToken) -> BoardEntry {
         let id = exporter.id().to_owned();
         match Alert::build(exporter, context(&self.api)) {
-            Ok(Some((config, delivery))) => {
+            Ok(Some((mut config, delivery))) => {
+                if let Some(binding) = exporter.enrich() {
+                    config = config.enriching(Enricher::for_exporter(
+                        &self.api,
+                        &id,
+                        binding,
+                        crate::sys::hostname(),
+                    ));
+                }
                 let stats = Arc::new(SinkStats::default());
                 tokio::spawn(sink::run(
                     config,

@@ -166,9 +166,8 @@ fn bindings(config: &Config, id: &str) -> Vec<String> {
         }
     }
     for source in &config.provisioning.sources {
-        let ProvisioningSource::Discover(d) = source;
-        if d.hook == id {
-            out.push(format!("provisioning:{}", d.id));
+        if source.hook() == id {
+            out.push(format!("provisioning:{}", source.id()));
         }
     }
     out
@@ -411,6 +410,16 @@ pub(crate) async fn test_endpoint(
             HookEndpoint::SessionEvents(def) => test_session_events(run, &caller, def).await,
             HookEndpoint::SourceDiscover(_) => {
                 test_discover(run, &caller, &config, &endpoint).await
+            }
+            // Round 3 hook points: their tasks (R3-3 to R3-8) add the sample requests.
+            HookEndpoint::InputSelect(_)
+            | HookEndpoint::PlayRedirect(_)
+            | HookEndpoint::StreamMetadata(_)
+            | HookEndpoint::Scte35Decide(_)
+            | HookEndpoint::AlertEnrich(_)
+            | HookEndpoint::RecordDone(_)
+            | HookEndpoint::ConfigChanged(_) => {
+                run.failed("Testing this hook point is not available yet.")
             }
         }
     };
@@ -852,9 +861,9 @@ async fn test_discover(
     endpoint: &HookEndpoint,
 ) -> HookTestResponse {
     let id = endpoint.id();
-    let source = config.provisioning.sources.iter().find_map(|s| {
-        let ProvisioningSource::Discover(d) = s;
-        (d.hook == id).then(|| d.clone())
+    let source = config.provisioning.sources.iter().find_map(|s| match s {
+        ProvisioningSource::Discover(d) => (d.hook == id).then(|| d.clone()),
+        ProvisioningSource::Metadata(_) => None,
     });
     let source: DiscoverSource = match source {
         Some(s) => s,

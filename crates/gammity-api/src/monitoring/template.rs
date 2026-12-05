@@ -3,7 +3,10 @@
 //! The grammar and the field names are checked by `gammity-config` when the config loads, so a
 //! template that gets here parses.
 
-use gammity_config::alert_template::{self, Segment};
+use std::collections::BTreeMap;
+
+use gammity_config::alert_template::{self, EXTRA_PREFIX, Segment};
+use serde_json::Value;
 
 use super::events::AlertEvent;
 use super::rfc3339_utc;
@@ -51,6 +54,17 @@ pub struct Fields {
     pub severity: String,
     /// The name of the alert rule for people (not a template field; the id when it has none).
     pub rule_name: String,
+    /// The fields an `alert.enrich` hook added, as text, for `{{extra.<key>}}` and the lines
+    /// of the text exporters. Empty without enrichment.
+    pub extra: BTreeMap<String, String>,
+}
+
+/// A field value of a hook as text: a string as is, a number or a boolean as written in JSON.
+fn extra_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 impl Fields {
@@ -83,6 +97,12 @@ impl Fields {
             host: host.unwrap_or_default().to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             url,
+            extra: event
+                .extra
+                .iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), extra_text(v)))
+                .collect(),
             rule: event.rule.clone().unwrap_or_default(),
             severity: event.severity().as_str().to_owned(),
             rule_name: event.rule_name.clone().unwrap_or_default(),
@@ -90,6 +110,9 @@ impl Fields {
     }
 
     fn get(&self, name: &str) -> &str {
+        if let Some(key) = name.strip_prefix(EXTRA_PREFIX) {
+            return self.extra.get(key).map_or("", String::as_str);
+        }
         match name {
             "event" => &self.event,
             "stream" => &self.stream,
@@ -117,6 +140,27 @@ impl Fields {
         } else {
             format!("{} ({})", self.stream_name, self.stream)
         }
+    }
+
+    /// The enrichment as `key: value` lines (in key order), one per field; empty without
+    /// enrichment. The values were cleaned of control characters when they were accepted.
+    #[must_use]
+    pub fn extra_lines(&self) -> Vec<String> {
+        self.extra
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect()
+    }
+
+    /// [`Fields::describe`] followed by the enrichment, one `key: value` line each.
+    #[must_use]
+    pub fn describe_with_extra(&self) -> String {
+        let mut text = self.describe();
+        for line in self.extra_lines() {
+            text.push('\n');
+            text.push_str(&line);
+        }
+        text
     }
 
     /// The name of the rule, or its id when it has no name.
@@ -308,10 +352,27 @@ mod tests {
             host: "edge1".into(),
             version: "0.2.0".into(),
             url: String::new(),
+            extra: BTreeMap::new(),
             rule: String::new(),
             severity: "warning".into(),
             rule_name: String::new(),
         }
+    }
+
+    #[test]
+    fn extra_fields_render_in_templates_and_as_lines() {
+        let mut f = fields();
+        f.extra.insert("customer".into(), "ACME \"BV\"".into());
+        f.extra.insert("tier".into(), "2".into());
+        let t = Template::parse("{{extra.customer}}/{{extra.tier}}/{{extra.none}}").unwrap();
+        assert_eq!(t.render(&f, Escape::None), "ACME \"BV\"/2/");
+        assert_eq!(t.render(&f, Escape::Json), "ACME \\\"BV\\\"/2/");
+        assert_eq!(f.extra_lines(), ["customer: ACME \"BV\"", "tier: 2"]);
+        assert!(
+            f.describe_with_extra()
+                .ends_with("\ncustomer: ACME \"BV\"\ntier: 2")
+        );
+        assert_eq!(fields().describe_with_extra(), fields().describe());
     }
 
     #[test]

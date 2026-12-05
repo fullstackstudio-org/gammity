@@ -9,7 +9,7 @@
 //! ends of client sessions. The producer never waits for
 //! a sink: a sink that cannot keep up misses events on its own receiver.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -66,6 +66,9 @@ pub struct AlertEvent {
     /// it queues the event, so every retry of one event carries the same id. Not part of any
     /// body.
     pub delivery: Option<String>,
+    /// The fields an `alert.enrich` hook added (already checked and cleaned); `None` without
+    /// enrichment. Set by the sink of an exporter with `enrich`, never by a producer.
+    pub extra: Option<BTreeMap<String, Value>>,
     /// The alert rule that raised a `rule_firing` or `rule_resolved` event.
     pub rule: Option<String>,
     /// The name of that rule for people.
@@ -94,6 +97,7 @@ impl AlertEvent {
             threshold: None,
             test: false,
             delivery: None,
+            extra: None,
             rule: None,
             rule_name: None,
             severity: None,
@@ -228,6 +232,10 @@ impl AlertEvent {
             }
             if self.test {
                 o.insert("test".into(), json!(true));
+            }
+            // Only an enriched event has it, so the body of every other event is unchanged.
+            if let Some(extra) = self.extra.as_ref().filter(|x| !x.is_empty()) {
+                o.insert("extra".into(), json!(extra));
             }
         }
         // Receivers have always seen the keys sorted; keep the payload byte for byte.

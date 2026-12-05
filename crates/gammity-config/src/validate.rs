@@ -35,6 +35,7 @@ mod dvr;
 mod fallback;
 mod filter;
 mod geoip;
+mod hook_bindings;
 mod hooks;
 mod inline;
 mod ladder;
@@ -1333,6 +1334,8 @@ impl Validator {
             self.fail_on(&format!("{base}.backup.fail_on"), list);
         }
 
+        self.backup_select(base, s);
+        self.scte35_decide(base, s);
         self.processing(base, &s.processing);
         self.stream_custom_tables(base, s);
         self.stream_quality(base, &s.quality);

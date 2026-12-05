@@ -5,14 +5,17 @@
 //! - [`answer`]: turns the answer of a `source.discover` hook into a checked channel list.
 //! - [`propose`]: turns (config, source, channels) into a proposal and applies it to a config
 //!   draft. Both are pure: no I/O, no clock, no global state.
+//! - [`metadata`]: the sources of type `metadata` (`stream.metadata`): their answer, their
+//!   `update`-only proposal and their precedence over `discover` sources.
 //! - [`run`]: the schedule, the last good answer on disk, the proposals, review and
-//!   automatic apply.
+//!   automatic apply, for both source types.
 //!
 //! A source that leaves the config stops managing its streams: they keep their `provisioned`
 //! marker (the config check warns that nothing keeps them in step) and stay as they are; the
 //! last good answer of the source is removed.
 
 pub mod answer;
+pub mod metadata;
 pub mod propose;
 pub mod run;
 

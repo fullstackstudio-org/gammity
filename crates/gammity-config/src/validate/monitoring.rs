@@ -95,6 +95,7 @@ impl Validator {
                     ),
                 );
             }
+            self.exporter_enrich(&base, e);
             match e {
                 Exporter::Influxdb(x) => self.influx_exporter(&base, x),
                 Exporter::Webhook(x) => self.webhook_exporter(&base, x),

@@ -137,7 +137,9 @@ fn the_example_files_parse_validate_and_round_trip() {
         .collect();
     assert_eq!(bound, ["platform", "contribution", "origin", "hls"]);
     let provisioning = example("provisioning.json");
-    let ProvisioningSource::Discover(source) = &provisioning.provisioning.sources[0];
+    let ProvisioningSource::Discover(source) = &provisioning.provisioning.sources[0] else {
+        panic!("a discover source")
+    };
     assert_eq!(source.hook, "channels");
     assert_eq!(
         provisioning.streams[1].provisioned.as_ref().unwrap().key,
@@ -244,8 +246,8 @@ fn unknown_keys_and_types_do_not_parse() {
         json!({ "type": "source_discover", "id": "r", "url": "https://h.example.net/", "batch_max": 1 }),
         json!({ "type": "session_events", "id": "r", "url": "https://h.example.net/", "events": ["begin"] }),
         json!({ "type": "output_resolve", "id": "r", "url": "https://h.example.net/", "nope": 1 }),
-        // A type of round 3 does not exist yet.
-        json!({ "type": "play_redirect", "id": "r", "url": "https://h.example.net/" }),
+        // A type that does not exist.
+        json!({ "type": "no_such_hook", "id": "r", "url": "https://h.example.net/" }),
     ] {
         let c = with_endpoint(bad.clone());
         assert!(gammity_config::parse_value(&c).is_err(), "{bad}");
@@ -263,7 +265,7 @@ fn unknown_keys_and_types_do_not_parse() {
     assert!(gammity_config::parse_value(&c).is_err());
     // Provisioning: unknown source types, unknown keys and values.
     for bad in [
-        json!({ "type": "metadata", "id": "m", "hook": "d" }),
+        json!({ "type": "no_such_source", "id": "m", "hook": "d" }),
         json!({ "type": "discover", "id": "m", "hook": "d", "template": "a", "nope": 1 }),
         json!({ "type": "discover", "id": "m", "hook": "d", "template": "a", "apply": "ask" }),
         json!({ "type": "discover", "id": "m", "hook": "d", "template": "a", "on_missing": "x" }),
@@ -663,7 +665,9 @@ fn a_minimal_source_is_valid_and_has_its_defaults() {
     assert_valid(&c);
     assert!(errors(&c).is_empty());
     let config = parsed(&c);
-    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0];
+    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0] else {
+        panic!("a discover source")
+    };
     assert!(s.enabled);
     assert_eq!(
         (s.refresh_s, s.max_missing_pct, s.max_channels),
@@ -803,7 +807,9 @@ fn fields_and_ignore_are_checked() {
     });
     assert_valid(&c);
     let config = parsed(&c);
-    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0];
+    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0] else {
+        panic!("a discover source")
+    };
     assert_eq!(s.fields().len(), 5);
     assert_eq!(s.fields()[3], ProvisionField::ServiceName);
     assert_eq!(ProvisionField::TvgId.as_str(), "tvg_id");

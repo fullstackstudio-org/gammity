@@ -180,9 +180,9 @@ pub(crate) async fn apply(
         }
     }
     let config = api.config().config();
-    match run::discover(&config, &id) {
+    match run::source_of(&config, &id) {
         None => return unknown(&id),
-        Some(def) if !def.enabled => return disabled(&id),
+        Some(def) if !def.enabled() => return disabled(&id),
         Some(_) => {}
     }
     run::apply_change(&api, &id, request.keys, revision, ApplyMode::Manual).await

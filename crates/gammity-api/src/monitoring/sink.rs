@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::events::{AlertEvent, now_ms};
 use super::template::Fields;
+use crate::hooks::enrich::Enricher;
 
 /// First retry delay; doubles per retry.
 pub(super) const BACKOFF_START: Duration = Duration::from_secs(1);
@@ -108,6 +109,9 @@ pub struct SinkStats {
     failed: AtomicU64,
     suppressed: AtomicU64,
     missed: AtomicU64,
+    enriched: AtomicU64,
+    enrich_suppressed: AtomicU64,
+    enrich_failed: AtomicU64,
     last_ok_ms: AtomicU64,
     last_error: Mutex<Option<(u64, String)>>,
     queue: Mutex<Option<Arc<Queue>>>,
@@ -126,6 +130,12 @@ pub struct SinkSnapshot {
     pub dropped: u64,
     /// Events left out by the cooldown.
     pub suppressed: u64,
+    /// Events that got fields from an `alert.enrich` hook.
+    pub enriched: u64,
+    /// Events the `alert.enrich` hook dropped (only with `may_suppress`).
+    pub enrich_suppressed: u64,
+    /// Events whose `alert.enrich` call failed or gave an unusable answer: sent unchanged.
+    pub enrich_failed: u64,
     /// Unix milliseconds of the last successful delivery.
     pub last_ok_ms: Option<u64>,
     /// Unix milliseconds and text of the last failed delivery attempt.
@@ -136,6 +146,21 @@ impl SinkStats {
     fn ok(&self, events: usize) {
         self.sent.fetch_add(events as u64, Ordering::Relaxed);
         self.last_ok_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// An event got fields from the enrich hook.
+    pub(crate) fn note_enriched(&self) {
+        self.enriched.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The enrich hook dropped an event.
+    pub(crate) fn note_enrich_suppressed(&self) {
+        self.enrich_suppressed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The enrich hook gave nothing usable; the event went out unchanged.
+    pub(crate) fn note_enrich_failed(&self) {
+        self.enrich_failed.fetch_add(1, Ordering::Relaxed);
     }
 
     fn error(&self, message: &str) {
@@ -165,6 +190,9 @@ impl SinkStats {
             dropped: queue.as_ref().map_or(0, |q| q.dropped())
                 + self.missed.load(Ordering::Relaxed),
             suppressed: self.suppressed.load(Ordering::Relaxed),
+            enriched: self.enriched.load(Ordering::Relaxed),
+            enrich_suppressed: self.enrich_suppressed.load(Ordering::Relaxed),
+            enrich_failed: self.enrich_failed.load(Ordering::Relaxed),
             last_ok_ms: (last_ok > 0).then_some(last_ok),
             last_error: self
                 .last_error
@@ -296,6 +324,8 @@ pub struct SinkConfig {
     pub queue: usize,
     /// Events that arrive this long after the first one of a batch join its message.
     pub batch_window: Option<Duration>,
+    /// The `enrich` binding of the exporter: asked when an event is taken from the queue.
+    pub enrich: Option<Enricher>,
     /// Alerts below this severity are not sent.
     pub min_severity: Option<AlertSeverity>,
     /// Hours in which only serious alerts are sent.
@@ -319,6 +349,7 @@ impl SinkConfig {
             retries: routing.retries,
             queue: usize::try_from(routing.queue).unwrap_or(usize::MAX),
             batch_window: None,
+            enrich: None,
             // An incident exporter pages people: notices below a warning stay out unless
             // the operator asks for them.
             min_severity: routing
@@ -328,6 +359,13 @@ impl SinkConfig {
             max_per_minute: routing.max_per_minute,
             incident: routing.incident,
         }
+    }
+
+    /// The same sink, asking an `alert.enrich` hook for every event before it is delivered.
+    #[must_use]
+    pub fn enriching(mut self, enricher: Enricher) -> Self {
+        self.enrich = Some(enricher);
+        self
     }
 
     /// The same sink, combining events that follow each other within `window`.
@@ -473,14 +511,16 @@ async fn feed(
 
 /// What the cooldown tells apart: the stream and the event, and for events without a stream
 /// what they are about (the hook of `hook_failing`/`hook_recovered`, the revision of
-/// `config_changed`), so two hooks failing within one cooldown do not hide each other.
+/// `config_changed`, the source of `provisioning_pending`), so two hooks failing or two
+/// sources waiting for review within one cooldown do not hide each other.
 type CooldownKey = (String, WebhookEvent, Option<String>);
 
 fn cooldown_key(event: &AlertEvent) -> CooldownKey {
     let about = match event.kind {
-        WebhookEvent::HookFailing | WebhookEvent::HookRecovered | WebhookEvent::ConfigChanged => {
-            event.input.clone()
-        }
+        WebhookEvent::HookFailing
+        | WebhookEvent::HookRecovered
+        | WebhookEvent::ConfigChanged
+        | WebhookEvent::ProvisioningPending => event.input.clone(),
         // A rule has its own cooldown, and so has every adapter a rule is about.
         _ => event
             .rule
@@ -488,6 +528,37 @@ fn cooldown_key(event: &AlertEvent) -> CooldownKey {
             .map(|r| format!("{r}\u{0}{}", event.input.as_deref().unwrap_or(""))),
     };
     (event.stream.clone(), event.kind, about)
+}
+
+/// What became of an event taken from the queue.
+// Lives for one call on the stack; boxing the event would only add an allocation per alert.
+#[allow(clippy::large_enum_variant)]
+enum Prepared {
+    /// Deliver it (enriched when the exporter has an `enrich` binding and the hook answered).
+    Send(AlertEvent),
+    /// The enrich hook dropped it (`may_suppress`).
+    Dropped,
+    /// The sink is being stopped.
+    Cancelled,
+}
+
+/// Asks the `enrich` hook of the exporter about `event`, once per event: this runs when the
+/// event is taken from the queue, never per delivery attempt. The event is taken out of the
+/// queue before the hook is asked and the wait is bounded by the hook's `timeout_ms`, so a
+/// failing hook delays one event and never loses it.
+async fn prepare(
+    config: &SinkConfig,
+    event: AlertEvent,
+    stats: &SinkStats,
+    cancel: &CancellationToken,
+) -> Prepared {
+    let Some(enricher) = &config.enrich else {
+        return Prepared::Send(event);
+    };
+    tokio::select! {
+        () = cancel.cancelled() => Prepared::Cancelled,
+        e = enricher.apply(event, stats) => e.map_or(Prepared::Dropped, Prepared::Send),
+    }
 }
 
 /// Delivers the queued events one batch after the other.
@@ -500,9 +571,17 @@ async fn send_loop<D: Delivery>(
 ) {
     let mut recent: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
     loop {
-        let first = tokio::select! {
-            () = cancel.cancelled() => return,
-            e = queue.next() => e,
+        // An event the enrich hook drops never starts a batch.
+        let first = loop {
+            let e = tokio::select! {
+                () = cancel.cancelled() => return,
+                e = queue.next() => e,
+            };
+            match prepare(config, e, stats, cancel).await {
+                Prepared::Send(e) => break e,
+                Prepared::Dropped => {}
+                Prepared::Cancelled => return,
+            }
         };
         let mut batch = vec![first];
         if let Some(window) = config.batch_window {
@@ -511,7 +590,11 @@ async fn send_loop<D: Delivery>(
                 tokio::select! {
                     () = cancel.cancelled() => return,
                     () = tokio::time::sleep_until(deadline) => break,
-                    e = queue.next() => batch.push(e),
+                    e = queue.next() => match prepare(config, e, stats, cancel).await {
+                        Prepared::Send(e) => batch.push(e),
+                        Prepared::Dropped => {}
+                        Prepared::Cancelled => return,
+                    },
                 }
             }
         }
@@ -627,11 +710,23 @@ mod tests {
             retries: 0,
             queue: 10,
             batch_window: None,
+            enrich: None,
             min_severity: None,
             quiet_hours: None,
             max_per_minute: None,
             incident: false,
         }
+    }
+
+    #[test]
+    fn provisioning_pending_is_told_apart_by_its_source() {
+        let pending = |source: &str| {
+            let mut e = AlertEvent::new(K::ProvisioningPending, "");
+            e.input = Some(source.to_owned());
+            e
+        };
+        assert_ne!(cooldown_key(&pending("cms")), cooldown_key(&pending("epg")));
+        assert_eq!(cooldown_key(&pending("cms")), cooldown_key(&pending("cms")));
     }
 
     #[test]

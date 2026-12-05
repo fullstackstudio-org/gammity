@@ -101,7 +101,7 @@ impl Telegram {
             None => {
                 let lines: Vec<String> = batch
                     .iter()
-                    .map(|e| self.ctx.fields(e).describe())
+                    .map(|e| self.ctx.fields(e).describe_with_extra())
                     .collect();
                 vec![lines.join("\n")]
             }
