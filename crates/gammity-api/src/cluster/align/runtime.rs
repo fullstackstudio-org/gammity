@@ -287,6 +287,8 @@ impl Align {
         request: Request,
         actor: &str,
     ) -> Result<(), RetargetError> {
+        let actor = sanitize_actor(actor);
+        let actor = actor.as_str();
         if self.queue_retarget(keys, request, actor) {
             return Ok(());
         }
@@ -359,8 +361,29 @@ pub struct RetargetBody {
     pub actor: String,
 }
 
-/// Handles a forwarded request on the controller: `409 not_controller` elsewhere.
-pub fn serve_retarget(svc: &ClusterService, body: &[u8]) -> Response {
+/// The longest actor name (in characters) that reaches the log, the audit and the events.
+pub const ACTOR_MAX_CHARS: usize = 64;
+
+/// Makes an actor name safe to log: control characters are dropped, surrounding whitespace is
+/// trimmed and the name is cut at [`ACTOR_MAX_CHARS`] characters.
+#[must_use]
+pub fn sanitize_actor(actor: &str) -> String {
+    let clean: String = actor.chars().filter(|c| !c.is_control()).collect();
+    clean.trim().chars().take(ACTOR_MAX_CHARS).collect()
+}
+
+/// The actor of a request that arrived over the cluster link: the (sanitized) name the peer
+/// gave, plus the verified node that sent it, so the audit says "actor X via node Y".
+#[must_use]
+pub fn forwarded_actor(actor: &str, sender: &str) -> String {
+    let actor = sanitize_actor(actor);
+    let actor = if actor.is_empty() { "unknown" } else { &actor };
+    format!("{actor} via {}", sanitize_actor(sender))
+}
+
+/// Handles a forwarded request on the controller: `409 not_controller` elsewhere. `sender` is
+/// the verified node id of the cluster link, never a field of the body.
+pub fn serve_retarget(svc: &ClusterService, sender: &str, body: &[u8]) -> Response {
     let Ok(body) = serde_json::from_slice::<RetargetBody>(body) else {
         return refuse(
             StatusCode::BAD_REQUEST,
@@ -372,7 +395,8 @@ pub fn serve_retarget(svc: &ClusterService, body: &[u8]) -> Response {
         RetargetAction::Tighten => Request::Tighten,
         RetargetAction::Fit => Request::Fit,
     };
-    if !svc.align().queue_retarget(&body.keys, request, &body.actor) {
+    let actor = forwarded_actor(&body.actor, sender);
+    if !svc.align().queue_retarget(&body.keys, request, &actor) {
         return refuse(
             StatusCode::CONFLICT,
             "not_controller",

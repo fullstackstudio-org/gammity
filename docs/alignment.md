@@ -192,7 +192,7 @@ lower `tolerance_ms` (see [Measured](#measured)).
 
 Events (see [alerts.md](alerts.md#events)): `align_lost` when a stream has been `behind`, `ahead`, `no_plan`, `no_memory` or on
 `different_source` for 10 seconds, `align_restored` when it is back, and `align_retarget` when the decider moves the
-target. A stream that is `alone`, `off`, `unsupported` or `fed_by_member` never raises `align_lost`: those are
+target; its text says who asked, and a request forwarded from another server reads `<actor> via <node>` (the actor is cut at 64 characters, the node is the one that signed the request). A stream that is `alone`, `off`, `unsupported` or `fed_by_member` never raises `align_lost`: those are
 deliberate setups, not faults.
 
 ## Memory

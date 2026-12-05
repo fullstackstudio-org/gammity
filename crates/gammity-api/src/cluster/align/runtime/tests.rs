@@ -211,6 +211,30 @@ fn a_hold_needs_a_plan_and_a_live_edge() {
 }
 
 #[test]
+fn an_actor_name_is_cut_and_stripped_of_control_characters() {
+    assert_eq!(sanitize_actor("  ad\u{0}min\n\u{1b}[31m  "), "admin[31m");
+    let long = "x".repeat(500);
+    assert_eq!(sanitize_actor(&long).chars().count(), ACTOR_MAX_CHARS);
+    // Multi-byte characters are cut on a character boundary.
+    let wide = "\u{e9}".repeat(100);
+    assert_eq!(sanitize_actor(&wide).chars().count(), ACTOR_MAX_CHARS);
+    assert_eq!(sanitize_actor(""), "");
+}
+
+#[test]
+fn a_forwarded_actor_names_the_verified_sender_not_the_body() {
+    assert_eq!(forwarded_actor("alice", "n2"), "alice via n2");
+    assert_eq!(forwarded_actor("", "n2"), "unknown via n2");
+    // A peer cannot pass for the automatic rise or for another node.
+    assert_eq!(forwarded_actor("auto", "n2"), "auto via n2");
+    let spoof = format!("{}\nvia n1", "y".repeat(200));
+    let actor = forwarded_actor(&spoof, "n2");
+    assert!(actor.ends_with(" via n2"), "{actor}");
+    assert!(!actor.contains('\n'));
+    assert!(actor.chars().count() <= ACTOR_MAX_CHARS + " via ".len() + ACTOR_MAX_CHARS);
+}
+
+#[test]
 fn a_retarget_without_a_decider_here_is_not_queued() {
     let align = Align::new();
     assert!(!align.queue_retarget(&["news".to_owned()], Request::Tighten, "admin"));

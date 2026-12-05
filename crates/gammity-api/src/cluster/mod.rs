@@ -1856,9 +1856,13 @@ async fn align_exchange(
 }
 
 /// `POST /cluster/v1/align/retarget`: a member forwards an operator's request to the decider.
-async fn align_retarget(State(api): State<ApiState>, body: Bytes) -> Response {
+async fn align_retarget(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
     match api.cluster() {
-        Some(c) => align::runtime::serve_retarget(c, &body),
+        Some(c) => align::runtime::serve_retarget(c, &sender, &body),
         None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
     }
 }

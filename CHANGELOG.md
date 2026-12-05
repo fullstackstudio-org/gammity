@@ -54,6 +54,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Security
 
+- **Cluster alignment retarget requests name the verified sender and a bounded actor.** A member forwards an operator's retarget request to the decider with an actor name, and the decider wrote that name to its log and to the `align_retarget` event as given, so a peer could put any unbounded string (control characters included) there. The actor is now cut at 64 characters with control characters removed, and a forwarded request is recorded as `<actor> via <node>`, with the node taken from the signed cluster link and not from the body.
 - **A viewer token bound to one session (`bind: "session"`) could be shared** by adding base64 padding: `h.c.s=`,
   `h.c.s==`, `h=.c.s` or a `%3D` in the query still verified, but each spelling counted as a new token, so every copy
   bound to a new client. Signed tokens with an `=` are now refused (`invalid token`) on every protocol, SRT stream ids
