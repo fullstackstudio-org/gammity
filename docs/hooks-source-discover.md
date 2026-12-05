@@ -184,10 +184,12 @@ The checks:
   of the server for the provider), and no options after a `#` in an address (use the fields of the input instead);
 - the **host policy of `input.resolve`**: with `allowed_hosts` every input address must match an entry (a multicast
   `udp` group is always fine); without it any host passes. Loopback, link-local and unspecified addresses and
-  `localhost` pass only when `allowed_hosts` lists them;
+  `localhost` pass only when `allowed_hosts` lists them exactly (the name in full or the address; a `*.suffix`
+  pattern does not count);
 - **host names are resolved once, when the answer is checked**: at the fetch, and again after a restart or a config
   change. A name that points at a loopback, link-local, unspecified or multicast address is skipped unless
-  `allowed_hosts` lists it, and so is a name that does not resolve (the check fails closed);
+  `allowed_hosts` lists that name exactly, and so is a name that does not resolve (the check fails closed). A name
+  matched only by a `*.suffix` pattern is resolved and checked like any other;
 - a `resolve` binding names an `input_resolve` endpoint that exists;
 - **sensitive fields need the template**: an input may only turn `tls_verify` off, or set `descramble`, `interface`
   or (on `udp`) `source`, when an input of the template does so too. The operator chooses these for a source, the
@@ -215,14 +217,17 @@ So every input that comes from an answer gets a `guard`, with the `allowed_hosts
 An input with a `guard` checks every address *when it connects*, the way an `input.resolve` target does: the DNS
 answer of every name, the target of every redirect, and every variant, playlist and segment URL of an HLS input. A
 loopback, link-local, unspecified or multicast address is refused, unless its host (the name or the address itself)
-matches an entry of the guard's `allowed_hosts`. The decision is per host: a listed host that redirects to an unlisted
+is listed exactly in the guard's `allowed_hosts`. A `*.suffix` entry matches names only: a name under it is still
+refused when it resolves to such an address. The decision is per host: a listed host that redirects to an unlisted
 one gets no further. Private ranges (`10.0.0.0/8`, `192.168.0.0/16`, ...) are not refused. The same holds for `rtsp`
 (including its redirects), `rtmp` and `srt` callers. The guard of a `resolve` target replaces it while that target is
 in use.
 
 The provider cannot set or weaken the guard: whatever the answer says about it is replaced. When `allowed_hosts`
-changes, the next run proposes an `update` of the inputs with the new list. An entry of `allowed_hosts` is trust in
-everything under it: `*.example.net` lets every name under it point anywhere, so list exact names where you can.
+changes, the next run proposes an `update` of the inputs with the new list. A `*.suffix` entry is trust in the names
+under it, not in the addresses they resolve to: `*.example.net` lets the inputs use every name under it, but a name
+there that resolves to `127.0.0.1` or `169.254.169.254` is still refused. Only a name or an address listed exactly may
+reach a loopback, link-local, unspecified or multicast address.
 Removing the `guard` of an input by hand makes it an input like one you wrote yourself, until the next `update` of
 `inputs` puts it back.
 
@@ -354,7 +359,8 @@ The families of [hooks.md](hooks.md#metrics) apply with `point="source.discover"
   compromised hook cannot add a stream that publishes somewhere or plays without the policy of the template.
 - **Limit where inputs may point** with `allowed_hosts`: the list of hosts you expect (`*.provider.example.net`, a few
   IP addresses). Without it a compromised hook could point an input at any host, which makes gammity fetch from it.
-  Local, link-local and unspecified addresses always need an explicit entry.
+  Local, link-local and unspecified addresses always need an exact entry (the name or the address); a pattern
+  never trusts them.
 - **Bounds.** An answer is at most 8 MiB, `max_channels` channels, 16 inputs per channel; a run that goes over fails
   without changing anything.
 - **Never put a secret in `params`** or in the input URLs of the list: they are in the config and the dashboard. Use an

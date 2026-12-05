@@ -9,7 +9,8 @@
 //!   keep checking tokens for `overlap_s` seconds.
 //! - `DELETE /access/signed/{id}/keys/{kid}`: removes a key (not the last one).
 //! - `POST /access/signed/{id}/keys/{kid}/secret`: the secret or private key of a key, for the
-//!   middleware that signs (admin; audited as every admin `POST`).
+//!   middleware that signs (admin; audited as every admin `POST`). A key kept in the
+//!   environment is shown as its `${env:NAME}` reference, never as the value.
 //! - `GET /access/signed/{id}/jwks`: the Ed25519 public keys as a JWKS.
 //! - `POST /access/signed/{id}/sign`: signs a token.
 //! - `POST /access/signed/{id}/revoke`: refuses a token id from now on.
@@ -28,7 +29,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::{AuthBackend, Config, Input, Output, SignedAuthBackend, SigningAlg};
-use gammity_config::{MutationError, Revision};
+use gammity_config::{MutationError, Revision, SecretKind};
 
 use super::mutate;
 use crate::ApiState;
@@ -382,6 +383,21 @@ pub(crate) async fn reveal(
             &[],
         );
     };
+    // A key kept in the environment is shown as its `${env:NAME}` reference, never as the
+    // value: the reference names where the key lives, while resolving it here would let
+    // anyone who may edit the config read any variable of the process environment.
+    if let SecretKind::Env(_) = secret.kind() {
+        tracing::info!(backend = %id, kid = %kid, "reference of a viewer token key shown");
+        return no_store(ok(
+            &api,
+            &SigningKeySecret {
+                kid: k.kid.clone(),
+                alg: k.alg,
+                secret: secret.raw().to_owned(),
+                private_key_pem: None,
+            },
+        ));
+    }
     let secret = match secret.resolve() {
         Ok(s) => s.into_owned(),
         Err(e) => {

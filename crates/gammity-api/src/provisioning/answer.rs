@@ -548,7 +548,8 @@ fn reference_path(value: &Value) -> Option<String> {
 }
 
 /// The host names (never literal addresses) the inputs of `answer` name that `allowed_hosts`
-/// does not list: the names [`screen_names`] needs resolved.
+/// does not list exactly: the names [`screen_names`] needs resolved. A name matched only by
+/// a `*.suffix` pattern is resolved too: a pattern trusts names, not their addresses.
 #[must_use]
 pub(crate) fn names_to_resolve(answer: &Answer, allowed_hosts: &[String]) -> BTreeSet<String> {
     let patterns = HostPatterns::new(allowed_hosts);
@@ -558,13 +559,16 @@ pub(crate) fn names_to_resolve(answer: &Answer, allowed_hosts: &[String]) -> BTr
         .flat_map(|c| c.inputs.iter().flatten())
         .flat_map(input_hosts)
         .filter_map(|(_, host)| match HostOf::parse(&host) {
-            HostOf::Name(name) if !patterns.matches(&HostOf::Name(name.clone())) => Some(name),
+            HostOf::Name(name) if !patterns.lists_exactly(&HostOf::Name(name.clone())) => {
+                Some(name)
+            }
             _ => None,
         })
         .collect()
 }
 
-/// Skips the channels with an input whose host name `allowed_hosts` does not list and that
+/// Skips the channels with an input whose host name `allowed_hosts` does not list exactly
+/// (a `*.suffix` pattern does not count) and that
 /// resolved to a loopback, link-local, unspecified or multicast address, or did not resolve
 /// at all (`resolved` lacks it or holds `None`): the address policy of `input.resolve`,
 /// applied when the answer is checked. The literal-address policy already ran in [`parse`].
@@ -586,7 +590,7 @@ pub(crate) fn screen_names(
                     let HostOf::Name(name) = HostOf::parse(&host) else {
                         return None;
                     };
-                    if patterns.matches(&HostOf::Name(name.clone())) {
+                    if patterns.lists_exactly(&HostOf::Name(name.clone())) {
                         return None;
                     }
                     let what = format!("inputs[{i}].{field}");

@@ -165,7 +165,9 @@ when a key leaked).
 ### Export
 
 - `POST /api/v1/access/signed/{id}/keys/{kid}/secret` (admin): the secret of an HS256 key, or the private key of an
-  Ed25519 key as base64url seed and as PKCS#8 PEM. The dashboard's **Show secret** calls it.
+  Ed25519 key as base64url seed and as PKCS#8 PEM. The dashboard's **Show secret** calls it. A key kept in the
+  environment (`"secret": "${env:NAME}"`) is shown as that reference, never as its value: take the key from wherever
+  you set that variable.
 - `GET /api/v1/access/signed/{id}/jwks`: the Ed25519 public keys that are not retired, as a JWKS (RFC 7517), for
   another verifier. HS256 keys are never listed.
 

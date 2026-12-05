@@ -670,3 +670,53 @@ async fn keys_are_generated_rotated_and_exported_through_the_api() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revealing_a_key_held_in_the_environment_shows_the_reference_not_the_value() {
+    // `PATH` is always set and long enough for an hs256 key; it stands for any variable of
+    // the process environment, such as a cloud credential.
+    let value = std::env::var("PATH").expect("PATH is set");
+    assert!(
+        value.chars().count() >= 32,
+        "PATH is too short for this test"
+    );
+    let file = fixture("h264_aac_spts.ts");
+    let text = format!(
+        r#"{{ "version": 1,
+          "auth": {{ "backends": [
+            {{ "type": "signed", "id": "envkeys",
+               "keys": [{{ "kid": "e1", "secret": "${{env:PATH}}" }}] }} ] }},
+          "streams": [{{ "id": "a", "inputs": [{{ "type": "file", "id": "f", "path": "{file}" }}],
+                         "outputs": [{{ "type": "http_ts", "id": "http" }}] }}] }}"#
+    );
+    let s = Server::start("viewer-token-env-reveal", &text).await;
+    let r = s
+        .call_json(
+            Method::POST,
+            "/api/v1/access/signed/envkeys/keys/e1/secret",
+            None,
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let data = r.json()["data"].clone();
+    assert_eq!(data["secret"], "${env:PATH}", "{data}");
+    assert!(data.get("private_key_pem").is_none(), "{data}");
+    assert!(!r.text.contains(&value), "the environment value leaked");
+
+    // The key still signs with the resolved value: only the reveal shows the reference.
+    let r = s
+        .call_json(
+            Method::POST,
+            "/api/v1/access/signed/envkeys/sign",
+            None,
+            &json!({ "viewer": "ann", "streams": ["a"], "ttl_s": 600 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let issued = r.json()["data"]["token"].as_str().unwrap().to_owned();
+    let claims = keyring("e1", &value)
+        .verify(&issued, now(), 0, true)
+        .unwrap();
+    assert_eq!(claims.sub.as_deref(), Some("ann"));
+}

@@ -21,7 +21,8 @@
 //!   proposal automatically again until it changes or an operator applies by hand.
 //! - The host names of provisioned inputs are resolved when an answer is checked (with a short
 //!   timeout); a name that resolves to a loopback, link-local, unspecified or multicast
-//!   address, or does not resolve, skips its channel unless `allowed_hosts` lists it.
+//!   address, or does not resolve, skips its channel unless `allowed_hosts` lists that name
+//!   exactly (a `*.suffix` pattern matches names, not the addresses they resolve to).
 //! - The two source types differ only in their request, answer, proposal and guard
 //!   ([`super::metadata`] for `metadata`); everything else here is shared.
 
@@ -1651,7 +1652,8 @@ mod tests {
         serde_json::from_value(json!({
             "version": 1,
             "hooks": { "endpoints": [{ "type": "source_discover", "id": "channels",
-                "url": "https://hook.example.net/d", "allowed_hosts": ["*.example.net"] }] },
+                "url": "https://hook.example.net/d",
+                "allowed_hosts": ["*.example.net", "o.example.net"] }] },
             "provisioning": { "sources": [{ "type": "discover", "id": "prov", "hook": "channels",
                 "template": "tpl", "id_prefix": "a-", "max_missing_pct": max_missing_pct }] },
             "streams": list
@@ -1870,7 +1872,8 @@ mod tests {
         let text = json!({
             "version": 1,
             "hooks": { "endpoints": [{ "type": "source_discover", "id": "channels",
-                "url": "https://hook.example.net/d", "allowed_hosts": ["*.example.net"] }] },
+                "url": "https://hook.example.net/d",
+                "allowed_hosts": ["*.example.net", "o.example.net"] }] },
             "provisioning": { "sources": [{ "type": "discover", "id": "prov", "hook": "channels",
                 "template": "tpl", "id_prefix": "a-", "apply": "auto", "refresh_s": 0 }] },
             "streams": [{ "id": "tpl", "enabled": false, "inputs": [] }]

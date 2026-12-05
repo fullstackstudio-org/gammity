@@ -322,6 +322,8 @@
       <p class="ld-err" role="alert">{secretError}</p>
     {:else if !secret}
       <p class="ld-hint" aria-busy="true">Loading.</p>
+    {:else if /^\$\{env:[A-Za-z_][A-Za-z0-9_]*\}$/.test(secret.secret)}
+      <p class="ld-hint">This key is kept in the environment variable <code>{secret.secret.slice(6, -1)}</code> of the server. gammity does not show its value: take the key from wherever that variable is set.</p>
     {:else}
       <div class="ld-field">
         <span class="ld-label">{secret.alg === 'ed25519' ? 'Private key (32-byte seed, base64url)' : 'Shared secret'}</span>

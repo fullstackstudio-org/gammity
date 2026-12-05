@@ -207,13 +207,14 @@ impl AddressGuard {
 /// The address policy of an input that carries a `guard` (an input a `source.discover` hook
 /// wrote, docs/hooks-source-discover.md): every host it connects to, including the hosts of
 /// redirects and of HLS playlists and segments, gets [`AddressGuard::strict`] unless the host
-/// matches an entry of the guard's `allowed_hosts` (an exact name, `*.suffix` or an address),
-/// which gets [`AddressGuard::any`]. The decision is per host, so a redirect from a listed host
-/// to an unlisted one is checked on its own.
+/// is listed exactly in the guard's `allowed_hosts` (a name written out in full, or the
+/// address itself), which gets [`AddressGuard::any`]. A `*.suffix` entry matches names only:
+/// a matching name keeps the strict guard, so it cannot be pointed at loopback or a metadata
+/// service. The decision is per host, so a redirect from a listed host to an unlisted one is
+/// checked on its own.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostTrust {
     exact: Vec<String>,
-    suffixes: Vec<String>,
     ips: Vec<IpAddr>,
 }
 
@@ -227,8 +228,8 @@ impl HostTrust {
             let bare = e.trim_start_matches('[').trim_end_matches(']');
             if let Ok(ip) = bare.parse::<IpAddr>() {
                 trust.ips.push(ip);
-            } else if let Some(suffix) = e.strip_prefix("*.") {
-                trust.suffixes.push(format!(".{suffix}"));
+            } else if e.starts_with("*.") || e == "*" {
+                // A pattern trusts names, not addresses: such hosts keep the strict guard.
             } else if !e.is_empty() {
                 trust.exact.push(e);
             }
@@ -246,7 +247,6 @@ impl HostTrust {
             Err(_) => {
                 let name = bare.trim_end_matches('.').to_ascii_lowercase();
                 self.exact.contains(&name)
-                    || self.suffixes.iter().any(|s| name.ends_with(s.as_str()))
             }
         };
         if listed {
@@ -624,7 +624,11 @@ mod tests {
             "[::1]".to_owned(),
         ]);
         assert!(trust.allows("local.example", ip("127.0.0.1")));
-        assert!(trust.allows("edge.cdn.example", ip("169.254.169.254")));
+        // A `*.suffix` pattern matches names only: what such a name resolves to still gets
+        // the strict guard, so a matching name cannot reach loopback or a metadata service.
+        assert!(!trust.allows("edge.cdn.example", ip("169.254.169.254")));
+        assert!(!trust.allows("edge.cdn.example", ip("127.0.0.1")));
+        assert!(trust.allows("edge.cdn.example", ip("192.0.2.10")));
         assert!(trust.allows("[::1]", ip("::1")));
         assert!(trust.allows("::1", ip("::1")));
         // Unlisted hosts get the strict guard, even when a listed host redirects to them.

@@ -16,7 +16,10 @@
 //! - **Answer checks** (Security Considerations): scheme of the input type, at most 4096
 //!   characters, at most 8 mirrors and 16 headers (only for `http`/`hls`), no hop-by-hop or
 //!   `Host` header, and a host policy: with `allowed_hosts` the host must match an entry;
-//!   loopback, link-local, unspecified and multicast literals and `localhost` only when listed.
+//!   loopback, link-local, unspecified and multicast literals and `localhost` only when listed
+//!   exactly. The addresses a name resolves to are checked the same way when connecting
+//!   (the strict [`AddressGuard`]) unless every host of the answer is listed exactly: a
+//!   `*.suffix` pattern matches names, never the addresses they resolve to.
 //!   A failed check is a hook failure whose message names the rule, never the URL.
 
 use std::net::IpAddr;
@@ -228,9 +231,12 @@ pub(crate) fn check_answer(
         .and_then(Value::as_str)
         .ok_or("`url` is missing or not a string")?;
     let patterns = HostPatterns::new(&def.allowed_hosts);
-    let mut all_listed = true;
-    let main = check_url(url, kind, &patterns, "url")?;
-    all_listed &= main.1;
+    // Whether every host of the answer is listed exactly (by name or address): only then may
+    // its names resolve to any address. A `*.suffix` pattern matches names, not addresses.
+    let mut all_named = true;
+    let (main_url, main_listed, main_named) = check_url(url, kind, &patterns, "url")?;
+    all_named &= main_named;
+    let main = (main_url, main_listed);
     let mut mirrors = Vec::new();
     let mut headers = Vec::new();
     if kind.takes_mirrors() {
@@ -243,8 +249,8 @@ pub(crate) fn check_answer(
                 let m = m
                     .as_str()
                     .ok_or_else(|| format!("`mirrors[{i}]` is not a string"))?;
-                let (url, listed) = check_url(m, kind, &patterns, &format!("mirrors[{i}]"))?;
-                all_listed &= listed;
+                let (url, listed, named) = check_url(m, kind, &patterns, &format!("mirrors[{i}]"))?;
+                all_named &= named;
                 mirrors.push((url, listed));
             }
         }
@@ -324,7 +330,7 @@ pub(crate) fn check_answer(
             origin: TargetOrigin::Fresh,
             use_configured_credentials,
             credential_hosts,
-            guard: if all_listed {
+            guard: if all_named {
                 AddressGuard::any()
             } else {
                 AddressGuard::strict()
@@ -361,13 +367,14 @@ pub(crate) fn check_header(name: &str, value: &Value) -> Result<(String, String)
     Ok((name.to_owned(), v.to_owned()))
 }
 
-/// A checked URL and whether its host is listed in `allowed_hosts`.
+/// A checked URL, whether its host matches `allowed_hosts` and whether it is listed exactly
+/// (by name or address, not by a `*.suffix` pattern).
 fn check_url(
     raw: &str,
     kind: ResolveKind,
     patterns: &HostPatterns,
     what: &str,
-) -> Result<(Url, bool), String> {
+) -> Result<(Url, bool, bool), String> {
     if raw.len() > MAX_URL_LEN {
         return Err(format!("`{what}` is longer than {MAX_URL_LEN} characters"));
     }
@@ -388,12 +395,13 @@ fn check_url(
         return Err(format!("`{what}` must be srt://host:port"));
     }
     let listed = host_policy(&host, patterns, what, false)?;
-    Ok((url, listed))
+    Ok((url, listed, patterns.lists_exactly(&host)))
 }
 
 /// The host policy shared by every address a hook names: with `allowed_hosts` the host must
 /// match an entry; loopback, link-local, unspecified and (unless `multicast_ok`) multicast
-/// literals and `localhost` only when listed. Returns whether the host is listed.
+/// literals and `localhost` only when listed exactly (a `*.suffix` pattern does not do).
+/// Returns whether the host matches an entry.
 pub(crate) fn host_policy(
     host: &HostOf,
     patterns: &HostPatterns,
@@ -410,7 +418,7 @@ pub(crate) fn host_policy(
         HostOf::Name(d) => d == "localhost" || d.ends_with(".localhost"),
         HostOf::Ip(ip) => is_special(*ip) && !(multicast_ok && ip.is_multicast()),
     };
-    if special && !listed {
+    if special && !patterns.lists_exactly(host) {
         return Err(format!(
             "the host of `{what}` is a local, link-local or multicast address that allowed_hosts does not list"
         ));
@@ -455,7 +463,11 @@ pub(crate) fn check_udp_address(
     .map(|_| ())
 }
 
-/// The entries of `allowed_hosts`.
+/// The entries of `allowed_hosts`: exact names, `*.suffix` patterns and addresses.
+///
+/// A pattern matches host names only. Whether a host may resolve to (or be) a loopback,
+/// link-local, unspecified or multicast address depends on [`HostPatterns::lists_exactly`]:
+/// a name the operator wrote out, or the address itself, never a pattern.
 pub(crate) struct HostPatterns {
     exact: Vec<String>,
     suffixes: Vec<String>,
@@ -492,6 +504,15 @@ impl HostPatterns {
             HostOf::Name(d) => {
                 self.exact.contains(d) || self.suffixes.iter().any(|s| d.ends_with(s.as_str()))
             }
+            HostOf::Ip(ip) => self.ips.contains(ip),
+        }
+    }
+
+    /// Whether `host` is listed exactly: a name written out in full, or an address. A host
+    /// matched only by a `*.suffix` pattern is not.
+    pub(crate) fn lists_exactly(&self, host: &HostOf) -> bool {
+        match host {
+            HostOf::Name(d) => self.exact.contains(d),
             HostOf::Ip(ip) => self.ips.contains(ip),
         }
     }

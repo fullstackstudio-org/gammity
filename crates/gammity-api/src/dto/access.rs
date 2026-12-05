@@ -106,7 +106,8 @@ pub struct SigningKeySecret {
     /// The algorithm.
     pub alg: SigningAlg,
     /// `hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private
-    /// key, the 32-byte seed in base64url.
+    /// key, the 32-byte seed in base64url. A key kept in the environment is shown as its
+    /// `${env:NAME}` reference, never as the value (and without `private_key_pem`).
     pub secret: String,
     /// `ed25519`: the private key as PKCS#8 PEM, for libraries that read PEM (PHP sodium
     /// takes the seed, PyJWT and openssl take PEM).

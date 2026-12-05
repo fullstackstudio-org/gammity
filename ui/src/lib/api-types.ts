@@ -7399,7 +7399,8 @@ export interface SigningKeySecret {
    * takes the seed, PyJWT and openssl take PEM). */
   private_key_pem?: string | null;
   /** `hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private
-   * key, the 32-byte seed in base64url. */
+   * key, the 32-byte seed in base64url. A key kept in the environment is shown as its
+   * `${env:NAME}` reference, never as the value (and without `private_key_pem`). */
   secret: string;
 }
 

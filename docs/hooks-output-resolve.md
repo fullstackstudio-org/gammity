@@ -208,8 +208,7 @@ Its strictness depends on how the host was allowed:
 | matched only by a `*.suffix` pattern, or by a lone `*` | no loopback, link-local, unspecified or multicast address |
 
 So `"allowed_hosts": ["*.storage.example.net"]` allows every sub-domain of that name, but a name there that resolves
-to `127.0.0.1` or to a metadata service is refused. This is stricter than `input.resolve`, where any matching entry,
-a pattern included, relaxes the check. A refusal is logged at `warn` with the rule that was broken, never the address
+to `127.0.0.1` or to a metadata service is refused, as with `input.resolve` and `source.discover`. A refusal is logged at `warn` with the rule that was broken, never the address
 or a value.
 
 ## Status

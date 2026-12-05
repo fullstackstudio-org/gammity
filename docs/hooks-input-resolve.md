@@ -180,13 +180,23 @@ answer, which counts as a failure of the hook, unless:
 - the host passes the host policy. With `allowed_hosts` set, the host must match an entry: a name, a `*.suffix`
   pattern (which matches the sub-domains, so `*.cdn.example.net` does not match `cdn.example.net` itself) or an IP
   address. In every case loopback, link-local (`169.254.0.0/16`, `fe80::/10`), unspecified and multicast addresses
-  and `localhost` are refused unless the host is listed in `allowed_hosts`. Private ranges (RFC 1918, ULA) are allowed:
-  headends live there.
+  and `localhost` are refused unless the host is listed **exactly** in `allowed_hosts` (the name written out in full,
+  or the address itself; a `*.suffix` pattern does not count). Private ranges (RFC 1918, ULA) are allowed: headends
+  live there.
 
 The same address check runs on the addresses a host name resolves to, in the DNS resolver of the fetch client for
 `http` and `hls` and on the address about to be connected to for `rtsp`, `rtmp` and `srt`, so a name cannot be pointed
-at a metadata service. It is relaxed only when every host of the answer is listed in `allowed_hosts`. A refusal is
-logged at `warn` with the rule that was broken, never the address.
+at a metadata service. It is relaxed only when every host of the answer is listed exactly in `allowed_hosts`:
+
+| The host of the answer | Addresses its name may resolve to |
+|---|---|
+| a name or IP address listed **exactly** in `allowed_hosts` (and every other host of the answer is too) | any: you named it yourself |
+| matched only by a `*.suffix` pattern | no loopback, link-local, unspecified or multicast address |
+
+So `"allowed_hosts": ["*.cdn.example.net"]` allows every sub-domain of that name, but a name there that resolves to
+`127.0.0.1` or to `169.254.169.254` is refused. A pattern trusts names, never the addresses behind them: to reach a
+local or link-local address, list that host name or that address exactly. A refusal is logged at `warn` with the rule
+that was broken, never the address.
 
 ## Status
 

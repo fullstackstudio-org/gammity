@@ -357,14 +357,38 @@ fn every_answer_check() {
         )
         .contains("not in allowed_hosts")
     );
+    let pattern = check(
+        Hls,
+        &["*.cdn.example.net"],
+        json!({ "url": "https://e7.cdn.example.net/x" }),
+    )
+    .unwrap();
+    assert!(pattern.use_configured_credentials);
+    // A `*.suffix` pattern matches names only: their addresses keep the strict guard (no
+    // loopback, link-local or metadata address); a name listed exactly may resolve anywhere.
+    assert_eq!(pattern.guard, gammity_core::AddressGuard::strict());
+    let exact = check(
+        Hls,
+        &["e7.cdn.example.net"],
+        json!({ "url": "https://e7.cdn.example.net/x" }),
+    )
+    .unwrap();
+    assert_eq!(exact.guard, gammity_core::AddressGuard::any());
+    let literal = check(
+        Hls,
+        &["*.cdn.example.net", "10.0.0.5"],
+        json!({ "url": "http://10.0.0.5/x" }),
+    )
+    .unwrap();
+    assert_eq!(literal.guard, gammity_core::AddressGuard::any());
+    // A pattern never makes a `localhost` name acceptable: only listing it exactly does.
     assert!(
-        check(
+        err(
             Hls,
-            &["*.cdn.example.net"],
-            json!({ "url": "https://e7.cdn.example.net/x" })
+            &["*.localhost"],
+            json!({ "url": "http://cam.localhost/x" })
         )
-        .unwrap()
-        .use_configured_credentials
+        .contains("local")
     );
     // The same host as configured may get the configured credentials.
     assert!(

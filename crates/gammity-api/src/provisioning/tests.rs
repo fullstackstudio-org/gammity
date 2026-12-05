@@ -828,8 +828,25 @@ fn host_names_that_resolve_inside_are_skipped_unless_listed() {
     );
     assert!(!reason.contains("169.254"), "{reason}");
 
-    // A listed host is neither resolved nor refused.
-    let listed = ["*.example.net".to_owned()];
+    // A `*.suffix` pattern matches names only: they are still resolved and screened, so a
+    // matching name that resolves to a metadata service or loopback is skipped all the same.
+    let pattern = ["*.example.net".to_owned()];
+    let mut a = answer_of(&c, &body);
+    assert_eq!(names_to_resolve(&a, &pattern).len(), 5);
+    screen_names(&mut a, &pattern, &resolved);
+    let kept: Vec<&str> = a.channels.iter().map(|ch| ch.key.as_str()).collect();
+    assert_eq!(kept, ["public", "literal"]);
+
+    // A host listed exactly is neither resolved nor refused.
+    let listed: Vec<String> = [
+        "metadata.example.net",
+        "loop.example.net",
+        "srt.example.net",
+        "gone.example.net",
+        "public.example.net",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let mut a = answer_of(&c, &body);
     assert!(names_to_resolve(&a, &listed).is_empty());
     screen_names(&mut a, &listed, &BTreeMap::new());

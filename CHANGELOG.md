@@ -66,6 +66,18 @@ All notable changes to gammity are documented in this file. The format is based 
 - **An answer can no longer set sensitive input fields on its own**: `tls_verify: false`, `descramble`, `interface`
   and (on `udp`) `source` are refused unless an input of the template sets them too, and an `srt` input from an answer
   cannot be bonded. The channel is skipped with a reason that names the field, not its value.
+- **A `*.suffix` entry in `allowed_hosts` no longer lets a name reach local addresses.** A pattern such as
+  `*.cdn.example.net` matched host names, but a name under it was then also allowed to resolve to loopback,
+  link-local or multicast addresses, so a hook (or whoever controls DNS for that domain) could point an input at
+  `127.0.0.1` or a cloud metadata service at `169.254.169.254`. For `input.resolve` answers, `source.discover` answers
+  and the `guard` of provisioned inputs, a pattern now matches names only: what such a name resolves to is checked like
+  any unlisted host. A name or an address listed exactly keeps working as before. If you relied on a pattern to reach a
+  local address, list that name or address exactly. A provisioned name matched by a pattern is now resolved when the
+  answer is checked, so a name under it that does not resolve skips its channel, as an unlisted name always did.
+- **Show secret no longer reveals the value of an environment variable.** For a viewer token key kept as
+  `${env:NAME}`, `POST /access/signed/{id}/keys/{kid}/secret` returned the resolved value, so an admin could read any
+  variable of the server's environment by pointing a key at it. It now returns the reference itself, without a PEM,
+  and the dashboard says where the key lives. Signing and checking tokens still use the value.
 
 ### Fixed
 
