@@ -29,6 +29,8 @@ export const EVENT_TEXT: Record<string, string> = {
   ecmg_down: 'ECMG down',
   cp_extended: 'Crypto period extended',
   scte35: 'SCTE-35 cue',
+  ad_break_start: 'Ad break started',
+  ad_break_end: 'Ad break ended',
   rtmp_publish_start: 'Publisher connected',
   rtmp_publish_end: 'Publisher left',
   dvr_disk_full: 'Archive disk full',

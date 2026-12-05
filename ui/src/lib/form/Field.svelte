@@ -166,6 +166,17 @@
     shape.ref === 'HttpPush' && value?.resolve == null && refOptions('output-resolve-hooks', ctx.draftConfig?.() ?? live.configRaw).length === 0,
   );
 
+  /**
+   * A binding of a setting to a round 3 hook (`backup.select`, `processing.scte35.decide`, the balancer's
+   * `redirect`, an exporter's `enrich`) that is not set while no hook of that kind exists: the switch gives way
+   * to a pointer to where hooks are made.
+   */
+  const noHookYet = $derived.by(() => {
+    if (shape.kind !== 'object' || !shape.nullable || (value !== undefined && value !== null) || !shape.node.properties?.hook) return false;
+    const spec = refSpec(`${path}.hook`, false);
+    return !!spec && ['select-hooks', 'scte35-hooks', 'redirect-hooks', 'enrich-hooks'].includes(spec.list) && refOptions(spec.list, ctx.draftConfig?.() ?? live.configRaw).length === 0;
+  });
+
   // Objects and the variants of unions: which keys, in which order.
   const body = $derived.by(() => {
     let props: Record<string, Node> | undefined;
@@ -1265,6 +1276,10 @@
 {:else if shape.ref === 'OutputDrm' && !plain}
   <div class="f wide">
     <DrmOutputField bind:value {path} id={uid} disabled={off} {parent} />
+  </div>
+{:else if noHookYet}
+  <div class="f wide">
+    <p class="t-small nohook" data-setting={path}>{text}: to use it, first add the hook in <a href={settingsHref('hooks')}>Settings, Hooks</a>.</p>
   </div>
 {:else if shape.kind === 'object' && shape.nullable}
   <div class="f wide">

@@ -13,7 +13,11 @@
   import type { InputConfig } from '../../lib/prefill';
   import { media } from '../../lib/media.svelte';
   import { describeItem, inputState, typeWord } from '../../lib/streamkeys';
+  import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
+  import { externalLine, externalNote } from '../../lib/hookview';
+  import { hooks } from '../../lib/hooks.svelte';
+  import { refOptions } from '../../lib/form/refs';
   import CaptureDialog from '../../lib/components/CaptureDialog.svelte';
   import CaptureList from '../../lib/components/CaptureList.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
@@ -141,6 +145,18 @@
   });
   // What an empty per-stream setting follows: settings.failover, or the built-in default.
   const globalFailover = $derived(((live.configRaw as { settings?: { failover?: Record<string, unknown> } } | null)?.settings?.failover ?? {}) as Record<string, unknown>);
+  // The hook that advises which input to prefer (`backup.select`): offered with two or more inputs, or when one is set.
+  const selectNode = $derived(s.ctx && s.props.backup ? s.ctx.model.shape(s.props.backup).node.properties?.select : undefined);
+  const selectSet = $derived(s.draft?.backup?.select != null);
+  const selectOffered = $derived(!!selectNode && (items.length >= 2 || selectSet));
+  const selectHooksMissing = $derived(!selectSet && refOptions('select-hooks', s.ctx?.draftConfig?.() ?? live.configRaw).length === 0);
+  const external = $derived(detail?.backup.external ?? null);
+  const selectLive = $derived(external?.source === 'select' ? external : null);
+  // The hook's own state for this stream (what it was told, how often it failed) comes from the hook status.
+  const selectState = $derived(hooks.endpoints.flatMap((e) => e.select ?? []).find((x) => x.stream === st.id));
+  $effect(() => {
+    if (selectOffered) hooks.ensure();
+  });
   /** Who is who in the failover order. */
   function roleOf(i: number): string {
     const last = i === items.length - 1;
@@ -149,6 +165,26 @@
     return i === 0 ? 'Primary' : `Backup ${i}`;
   }
 </script>
+
+{#snippet hookSelect()}
+  <div class="hookselect" data-setting="backup.select">
+    {#if selectHooksMissing}
+      <p class="t-small">To let a hook choose the input, first add the hook in <a href={settingsHref('hooks')}>Settings, Hooks</a>.</p>
+    {:else if selectNode}
+      <Field node={selectNode} bind:value={s.draft.backup.select} path="backup.select" />
+    {/if}
+    {#if selectSet}
+      {@const line = externalLine(selectLive, live.now)}
+      {#if line}
+        <p class="t-small" data-external-line>{line}</p>
+      {:else if selectState}
+        <p class="t-small" class:bad={selectState.outcome === 'failed'} data-select-state>
+          {selectState.outcome === 'failed' ? `The hook gave no usable answer${selectState.error ? `: ${selectState.error}` : ''}. The stream fails over by itself.` : selectState.outcome === 'no_opinion' ? 'The hook has no opinion right now: the stream fails over by itself.' : 'The hook has not advised yet.'}
+        </p>
+      {/if}
+    {/if}
+  </div>
+{/snippet}
 
 <SettingsBoundary {s}>
   <OwnFieldNote field="inputs" />
@@ -204,6 +240,7 @@
             canSwitch={auth.canOperate}
             busy={st.switching !== null}
             problems={s.ctx?.under(`inputs[${i}]`) ?? 0}
+            external={externalNote(external, String(item.id), live.now)}
             onopen={() => openDrawer(i)}
             onmove={(by) => move(i, by)}
             onswitch={() => askSwitch(item, i)}
@@ -244,7 +281,16 @@
           </div>
         {/if}
         <div data-setting="backup">
-          <FailoverSettings bind:value={s.draft.backup} path="backup" scope="stream" inherited={globalFailover} readonly={!s.editable} />
+          <FailoverSettings
+            bind:value={s.draft.backup}
+            path="backup"
+            scope="stream"
+            inherited={globalFailover}
+            readonly={!s.editable}
+            extra={selectOffered ? hookSelect : undefined}
+            extraChanged={selectSet ? 1 : 0}
+            extraProblems={s.ctx?.under('backup.select') ?? 0}
+          />
         </div>
       </FormSection>
     {/if}
@@ -311,6 +357,19 @@
 </SettingsBoundary>
 
 <style>
+  .hookselect {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    margin-top: var(--s-3);
+  }
+  .hookselect p {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .hookselect p.bad {
+    color: var(--alarm);
+  }
   .head {
     display: flex;
     align-items: baseline;

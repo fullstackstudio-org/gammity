@@ -78,6 +78,8 @@ export const PRIMARY: Record<string, string[]> = {
   StreamQuality: ['enabled', 'video', 'audio', 'keyframe_interval_s', 'audio_languages', 'black', 'freeze', 'silence', 'loudness'],
   QualityDefaults: ['enabled', 'video', 'audio', 'keyframe_interval_s', 'black', 'freeze', 'silence', 'loudness'],
   // Settings pages: what each entry of a list shows first.
+  // The balancer: how it weighs nodes first; asking a hook where to send a viewer is under "More options".
+  BalancerSettings: ['max_load', 'zones'],
   Listener: ['bind', 'roles', 'tls'],
   RtmpListener: ['bind', 'tls'],
   RtspListener: ['bind', 'tls'],
@@ -92,6 +94,13 @@ export const PRIMARY: Record<string, string[]> = {
   'HookEndpoint:epg_fetch': ['url', 'secret'],
   'HookEndpoint:output_resolve': ['url', 'secret'],
   'HookEndpoint:session_events': ['url', 'secret'],
+  'HookEndpoint:input_select': ['url', 'secret'],
+  'HookEndpoint:play_redirect': ['url', 'secret'],
+  'HookEndpoint:stream_metadata': ['url', 'secret'],
+  'HookEndpoint:scte35_decide': ['url', 'secret'],
+  'HookEndpoint:alert_enrich': ['url', 'secret'],
+  'HookEndpoint:record_done': ['url', 'secret'],
+  'HookEndpoint:config_changed': ['url', 'secret'],
   'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
   'Exporter:webhook': ['id', 'url', 'events', 'headers', 'template', 'content_type', 'cooldown_s', 'timeout_s'],
   'Exporter:slack': ['id', 'url', 'events', 'style', 'template', 'cooldown_s'],
@@ -132,6 +141,14 @@ export const MORE_ORDER: Record<string, string[]> = Object.fromEntries(
 );
 // Session events: what to send and for which streams first, then the queue tuning.
 MORE_ORDER['HookEndpoint:output_resolve'] = ['id', 'allowed_hosts', 'timeout_ms', 'on_error', 'cache_s', 'max_stale_s', 'max_concurrency', 'headers', 'exec'];
+// Round 3: what steers the answer first (who may be sent to, what is reused, what is delivered), then timing and the script.
+MORE_ORDER['HookEndpoint:input_select'] = ['id', 'timeout_ms', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:play_redirect'] = ['id', 'allowed_hosts', 'cache_s', 'cache_key', 'timeout_ms', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:stream_metadata'] = ['id', 'timeout_ms', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:scte35_decide'] = ['id', 'timeout_ms', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:alert_enrich'] = ['id', 'cache_s', 'timeout_ms', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:record_done'] = ['id', 'units', 'streams', 'timeout_ms', 'batch_max', 'batch_ms', 'max_age_s', 'spool_mb', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:config_changed'] = ['id', 'include', 'origins', 'timeout_ms', 'batch_max', 'batch_ms', 'max_age_s', 'spool_mb', 'headers', 'exec'];
 MORE_ORDER['HookEndpoint:session_events'] = ['id', 'events', 'update_s', 'streams', 'timeout_ms', 'batch_max', 'batch_ms', 'max_age_s', 'spool_mb', 'headers', 'exec'];
 
 /**
@@ -149,7 +166,20 @@ export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
   // The hook for a provisioning source is made on the Provisioning page, together with the source.
-  HookEndpoint: ['input_resolve', 'output_resolve', 'session_events', 'config_validate', 'epg_fetch'],
+  HookEndpoint: [
+    'input_resolve',
+    'output_resolve',
+    'session_events',
+    'config_validate',
+    'epg_fetch',
+    'input_select',
+    'scte35_decide',
+    'play_redirect',
+    'stream_metadata',
+    'alert_enrich',
+    'record_done',
+    'config_changed',
+  ],
   Input: ['udp', 'http', 'hls', 'srt', 'rist', 'rtsp', 'rtmp', 'file', 'pcap', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'webrtc', 'icecast', 'srt', 'rist', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
@@ -202,6 +232,13 @@ export const TYPE_LABEL: Record<string, string> = {
   epg_fetch: 'Fetch a programme guide',
   output_resolve: 'Address or key of a push output',
   session_events: 'Session events (billing, audience)',
+  input_select: 'Which input to prefer',
+  scte35_decide: 'What to do with an ad break',
+  play_redirect: 'Where to send a viewer',
+  stream_metadata: 'Names and logos of streams',
+  alert_enrich: 'More detail for an alert',
+  record_done: 'A recording is sealed',
+  config_changed: 'Every config change',
 };
 
 /** Labels of a type tag that differ per kind of entry (`static` is also an access backend). */
@@ -259,7 +296,20 @@ const CARRY = [
 ];
 
 /** What a new hook endpoint of each type is called until its owner renames it: `resolve`, `validate`, `guide`. */
-const HOOK_ID: Record<string, string> = { input_resolve: 'resolve', config_validate: 'validate', epg_fetch: 'guide', output_resolve: 'destination', session_events: 'sessions' };
+const HOOK_ID: Record<string, string> = {
+  input_resolve: 'resolve',
+  config_validate: 'validate',
+  epg_fetch: 'guide',
+  output_resolve: 'destination',
+  session_events: 'sessions',
+  input_select: 'select',
+  scte35_decide: 'ad-breaks',
+  play_redirect: 'redirect',
+  stream_metadata: 'metadata',
+  alert_enrich: 'enrich',
+  record_done: 'recordings',
+  config_changed: 'changes',
+};
 
 /** A new input or output of `tag` with an id not used in `taken`; carries over what fits from `previous`. */
 export function newItem(

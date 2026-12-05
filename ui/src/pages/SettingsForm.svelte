@@ -269,8 +269,9 @@
       if (section.key === 'cluster') {
         // An empty capacity shows the link speed the node detected: the value that counts.
         context.placeholderFor = (path) => capacityPlaceholder(path, draft.cluster?.nodes, live.cluster?.overview?.nodes);
-        // Zones and node ids offered by the zone, node and transport selectors follow the unsaved edit.
-        context.draftConfig = () => draft;
+        // Zones and node ids offered by the zone, node and transport selectors follow the unsaved edit; the rest
+        // of the config (the hooks a balancer can ask) is the saved one.
+        context.draftConfig = () => ({ ...(live.configRaw as object), ...draft });
       }
       ctx = context;
     } catch (e) {

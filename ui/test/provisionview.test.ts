@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ProvisioningItem, ProvisioningSourceStatus } from '../src/lib/api-types.ts';
 import {
+  addMetadataSource,
   addSource,
   agoWords,
   applicableKeys,
@@ -193,4 +194,27 @@ test('ignoring keys adds them once and stopping removes the list when it is empt
   assert.deepEqual((two.provisioning as { sources: { ignore: string[] }[] }).sources[0].ignore, ['a', 'b', 'c']);
   const none = setIgnored(two, 'prov', []);
   assert.equal((none.provisioning as { sources: { ignore?: string[] }[] }).sources[0].ignore, undefined);
+});
+
+test('a source of names and logos is added with its hook, covers every stream and applies by itself', () => {
+  const config = { streams: [{ id: 'a', name: 'A', inputs: [] }] };
+  const done = addMetadataSource(config, { url: 'https://api.cms.example.net/names', secret: 'abc' });
+  assert.equal(done.source, 'example');
+  assert.equal(done.hook, 'example-names');
+  const c = done.config as { hooks: { endpoints: Record<string, unknown>[] }; provisioning: { sources: Record<string, unknown>[] } };
+  assert.deepEqual(c.hooks.endpoints, [{ type: 'stream_metadata', id: 'example-names', url: 'https://api.cms.example.net/names', secret: 'abc' }]);
+  // Nothing but the type and the hook: apply, covering every stream and the schedule all follow the defaults.
+  assert.deepEqual(c.provisioning.sources, [{ type: 'metadata', id: 'example', hook: 'example-names' }]);
+  assert.deepEqual(config, { streams: [{ id: 'a', name: 'A', inputs: [] }] }, 'the input is not changed');
+  const more = addMetadataSource(config, { url: 'https://cms.example.net/x', apply: 'review', refreshS: 900, streams: ['a', 'tag:news'], params: { site: 'one' } });
+  const s = (more.config as { provisioning: { sources: Record<string, unknown>[] } }).provisioning.sources[0];
+  assert.deepEqual(s, { type: 'metadata', id: 'example', hook: 'example-names', apply: 'review', refresh_s: 900, streams: ['a', 'tag:news'], params: { site: 'one' } });
+});
+
+test('the proposal of a source of names and logos talks about streams, not channels', () => {
+  const groups = groupItems([item('update', 'one', { changes: ['name', 'logo'] })], true);
+  assert.match(groups[0].hint, /name, logo/);
+  assert.match(groupItems([item('update', 'one')])[0].hint, /channel/);
+  const line = sourceLine(status({ type: 'metadata', channels: 4 }), true, NOW);
+  assert.match(line.text, /4 streams/);
 });

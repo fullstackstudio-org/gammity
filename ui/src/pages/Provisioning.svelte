@@ -46,7 +46,7 @@
   }
 </script>
 
-<PageHeader title="Provisioning" context="Streams made and kept in step from a channel list at your provider.">
+<PageHeader title="Provisioning" context="Streams made and kept in step from a channel list at your provider, and their names and logos kept in step with your CMS.">
   {#snippet actions()}
     <button type="button" class="btn primary" disabled={!canEdit} title={canEdit ? undefined : 'Only administrators change the config'} onclick={() => (adding = true)}>
       <Icon name="plus" size={15} /> Add source
@@ -63,7 +63,7 @@
   {#if !provisioning.loaded}
     <p class="t-small" aria-busy="true">Loading the sources.</p>
   {:else if provisioning.sources.length === 0}
-    <EmptyState art="streams" title="No source yet." text="A source asks a hook for your channel list and proposes the streams to add, change or turn off. You review it before anything changes.">
+    <EmptyState art="streams" title="No source yet." text="A source asks a hook for your channel list and proposes the streams to add, change or turn off, or for the names and logos of the streams you have. You review it before anything changes.">
       <button type="button" class="btn primary" disabled={!canEdit} onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add source</button>
     </EmptyState>
   {:else}

@@ -4,7 +4,9 @@
   // node with the `balancer` role answers `/lb/`; on the others the page says so.
   import { NODE_STATE_TEXT } from '../lib/cluster';
   import { clockShort, int } from '../lib/format';
+  import { BALANCER_REASON as REASON } from '../lib/hookview';
   import { live } from '../lib/live.svelte';
+  import { settingsHref } from '../lib/nav';
   import '../lib/stack-table.css';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Meter from '../lib/components/Meter.svelte';
@@ -19,15 +21,6 @@
     unavailable: 'Not available',
     no_stream: 'Does not have the stream',
     no_play_url: 'No play URL',
-  };
-  const REASON: Record<string, string> = {
-    weighted: 'By weight',
-    zone: 'By zone',
-    dvr_range: 'Holds the archive range',
-    unaligned: 'Aligned nodes first',
-    overloaded: 'All full',
-    draining: 'Only draining nodes',
-    no_candidate: 'No node could serve',
   };
   const maxWeight = $derived(Math.max(1, ...(lb?.nodes ?? []).map((n) => n.weight)));
 </script>
@@ -75,6 +68,30 @@
         </ul>
       {/if}
     </section>
+
+    {#if lb.redirect}
+      {@const r = lb.redirect}
+      <section class="cl-blk" aria-labelledby="lb-hook" data-balancer-hook>
+        <header class="cl-bh">
+          <div>
+            <h3 id="lb-hook">Hook that says where to send viewers</h3>
+            <p class="t-meta">
+              {#if r.endpoint}Asks hook <span class="mono">{r.endpoint}</span> before a viewer is sent to a node.{:else}No hook is set any more; these counts are from the time one was.{/if}
+              A viewer is never refused because of it: when the hook fails, is slow or has no opinion, the balancer chooses as above. Set in <a href="#/nodes/settings">Nodes, Settings</a>.
+            </p>
+          </div>
+        </header>
+        {#if r.hook + r.cached + r.default === 0}
+          <p class="t-meta cl-none">No viewer was sent yet.</p>
+        {:else}
+          <ul class="cl-tags" aria-label="Hook counters">
+            <li class="tag">Chosen by the hook · <span class="num">{int(r.hook)}</span></li>
+            <li class="tag">From an earlier answer · <span class="num">{int(r.cached)}</span></li>
+            <li class="tag">Chosen by the balancer · <span class="num">{int(r.default)}</span></li>
+          </ul>
+        {/if}
+      </section>
+    {/if}
 
     <section class="cl-blk" aria-labelledby="lb-decisions">
       <header class="cl-bh"><div><h3 id="lb-decisions">Last decisions</h3><p class="t-meta">Newest first. Client addresses and paths are not kept.</p></div></header>

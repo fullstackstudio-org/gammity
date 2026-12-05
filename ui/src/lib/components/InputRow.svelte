@@ -30,6 +30,7 @@
     canSwitch,
     busy = false,
     problems = 0,
+    external = null,
     onopen,
     onmove,
     onswitch,
@@ -47,6 +48,8 @@
     canSwitch: boolean;
     busy?: boolean;
     problems?: number;
+    /** What a hook asks of this input right now ("Preferred by hook x, 4 min left"). */
+    external?: string | null;
     onopen: () => void;
     onmove: (by: -1 | 1) => void;
     onswitch: () => void;
@@ -125,8 +128,9 @@
       {/if}
       <button type="button" class="ib copy" aria-label="Copy the address of input {id}" title="Copy" onclick={() => void copyText(address, 'Address copied.')}><Icon name="copy" size={14} /></button>
     </div>
-    {#if enabled && (hook || (showFacts && (li?.adapter || li?.error || li?.stable || li?.fetch)))}
+    {#if enabled && (external || hook || (showFacts && (li?.adapter || li?.error || li?.stable || li?.fetch)))}
       <div class="note num">
+        {#if external}<span class="ext" data-external>{external}</span>{/if}
         {#if hook}
           <span class="hookline" class:bad={hookBad} title={asked?.host ? `Address in use: ${asked.host}` : undefined}>
             Address from hook <span class="mono">{hook}</span>{#if asked}: {resolveWord(asked.state)}{#if asked.state === 'failed' && asked.error}. {resolveReason(hook, asked.error)}{/if}{/if}

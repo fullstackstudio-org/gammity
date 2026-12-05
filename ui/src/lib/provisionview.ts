@@ -44,9 +44,12 @@ export function groupOf(item: ProvisioningItem): GroupKey {
   }
 }
 
-/** The proposal as the groups that have items, in the order the page shows them. */
-export function groupItems(items: ProvisioningItem[]): ItemGroup[] {
-  return GROUPS.map((g) => ({ ...g, items: items.filter((i) => groupOf(i) === g.key) })).filter((g) => g.items.length > 0);
+/** What a `metadata` source says in the group of changed streams (it never adds or removes a stream). */
+const METADATA_CHANGED = 'Streams whose name, logo or other details differ from the list of your CMS.';
+
+/** The proposal as the groups that have items, in the order the page shows them (`metadata`: the proposal of a source of names and logos). */
+export function groupItems(items: ProvisioningItem[], metadata = false): ItemGroup[] {
+  return GROUPS.map((g) => ({ ...g, hint: metadata && g.key === 'changed' ? METADATA_CHANGED : g.hint, items: items.filter((i) => groupOf(i) === g.key) })).filter((g) => g.items.length > 0);
 }
 
 /** The keys of the items that can be applied (not the ones with a problem). */
@@ -173,7 +176,7 @@ export function sourceLine(s: ProvisioningSourceStatus, schedules: boolean, now:
     const when = agoWords(last.at, now);
     if (last.result === 'failed') parts.push(`Last run failed ${when}.`);
     else if (last.result === 'unchanged') parts.push(`Last run ${when}: the list had not changed.`);
-    else parts.push(`Last run ${when}: ${plural(s.channels, 'channel')}.`);
+    else parts.push(`Last run ${when}: ${plural(s.channels, s.type === 'metadata' ? 'stream' : 'channel')}.`);
   } else {
     parts.push('Not asked yet.');
   }
@@ -366,4 +369,49 @@ export function ignoreKeys(config: Obj, sourceId: string, keys: string[]): Obj {
   const sources = (config.provisioning as { sources?: Obj[] } | undefined)?.sources ?? [];
   const have = sources.find((s) => s.id === sourceId)?.ignore;
   return setIgnored(config, sourceId, [...new Set([...(Array.isArray(have) ? (have as string[]) : []), ...keys])]);
+}
+
+export interface NewMetadataSource {
+  /** The address of the hook that gives names and logos. */
+  url: string;
+  /** The id of the source; made from the address when empty. */
+  id?: string;
+  /** Signing secret of the hook (optional). */
+  secret?: string;
+  /** `auto` (default for this kind: these fields restart nothing) or `review`. */
+  apply?: 'review' | 'auto';
+  refreshS?: number;
+  /** Stream ids or `tag:<tag>`; empty: every stream. */
+  streams?: string[];
+  params?: Record<string, string>;
+}
+
+/**
+ * The config with a source of names and logos: the `stream_metadata` endpoint and the `metadata` source in one change.
+ * The source covers every stream unless `streams` says otherwise. Does not modify `config`.
+ */
+export function addMetadataSource(config: Obj, add: NewMetadataSource): { config: Obj; source: string; hook: string } {
+  const next = structuredClone(config) as Obj;
+  const hooks = isObj(next.hooks) ? (next.hooks as Obj) : {};
+  const endpoints = Array.isArray(hooks.endpoints) ? [...(hooks.endpoints as Obj[])] : [];
+  const provisioning = isObj(next.provisioning) ? (next.provisioning as Obj) : {};
+  const sources = Array.isArray(provisioning.sources) ? [...(provisioning.sources as Obj[])] : [];
+
+  const id = add.id?.trim() || sourceIdFromUrl(add.url, sources.map((s) => String(s.id)));
+  const hook = uniqueId(`${id}-names`.slice(0, 40), endpoints.map((e) => String(e.id)));
+
+  const endpoint: Obj = { type: 'stream_metadata', id: hook, url: add.url.trim() };
+  if (add.secret) endpoint.secret = add.secret;
+  endpoints.push(endpoint);
+
+  const source: Obj = { type: 'metadata', id, hook };
+  if (add.apply && add.apply !== 'auto') source.apply = add.apply;
+  if (add.refreshS !== undefined) source.refresh_s = add.refreshS;
+  if (add.streams && add.streams.length > 0) source.streams = add.streams;
+  if (add.params && Object.keys(add.params).length > 0) source.params = add.params;
+  sources.push(source);
+
+  next.hooks = { ...hooks, endpoints };
+  next.provisioning = { ...provisioning, sources };
+  return { config: next, source: id, hook };
 }

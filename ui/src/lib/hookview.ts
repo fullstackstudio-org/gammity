@@ -2,10 +2,23 @@
 // config defines, and what an input says about the address its hook gave it. No imports of runes:
 // the unit tests load this file.
 
-import type { HookEndpointStatus, HookQueue, ResolveInfo } from './api-types';
+import { duration } from './format.ts';
+import type { BackupExternal, HookEndpointStatus, HookQueue, HookSelectStream, ResolveInfo } from './api-types';
 
-/** The hook points an endpoint can serve. */
-export type HookPoint = 'input_resolve' | 'config_validate' | 'epg_fetch' | 'output_resolve' | 'session_events';
+/** The hook points an endpoint can serve (the ones a picker lists). */
+export type HookPoint =
+  | 'input_resolve'
+  | 'config_validate'
+  | 'epg_fetch'
+  | 'output_resolve'
+  | 'session_events'
+  | 'input_select'
+  | 'scte35_decide'
+  | 'play_redirect'
+  | 'stream_metadata'
+  | 'alert_enrich'
+  | 'record_done'
+  | 'config_changed';
 
 type Row = Record<string, unknown>;
 
@@ -112,3 +125,156 @@ export function droppedReasons(q: Pick<HookQueue, 'dropped'>): string[] {
   ];
   return words.filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
 }
+
+// ---- the round 3 hooks ------------------------------------------------------------------------
+
+/** What each hook point does, in the words of the status list. */
+export const HOOK_KIND: Record<string, string> = {
+  input_resolve: 'Gets the address of an input',
+  config_validate: 'Checks a change before it is saved',
+  epg_fetch: 'Fetches a programme guide',
+  output_resolve: 'Gets the address or key of a push output',
+  session_events: 'Receives session events (billing, audience)',
+  source_discover: 'Lists the channels of a provisioning source',
+  input_select: 'Advises which input of a stream to prefer',
+  scte35_decide: 'Decides what happens at an ad break',
+  play_redirect: 'Says where the balancer sends a viewer',
+  stream_metadata: 'Gives names and logos of streams',
+  alert_enrich: 'Adds details to an alert',
+  record_done: 'Receives every sealed recording',
+  config_changed: 'Receives every config change',
+};
+
+/** What uses an endpoint, sorted by the kind of binding the API names (`<stream>/<id>`, `epg:<id>`, `select:<stream>`, ...). */
+export interface HookUses {
+  inputs: string[];
+  outputs: string[];
+  sources: string[];
+  provisioning: string[];
+  select: string[];
+  scte35: string[];
+  balancer: boolean;
+  exporters: string[];
+}
+
+export function hookUses(e: Pick<HookEndpointStatus, 'type' | 'bindings'>): HookUses {
+  const named = (prefix: string) => e.bindings.filter((b) => b.startsWith(prefix)).map((b) => b.slice(prefix.length));
+  const plain = e.bindings.filter((b) => !/^(epg|provisioning|select|scte35|exporter):/.test(b) && b !== 'balancer');
+  return {
+    inputs: e.type === 'output_resolve' ? [] : plain,
+    outputs: e.type === 'output_resolve' ? plain : [],
+    sources: named('epg:'),
+    provisioning: named('provisioning:'),
+    select: named('select:'),
+    scte35: named('scte35:'),
+    balancer: e.bindings.includes('balancer'),
+    exporters: named('exporter:'),
+  };
+}
+
+/** The line that says an endpoint has nothing bound to it yet; empty when it is used (or needs no binding). */
+export function unusedText(e: Pick<HookEndpointStatus, 'type' | 'bindings'>): string {
+  const u = hookUses(e);
+  const bound = u.inputs.length + u.outputs.length + u.sources.length + u.provisioning.length + u.select.length + u.scte35.length + u.exporters.length + (u.balancer ? 1 : 0);
+  if (bound > 0) return '';
+  switch (e.type) {
+    case 'config_validate':
+      return 'Asked before every change is saved';
+    case 'session_events':
+    case 'record_done':
+    case 'config_changed':
+      return '';
+    case 'input_resolve':
+      return 'No input uses it yet';
+    case 'output_resolve':
+      return 'No output uses it yet';
+    case 'source_discover':
+    case 'stream_metadata':
+      return 'No provisioning source uses it yet';
+    case 'input_select':
+      return 'No stream asks it yet';
+    case 'scte35_decide':
+      return 'No stream sends its ad breaks to it yet';
+    case 'play_redirect':
+      return 'The balancer does not ask it yet';
+    case 'alert_enrich':
+      return 'No alert exporter asks it yet';
+    default:
+      return 'No guide source uses it yet';
+  }
+}
+
+const span = (ms: number): string => duration(Math.max(0, Math.round(ms / 1000)));
+
+/** `4 min left` for a hook answer that lapses at `untilMs`; "running out" when it is due. */
+export function leftWord(untilMs: number, now: number): string {
+  return untilMs - now < 1000 ? 'running out' : `${span(untilMs - now)} left`;
+}
+
+/**
+ * What the external layer of the failover says about one input: a preference of an `input_select`
+ * hook, an ad break that put it on air, or an input the hook asked to avoid. Null when it says nothing.
+ */
+export function externalNote(ext: BackupExternal | null | undefined, input: string, now: number): string | null {
+  if (!ext) return null;
+  const hook = ext.hook ? ` ${ext.hook}` : '';
+  if (ext.source === 'scte35') {
+    return ext.prefer === input ? `On air for an ad break from hook${hook}, ${leftWord(ext.until_ms, now)}` : null;
+  }
+  if (ext.prefer === input) return `Preferred by hook${hook}, ${leftWord(ext.until_ms, now)}`;
+  if ((ext.avoid ?? []).includes(input)) return `Avoided by hook${hook}, ${leftWord(ext.until_ms, now)}`;
+  return null;
+}
+
+/** The whole external layer as one sentence for the failover section; empty when no hook has a say. */
+export function externalLine(ext: BackupExternal | null | undefined, now: number): string {
+  if (!ext) return '';
+  const hook = ext.hook ? ` ${ext.hook}` : '';
+  if (ext.source === 'scte35') {
+    const when = ext.from_ms != null && ext.from_ms > now ? `starts in ${span(ext.from_ms - now)}` : ext.on_air ? 'on air now' : 'not on air yet';
+    return `An ad break from hook${hook}${ext.prefer ? ` shows input ${ext.prefer}` : ''}: ${when}, ${leftWord(ext.until_ms, now)}.`;
+  }
+  const avoid = (ext.avoid ?? []).length > 0 ? `, avoids ${(ext.avoid ?? []).join(', ')}` : '';
+  const air = ext.prefer ? (ext.on_air ? ' (on air now)' : ' (not on air: it is not healthy or a choice by hand comes first)') : '';
+  return `Hook${hook} ${ext.prefer ? `prefers input ${ext.prefer}${air}` : 'has an opinion'}${avoid}, ${leftWord(ext.until_ms, now)}.`;
+}
+
+/** What an `input_select` endpoint did for one stream, in a sentence. */
+export function selectWords(s: HookSelectStream, now: number): string {
+  const parts: string[] = [];
+  if (s.outcome === 'advice' && s.prefer) {
+    const until = s.until ? Date.parse(s.until) : NaN;
+    parts.push(`prefers ${s.prefer}${(s.avoid ?? []).length > 0 ? `, avoids ${(s.avoid ?? []).join(', ')}` : ''}${Number.isNaN(until) ? '' : `, ${leftWord(until, now)}`}`);
+  } else if (s.outcome === 'no_opinion') parts.push('has no opinion');
+  else if (s.outcome === 'failed') parts.push('gave no usable answer');
+  else parts.push('not asked yet');
+  return parts.join('');
+}
+
+/** How a hook was asked, in words (`start`, `health`, `switch`, `interval`). */
+export function askedWhy(reason: string | null | undefined): string {
+  switch (reason) {
+    case 'start':
+      return 'at start';
+    case 'health':
+      return 'after an input changed health';
+    case 'switch':
+      return 'after a switch';
+    case 'interval':
+      return 'on its timer';
+    default:
+      return '';
+  }
+}
+
+/** The label of a balancer reason, including `hook`. */
+export const BALANCER_REASON: Record<string, string> = {
+  weighted: 'By weight',
+  zone: 'By zone',
+  dvr_range: 'Holds the archive range',
+  unaligned: 'Aligned nodes first',
+  overloaded: 'All full',
+  draining: 'Only draining nodes',
+  no_candidate: 'No node could serve',
+  hook: 'Chosen by a hook',
+};

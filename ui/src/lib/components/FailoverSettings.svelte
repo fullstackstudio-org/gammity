@@ -10,7 +10,7 @@
   // "Use the server default" on that row removes it again. Values equal to the default are not
   // stored, so the saved config only holds what the operator changed. The component edits `value`
   // in place; the page owns the draft and the save flow.
-  import { getContext } from 'svelte';
+  import { getContext, type Snippet } from 'svelte';
   import { FORM, type FormContext } from '../form/context.svelte';
   import FallbackField from '../form/FallbackField.svelte';
   import MoreOptions from '../form/MoreOptions.svelte';
@@ -28,6 +28,9 @@
     scope,
     inherited,
     readonly = false,
+    extra,
+    extraChanged = 0,
+    extraProblems = 0,
   }: {
     /** `settings.failover` or `backup` of a stream; undefined while nothing is set. */
     value: F | null | undefined;
@@ -37,6 +40,10 @@
     /** `settings.failover` as configured (on a stream: what an empty value follows). */
     inherited?: F | null;
     readonly?: boolean;
+    /** More settings of the same group for "More options" (a stream: the hook that advises the input). */
+    extra?: Snippet;
+    extraChanged?: number;
+    extraProblems?: number;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -190,9 +197,9 @@
 
   const MORE = ['warm_on_degraded', 'warm_grace_s'];
   const moreChanged = $derived(
-    MORE.filter((k) => value?.[k] !== undefined && value?.[k] !== null).length + (hasFallback && !stream && value?.on_all_failed != null ? 1 : 0),
+    MORE.filter((k) => value?.[k] !== undefined && value?.[k] !== null).length + (hasFallback && !stream && value?.on_all_failed != null ? 1 : 0) + extraChanged,
   );
-  const moreProblems = $derived(problems(...MORE) + (hasFallback && !stream ? problems('on_all_failed') : 0));
+  const moreProblems = $derived(problems(...MORE) + (hasFallback && !stream ? problems('on_all_failed') : 0) + extraProblems);
 </script>
 
 {#snippet errors(keys: string[])}
@@ -362,6 +369,7 @@
         {@render nf('warm_grace_s', 'Keep it running for', 'Seconds a backup keeps running after the input on air recovered', '1', 's', 0)}
       </SettingRow>
     </div>
+    {#if extra}{@render extra()}{/if}
   </MoreOptions>
 </div>
 

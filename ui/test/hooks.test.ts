@@ -1,7 +1,25 @@
 // Unit test of the hook words and lookups: `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { droppedReasons, droppedTotal, hookIds, outputHookId, outputHookLine, resolveReason, resolveWord, stateMark, stateWord } from '../src/lib/hookview.ts';
+import {
+  BALANCER_REASON,
+  askedWhy,
+  droppedReasons,
+  droppedTotal,
+  externalLine,
+  externalNote,
+  hookIds,
+  hookUses,
+  leftWord,
+  outputHookId,
+  outputHookLine,
+  resolveReason,
+  resolveWord,
+  selectWords,
+  stateMark,
+  stateWord,
+  unusedText,
+} from '../src/lib/hookview.ts';
 import { guideSentence, sourceKind } from '../src/lib/epgsettings.ts';
 
 test('the state of a hook is a word, and a disabled hook says so', () => {
@@ -66,4 +84,63 @@ test('the dropped events of a session hook are counted and named', () => {
   const lost = { ...none, queue_full: 2, expired: 1 };
   assert.equal(droppedTotal({ dropped: lost }), 3);
   assert.deepEqual(droppedReasons({ dropped: lost }), ['2 queue full', '1 too old']);
+});
+
+test('the bindings of a hook are sorted by what they steer', () => {
+  const u = hookUses({ type: 'input_select', bindings: ['select:news', 'select:sport', 'scte35:news', 'balancer', 'exporter:slack', 'news/main', 'epg:g', 'provisioning:p'] });
+  assert.deepEqual(u.select, ['news', 'sport']);
+  assert.deepEqual(u.scte35, ['news']);
+  assert.equal(u.balancer, true);
+  assert.deepEqual(u.exporters, ['slack']);
+  assert.deepEqual(u.inputs, ['news/main']);
+  assert.deepEqual(u.sources, ['g']);
+  assert.deepEqual(u.provisioning, ['p']);
+  // The streams of an output hook are outputs, not inputs.
+  assert.deepEqual(hookUses({ type: 'output_resolve', bindings: ['a/push'] }).outputs, ['a/push']);
+});
+
+test('a hook with nothing bound says what is missing, in its own words', () => {
+  assert.equal(unusedText({ type: 'input_select', bindings: [] }), 'No stream asks it yet');
+  assert.equal(unusedText({ type: 'scte35_decide', bindings: [] }), 'No stream sends its ad breaks to it yet');
+  assert.equal(unusedText({ type: 'play_redirect', bindings: [] }), 'The balancer does not ask it yet');
+  assert.equal(unusedText({ type: 'alert_enrich', bindings: [] }), 'No alert exporter asks it yet');
+  assert.equal(unusedText({ type: 'stream_metadata', bindings: [] }), 'No provisioning source uses it yet');
+  // A hook that is told about everything needs no binding.
+  assert.equal(unusedText({ type: 'record_done', bindings: [] }), '');
+  assert.equal(unusedText({ type: 'config_changed', bindings: [] }), '');
+  assert.equal(unusedText({ type: 'input_select', bindings: ['select:news'] }), '');
+});
+
+test('the external layer of the failover is told in words with the time that is left', () => {
+  const now = 1_000_000;
+  const select = { source: 'select' as const, hook: 'night', prefer: 'cheap', avoid: ['dear'], on_air: true, until_ms: now + 240_000 };
+  assert.equal(externalNote(select, 'cheap', now), 'Preferred by hook night, 4 min left');
+  assert.equal(externalNote(select, 'dear', now), 'Avoided by hook night, 4 min left');
+  assert.equal(externalNote(select, 'other', now), null);
+  assert.equal(externalNote(null, 'cheap', now), null);
+  assert.match(externalLine(select, now), /prefers input cheap \(on air now\), avoids dear, 4 min left/);
+  const off = { ...select, on_air: false };
+  assert.match(externalLine(off, now), /not on air/);
+  const ad = { source: 'scte35' as const, hook: 'ads', prefer: 'slate', on_air: true, until_ms: now + 30_000 };
+  assert.equal(externalNote(ad, 'slate', now), 'On air for an ad break from hook ads, 30 s left');
+  assert.equal(externalNote(ad, 'main', now), null);
+  assert.match(externalLine(ad, now), /An ad break from hook ads shows input slate: on air now, 30 s left/);
+  const soon = { ...ad, on_air: false, from_ms: now + 5000 };
+  assert.match(externalLine(soon, now), /starts in 5 s/);
+  assert.equal(leftWord(now - 5, now), 'running out');
+});
+
+test('what an input_select endpoint did for a stream is a sentence', () => {
+  const base = { stream: 'news', asked: 3, failed: 0 };
+  assert.equal(selectWords({ ...base, outcome: 'advice', prefer: 'cheap', avoid: ['dear'], until: new Date(5 * 60_000).toISOString() }, 0), 'prefers cheap, avoids dear, 5 min left');
+  assert.equal(selectWords({ ...base, outcome: 'no_opinion' }, 0), 'has no opinion');
+  assert.equal(selectWords({ ...base, outcome: 'failed' }, 0), 'gave no usable answer');
+  assert.equal(selectWords({ ...base, outcome: null }, 0), 'not asked yet');
+  assert.equal(askedWhy('health'), 'after an input changed health');
+  assert.equal(askedWhy(null), '');
+});
+
+test('the balancer names the hook as a reason', () => {
+  assert.equal(BALANCER_REASON.hook, 'Chosen by a hook');
+  assert.equal(BALANCER_REASON.weighted, 'By weight');
 });

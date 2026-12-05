@@ -65,6 +65,11 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   if (last === 'hook' && p.endsWith('inputs.resolve.hook') && ids) return { list: 'resolve-hooks', noun: 'hook', clearable: false };
   if (last === 'hook' && (p.endsWith('outputs.resolve.hook') || p.endsWith('outputs.push.resolve.hook')) && ids) return { list: 'output-resolve-hooks', noun: 'hook', clearable: false };
   if (last === 'hook' && p === 'epg.sources.hook' && ids) return { list: 'epg-hooks', noun: 'hook' };
+  // The round 3 bindings: the hook that advises the input of a stream, decides an ad break, tells where to send a viewer or adds details to an alert.
+  if (last === 'hook' && p.endsWith('backup.select.hook') && ids) return { list: 'select-hooks', noun: 'hook', clearable: false };
+  if (last === 'hook' && p.endsWith('scte35.decide.hook') && ids) return { list: 'scte35-hooks', noun: 'hook', clearable: false };
+  if (last === 'hook' && p === 'cluster.balancer.redirect.hook' && ids) return { list: 'redirect-hooks', noun: 'hook', clearable: false };
+  if (last === 'hook' && p.endsWith('exporters.enrich.hook') && ids) return { list: 'enrich-hooks', noun: 'hook', clearable: false };
   if (last === 'stream' && ids) return { list: 'stream-ids', noun: 'stream' };
   if (last === 'source' && p === 'transcoders.source' && ids) return { list: 'stream-ids', noun: 'source stream' };
   if (last === 'profile' && p === 'transcoders.profile' && ids) return { list: 'transcode-profile-ids', noun: 'profile', clearable: true };
@@ -113,6 +118,14 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
       return hookChoices(c, 'output_resolve');
     case 'epg-hooks':
       return hookChoices(c, 'epg_fetch');
+    case 'select-hooks':
+      return hookChoices(c, 'input_select');
+    case 'scte35-hooks':
+      return hookChoices(c, 'scte35_decide');
+    case 'redirect-hooks':
+      return hookChoices(c, 'play_redirect');
+    case 'enrich-hooks':
+      return hookChoices(c, 'alert_enrich');
     case 'stream-ids':
       return byId(c.streams, (r) => text(r.name));
     case 'transcode-profile-ids':

@@ -24,7 +24,7 @@
   const canAct = $derived(auth.canAdmin && live.canEditConfig);
   const line = $derived(sourceLine(source, provisioning.schedules, live.now));
   const items = $derived(proposal?.items ?? []);
-  const groups = $derived(groupItems(items));
+  const groups = $derived(groupItems(items, source.type === 'metadata'));
   /** The items that can be ticked, in the order they are listed. */
   const order = $derived(groups.flatMap((g) => (g.key === 'blocked' ? [] : g.items.map((i) => i.key))));
   const everything = $derived(applicableKeys(items));
@@ -102,6 +102,7 @@
 <FormSection title={source.id}>
   {#snippet intro()}
     <span class="state {line.tone}" role="status">{line.state}</span>
+    {#if source.type === 'metadata'}<span class="kindtag" data-kind="metadata">Names and logos from a CMS</span>{/if}
     <span class="line">{line.text}</span>
   {/snippet}
   {#snippet aside()}
@@ -120,7 +121,7 @@
       <p class="t-small quiet">Turn the source on in the config to see its proposal.</p>
     {:else if groups.length === 0 && !proposal?.error}
       <p class="t-small quiet">
-        {source.has_answer ? `Nothing to do: ${count(source.managed)} follow the list.` : 'No list yet. Run the source to ask the hook.'}
+        {source.has_answer ? (source.type === 'metadata' ? 'Nothing to do: every stream it covers matches the list.' : `Nothing to do: ${count(source.managed)} follow the list.`) : 'No list yet. Run the source to ask the hook.'}
       </p>
     {:else}
       {#if canAct && order.length > 0}
@@ -202,6 +203,10 @@
   .state.bad {
     background: var(--alarm-tint);
     color: var(--alarm);
+  }
+  .kindtag {
+    font-size: var(--t-small);
+    color: var(--ink-3);
   }
   .line {
     display: block;

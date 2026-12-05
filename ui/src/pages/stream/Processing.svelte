@@ -6,6 +6,10 @@
   // switches and encryption. Each section shows the settings people change and keeps the rest
   // under its own "More options".
   import { live } from '../../lib/live.svelte';
+  import { settingsHref } from '../../lib/nav';
+  import { externalLine } from '../../lib/hookview';
+  import { refOptions } from '../../lib/form/refs';
+  import { typeWord } from '../../lib/streamkeys';
   import { processingLines } from '../../lib/streamcfg';
   import { hasValue } from '../../lib/streamkeys';
   import Field from '../../lib/form/Field.svelte';
@@ -82,10 +86,33 @@
 
   // Ad markers: on means "operators may insert cues on this stream" (`scte35.insert`).
   const inserting = $derived(p?.scte35?.insert === true);
-  function setInserting(on: boolean) {
-    if (on) s.draft.processing.scte35 = { ...(p?.scte35 ?? {}), insert: true };
-    else s.draft.processing.scte35 = undefined;
+  /** Writes the ad marker settings; an empty object is left out (the hook of the ad breaks lives in the same object). */
+  function putScte35(next: Record<string, unknown>) {
+    s.draft.processing.scte35 = Object.keys(next).length > 0 ? next : undefined;
   }
+  function setInserting(on: boolean) {
+    const { insert: _insert, pid: _pid, ...rest } = (p?.scte35 ?? {}) as Record<string, unknown>;
+    putScte35(on ? { ...(p?.scte35 ?? {}), insert: true } : rest);
+  }
+  // Ad breaks: ask a hook what to do with each one (`scte35.decide`).
+  const decide = $derived(p?.scte35?.decide as { hook?: string; slate?: string | null } | null | undefined);
+  const decideProps = $derived(propsOf(scte35.decide));
+  const decideHooks = $derived(refOptions('scte35-hooks', s.ctx?.draftConfig?.() ?? live.configRaw));
+  const inputIds = $derived(((s.draft?.inputs ?? []) as { id?: string; type?: string }[]).filter((i) => typeof i?.id === 'string' && i.id !== ''));
+  function setDecide(on: boolean) {
+    const rest = { ...((p?.scte35 ?? {}) as Record<string, unknown>) };
+    if (on) rest.decide = { hook: decideHooks.length === 1 ? decideHooks[0].value : '' };
+    else delete rest.decide;
+    putScte35(rest);
+  }
+  function setSlate(id: string) {
+    const d = { ...((p?.scte35?.decide ?? {}) as Record<string, unknown>) };
+    if (id === '') delete d.slate;
+    else d.slate = id;
+    putScte35({ ...(p?.scte35 ?? {}), decide: d });
+  }
+  const decideLine = $derived(detail?.backup.external?.source === 'scte35' ? externalLine(detail.backup.external, live.now) : '');
+  const decideProblems = $derived(problems('processing.scte35.decide'));
   const adBreaksGlobal = $derived(((live.configRaw as { settings?: { manual_ad_breaks?: boolean } } | null)?.settings?.manual_ad_breaks ?? false) === true);
 </script>
 
@@ -194,7 +221,13 @@
         {/snippet}
       </FormSection>
 
-      <FormSection title="Ad markers (SCTE-35)" intro="Ad markers in the input always pass through to the outputs. Here you choose whether operators may also start their own ad breaks.">
+      <FormSection
+        title="Ad markers (SCTE-35)"
+        intro="Ad markers in the input always pass through to the outputs. Here you choose whether operators may also start their own ad breaks."
+        moreChanged={decide ? 1 : 0}
+        moreProblems={decideProblems}
+        moreKey="proc-scte35"
+      >
         <div class="fs-grid" data-setting="processing.scte35">
           <div class="fs-wide">
             <Toggle
@@ -214,6 +247,40 @@
             <div><Field node={scte35.pid} bind:value={s.draft.processing.scte35.pid} path="processing.scte35.pid" /></div>
           {/if}
         </div>
+        {#snippet more()}
+          <div class="decide" data-setting="processing.scte35.decide">
+            {#if !decide && decideHooks.length === 0}
+              <p class="t-small">To ask a hook what to do with each ad break, first add the hook in <a href={settingsHref('hooks')}>Settings, Hooks</a>.</p>
+            {:else}
+              <Toggle
+                checked={!!decide}
+                disabled={!s.editable}
+                onchange={setDecide}
+                label="Ad breaks: ask a hook"
+                help="Asked once per ad break: let it pass, show a slate, or switch to another input for the length of the break. The marker itself passes through unchanged."
+              >
+                {#snippet children()}
+                  {#if decide}
+                    <div class="fs-grid">
+                      {#if decideProps.hook}<div><Field node={decideProps.hook} bind:value={s.draft.processing.scte35.decide.hook} path="processing.scte35.decide.hook" /></div>{/if}
+                      <div>
+                        <label class="lbl" for="scte35-slate">Input to show during a break</label>
+                        <select id="scte35-slate" class="field" disabled={!s.editable} value={decide.slate ?? ''} onchange={(e) => setSlate(e.currentTarget.value)} data-setting="processing.scte35.decide.slate">
+                          <option value="">None</option>
+                          {#each inputIds as i (i.id)}<option value={i.id}>{i.id} ({typeWord(i.type)})</option>{/each}
+                        </select>
+                        <p class="help2">The answer "slate" switches to this input and back when the break ends.</p>
+                      </div>
+                      {#if decideProps.max_break_s}<div><Field node={decideProps.max_break_s} bind:value={s.draft.processing.scte35.decide.max_break_s} path="processing.scte35.decide.max_break_s" /></div>{/if}
+                      {#if decideProps.params}<div class="fs-wide"><Field node={decideProps.params} bind:value={s.draft.processing.scte35.decide.params} path="processing.scte35.decide.params" /></div>{/if}
+                    </div>
+                  {/if}
+                {/snippet}
+              </Toggle>
+              {#if decideLine}<p class="t-small" data-external-line>{decideLine}</p>{/if}
+            {/if}
+          </div>
+        {/snippet}
       </FormSection>
 
       <FormSection title="Timestamps" intro="What the clock of the output does when the stream fails over to another input.">
@@ -273,6 +340,21 @@
   }
   .custom h4 {
     margin: 0 0 var(--s-2);
+  }
+  .decide {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .decide p {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .help2 {
+    margin: var(--s-1) 0 0;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   .scramble {
     display: flex;

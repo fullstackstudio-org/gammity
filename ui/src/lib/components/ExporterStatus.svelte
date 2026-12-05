@@ -93,7 +93,16 @@
           <tbody>
             {#each exporters as e (e.id)}
               <tr>
-                <td><strong>{e.id}</strong> <span class="t-small">{e.type}</span></td>
+                <td>
+                  <strong>{e.id}</strong> <span class="t-small">{e.type}</span>
+                  {#if (e.delivery?.enriched ?? 0) + (e.delivery?.enrich_suppressed ?? 0) + (e.delivery?.enrich_failed ?? 0) > 0}
+                    <div class="t-small enrich" data-enrich={e.id}>
+                      <span><span class="num">{int(e.delivery?.enriched ?? 0)}</span> with details from the hook</span>
+                      {#if (e.delivery?.enrich_suppressed ?? 0) > 0}<span><span class="num">{int(e.delivery?.enrich_suppressed ?? 0)}</span> held back by the hook</span>{/if}
+                      {#if (e.delivery?.enrich_failed ?? 0) > 0}<span class="down"><span class="num">{int(e.delivery?.enrich_failed ?? 0)}</span> sent as they were: the hook failed</span>{/if}
+                    </div>
+                  {/if}
+                </td>
                 <td>
                   {#if !e.enabled}<StatusMark status="off" label="Off" />
                   {:else if e.running}<StatusMark status="onair" label="Running" />
@@ -150,6 +159,12 @@
   }
   .down {
     color: var(--alarm);
+  }
+  .enrich {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--s-3);
+    color: var(--ink-2);
   }
   .res td {
     padding-top: 0;
