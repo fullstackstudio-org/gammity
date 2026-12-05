@@ -189,3 +189,75 @@ async fn a_cancelled_progressive_export_leaves_no_temporary_file() {
     let _ = run_mp4_export(&ArchiveRemuxer::default(), &r, &metas, &tx, &cancel, &opts).await;
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
+
+/// Puts `probe` in the probe cache of `remuxer` for the segment starting at `start_ms`.
+fn seed_probe(remuxer: &ArchiveRemuxer, archive: &str, start_ms: i64, probe: Arc<Probe>) {
+    let mut c = lock(&remuxer.probes);
+    c.map.insert((archive.to_owned(), start_ms), (probe, 0));
+}
+
+/// A remuxer whose probes give segment `i` of `all` the configuration `level(i)`.
+fn remuxer_with(all: &[SegmentMeta], level: impl Fn(usize) -> u8) -> ArchiveRemuxer {
+    let remuxer = ArchiveRemuxer::new(RemuxSettings::default());
+    for (i, m) in all.iter().enumerate() {
+        seed_probe(&remuxer, "news", m.start_ms, probe_with(level(i)));
+    }
+    remuxer
+}
+
+#[tokio::test]
+async fn a_period_starts_where_its_configuration_starts_in_the_run() {
+    let tmp = TempDir::new("remux-period-start");
+    let shared = load_shared(tmp.path(), "news");
+    let mut w = ArchiveWriter::open(Arc::clone(&shared), WriterConfig::default(), T0).unwrap();
+    let n = PERIOD_SCAN + 150;
+    let mut t = T0;
+    for i in 0..n as u64 {
+        w.write(&segment(376, i * 6000, 6000), t, t).unwrap();
+        t += 6000;
+    }
+    let r = ArchiveReader::new(Arc::clone(&shared), 2000);
+    let all = r.segments(T0, t).unwrap();
+    assert_eq!(all.len(), n);
+    assert_eq!(r.run_start(&all[n - 1]).unwrap(), all[0]);
+
+    // Configuration A for the first 40 segments, B up to 90, A again from 90 on (an ad
+    // break in another resolution), asked as a window moves on.
+    let aba = |i: usize| if (40..90).contains(&i) { 0x69 } else { 0x6B };
+    let remuxer = remuxer_with(&all, aba);
+    let mut asked = Vec::new();
+    for i in (0..n).step_by(7).chain([39, 40, 89, 90, n - 1]) {
+        asked.push(i);
+    }
+    asked.sort_unstable();
+    for i in asked {
+        let want = match i {
+            ..40 => 0,
+            40..90 => 40,
+            _ => 90,
+        };
+        assert_eq!(
+            remuxer.period_start(&r, all[i]).await.unwrap(),
+            all[want],
+            "segment {i}"
+        );
+    }
+    // A window behind the newest one is answered from the archive.
+    assert_eq!(remuxer.period_start(&r, all[60]).await.unwrap(), all[40]);
+    assert_eq!(remuxer.period_start(&r, all[95]).await.unwrap(), all[90]);
+    assert_eq!(remuxer.period_start(&r, all[n - 1]).await.unwrap(), all[90]);
+
+    // Without an earlier answer, a change within the scan is found one by one ...
+    let fresh = remuxer_with(&all, aba);
+    assert_eq!(fresh.period_start(&r, all[200]).await.unwrap(), all[90]);
+    // ... one further back by halving, when the run start has another configuration ...
+    let ab = remuxer_with(&all, |i| if i < 40 { 0x6B } else { 0x69 });
+    assert_eq!(ab.period_start(&r, all[n - 1]).await.unwrap(), all[40]);
+    assert_eq!(ab.period_start(&r, all[n - 2]).await.unwrap(), all[40]);
+    // ... and else the run start stands for it.
+    let fresh = remuxer_with(&all, aba);
+    assert_eq!(fresh.period_start(&r, all[n - 1]).await.unwrap(), all[0]);
+    // One configuration: the run start.
+    let one = remuxer_with(&all, |_| 0x6B);
+    assert_eq!(one.period_start(&r, all[n - 1]).await.unwrap(), all[0]);
+}

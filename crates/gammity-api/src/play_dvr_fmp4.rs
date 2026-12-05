@@ -388,20 +388,13 @@ impl Fmp4Request<'_> {
                 continue;
             }
             let mut segs: Vec<SegmentMeta> = metas[range.clone()].to_vec();
-            // A sliding window names the first period by the start of its run, so the period
-            // (its id, start and init segment) stays the same while the window moves.
+            // A sliding window names the first period by where that period starts in its run
+            // (the run start or the last change of the decoder configuration before it), so
+            // the period (its id, start and init segment) stays the same while the window
+            // moves, also once that segment has left the window.
             let mut anchor = segs[0];
             if kind == ArchivePlaylistKind::Sliding && n == 0 {
-                let run = self.reader.run_start_async(segs[0]).await?;
-                if run.start_ms != segs[0].start_ms {
-                    let theirs = remuxer.probes(self.reader, &[run]).await?;
-                    if theirs
-                        .first()
-                        .is_some_and(|p| p.continues_with(&probes[range.start]))
-                    {
-                        anchor = run;
-                    }
-                }
+                anchor = remuxer.period_start(self.reader, segs[0]).await?;
             }
             let mut first = None;
             for _ in 0..ANCHOR_TRIES {

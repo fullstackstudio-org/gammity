@@ -286,7 +286,9 @@ segment and keeps in memory (at most 48 MiB). A manifest holds at most 64 period
 413 (ask for shorter ranges), a growing one keeps the newest 64. A closed range plays its periods back to back from 0
 (gaps take no time, as in the VOD playlist). A growing manifest is `type="dynamic"` with the Unix epoch (plus the delay
 of a `timeshift_rel`) as `availabilityStartTime`, so every period starts at its wall-clock time; a sliding window names
-its first period after the start of its run, so the period stays the same while the window moves. The newest segment
+its first period after the segment where that period starts in its run (the start of the run, or the last change of
+the decoder configuration or break of the timestamps before the window), so the period stays the same while the window
+moves, also after that segment has left the window. The newest segment
 is listed once the next one is recorded (its last audio frames are finished from the start of the next segment), or
 once it is older than three segment durations plus 10 seconds.
 

@@ -7,9 +7,10 @@
 //!   bytes and one remux per segment however many requests ask for it at once (a player asks
 //!   for the video and the audio fragment of a segment together). It also reads and caches
 //!   the decoder configuration of segments ([`ArchiveRemuxer::probes`]) for the manifests.
-//!   Nothing else is kept between requests: the bytes of a fragment depend only on its
-//!   segment, the segment after it and the protection, so every node and every request
-//!   produces the same file.
+//!   Nothing else is kept between requests but where the period of the newest sliding
+//!   window of each archive starts ([`ArchiveRemuxer::period_start`]): the bytes of a
+//!   fragment depend only on its segment, the segment after it and the protection, so every
+//!   node and every request produces the same file.
 //! - [`plan_periods`]: where a catch-up manifest starts a new period: a flagged
 //!   discontinuity or gap, a break of the archive timeline, or another decoder configuration.
 //! - [`run_mp4_export`]: a range as one MP4 file, fragmented (streamed as it is made) or
@@ -51,6 +52,9 @@ pub const TIMELINE_TOLERANCE_90K: u64 = 45_000;
 pub const PROBE_CACHE_BYTES: usize = 48 << 20;
 /// Bytes of period descriptions kept ([`ArchiveRemuxer::period_info`]).
 pub const PERIOD_CACHE_BYTES: usize = 16 << 20;
+/// Segments before the first one of a sliding window looked at one by one for the start of
+/// its period ([`ArchiveRemuxer::period_start`]).
+pub const PERIOD_SCAN: usize = 256;
 /// Segments probed per blocking task.
 const PROBE_BATCH: usize = 64;
 
@@ -135,6 +139,17 @@ pub struct ArchiveRemuxer {
     inflight: Mutex<HashMap<Key, Flight>>,
     probes: Mutex<ProbeCache>,
     periods: Mutex<PeriodCache>,
+    /// The last answer of [`ArchiveRemuxer::period_start`] per archive.
+    period_starts: Mutex<HashMap<String, PeriodStart>>,
+}
+
+/// Where the period of the newest sliding window of an archive starts: `anchor`, which
+/// holds for every segment from it up to `upto` in the run starting at `run_ms`.
+#[derive(Debug, Clone, Copy)]
+struct PeriodStart {
+    run_ms: i64,
+    anchor: SegmentMeta,
+    upto: SegmentMeta,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -158,6 +173,7 @@ impl ArchiveRemuxer {
             inflight: Mutex::default(),
             probes: Mutex::default(),
             periods: Mutex::default(),
+            period_starts: Mutex::default(),
         }
     }
 
@@ -435,6 +451,166 @@ impl ArchiveRemuxer {
             }
         }
         Ok(out.into_iter().map(Option::unwrap_or_default).collect())
+    }
+
+    /// The first segment of the period `first` belongs to, looking back over its run (see
+    /// [`ArchiveReader::run_start`]): where the run starts, or the last place before `first`
+    /// where [`plan_periods`] starts a new period (the decoder configuration changes or the
+    /// timeline breaks). A sliding window names its first period after it, so the period
+    /// (its id, start and init segment) stays the same while the window moves, also when
+    /// that segment has left the window.
+    ///
+    /// The last answer per archive is kept: while the window moves on, only the segments it
+    /// gained are looked at, so the answer stays the same until the next break. Without one
+    /// (the first request, or a window that fell behind it or jumped more than
+    /// [`PERIOD_SCAN`] segments ahead) the last [`PERIOD_SCAN`] segments before `first` are
+    /// looked at one by one; further back, the run start is taken when it has the
+    /// configuration of those segments, else the place where the configuration changes is
+    /// found by halving the time between the run start and them.
+    ///
+    /// # Errors
+    ///
+    /// Reading the archive failed.
+    pub async fn period_start(
+        &self,
+        reader: &ArchiveReader,
+        first: SegmentMeta,
+    ) -> io::Result<SegmentMeta> {
+        let run = reader.run_start_async(first).await?;
+        if run.start_ms >= first.start_ms {
+            return Ok(first);
+        }
+        let archive = reader.name();
+        let known = lock(&self.period_starts)
+            .get(&archive)
+            .copied()
+            .filter(|k| k.run_ms == run.start_ms);
+        if let Some(k) = known {
+            if k.anchor.start_ms <= first.start_ms && first.start_ms <= k.upto.start_ms {
+                return Ok(k.anchor);
+            }
+            if first.start_ms > k.upto.start_ms
+                && let Some(anchor) = self.period_start_after(reader, k, first).await?
+            {
+                self.remember_period_start(archive, run, anchor, first);
+                return Ok(anchor);
+            }
+        }
+        let anchor = self.find_period_start(reader, run, first).await?;
+        if known.is_none_or(|k| first.start_ms > k.upto.start_ms) {
+            self.remember_period_start(archive, run, anchor, first);
+        }
+        Ok(anchor)
+    }
+
+    fn remember_period_start(
+        &self,
+        archive: String,
+        run: SegmentMeta,
+        anchor: SegmentMeta,
+        upto: SegmentMeta,
+    ) {
+        lock(&self.period_starts).insert(
+            archive,
+            PeriodStart {
+                run_ms: run.start_ms,
+                anchor,
+                upto,
+            },
+        );
+    }
+
+    /// The period start of `first` from the one `known` holds up to an earlier segment: the
+    /// last break between the two, else the known anchor. `None` when the segments between
+    /// are more than [`PERIOD_SCAN`] or the known last segment is gone.
+    async fn period_start_after(
+        &self,
+        reader: &ArchiveReader,
+        known: PeriodStart,
+        first: SegmentMeta,
+    ) -> io::Result<Option<SegmentMeta>> {
+        let metas: Vec<SegmentMeta> = reader
+            .segments_async(known.upto.start_ms, first.start_ms.saturating_add(1))
+            .await?
+            .into_iter()
+            .filter(|m| m.start_ms >= known.upto.start_ms && m.start_ms <= first.start_ms)
+            .collect();
+        if metas.len() > PERIOD_SCAN + 1
+            || metas.first().map(|m| (m.start_ms, m.sequence))
+                != Some((known.upto.start_ms, known.upto.sequence))
+            || metas.last().map(|m| m.start_ms) != Some(first.start_ms)
+        {
+            return Ok(None);
+        }
+        let probes = self.probes(reader, &metas).await?;
+        let ranges = plan_periods(&metas, &probes);
+        Ok(Some(match ranges.last() {
+            Some(last) if last.start > 0 => metas[last.start],
+            _ => known.anchor,
+        }))
+    }
+
+    /// [`ArchiveRemuxer::period_start`] from the archive alone.
+    async fn find_period_start(
+        &self,
+        reader: &ArchiveReader,
+        run: SegmentMeta,
+        first: SegmentMeta,
+    ) -> io::Result<SegmentMeta> {
+        let step_ms = (i64::from(first.duration_90k) / 90).max(1);
+        let chunk_ms = step_ms.saturating_mul(PROBE_BATCH as i64);
+        // Walk back one segment at a time, a chunk at a time.
+        let mut head = first;
+        let mut scanned = 0;
+        while scanned < PERIOD_SCAN && head.start_ms > run.start_ms {
+            let from = head.start_ms.saturating_sub(chunk_ms).max(run.start_ms);
+            let mut metas: Vec<SegmentMeta> = reader
+                .segments_async(from, head.start_ms)
+                .await?
+                .into_iter()
+                .filter(|m| m.start_ms >= run.start_ms && m.start_ms < head.start_ms)
+                .collect();
+            if metas.is_empty() {
+                break;
+            }
+            metas.push(head);
+            let probes = self.probes(reader, &metas).await?;
+            let ranges = plan_periods(&metas, &probes);
+            if let Some(last) = ranges.last()
+                && last.start > 0
+            {
+                return Ok(metas[last.start]);
+            }
+            scanned += metas.len() - 1;
+            head = metas[0];
+        }
+        if head.start_ms <= run.start_ms {
+            return Ok(head);
+        }
+        let probes = self.probes(reader, &[run, head]).await?;
+        let (theirs, ours) = (&probes[0], Arc::clone(&probes[1]));
+        if theirs.continues_with(&ours) {
+            return Ok(run);
+        }
+        // The configuration changed between the run start (`lo`, another one) and `hi` (ours).
+        let (mut lo, mut hi) = (run, head);
+        loop {
+            let mid_ms = lo.start_ms + (hi.start_ms - lo.start_ms) / 2;
+            let Some(mid) = reader
+                .segments_async(mid_ms, mid_ms.saturating_add(chunk_ms).min(hi.start_ms))
+                .await?
+                .into_iter()
+                .find(|m| m.start_ms > lo.start_ms && m.start_ms < hi.start_ms)
+            else {
+                return Ok(hi);
+            };
+            let p = self.probes(reader, &[mid]).await?;
+            if p[0].continues_with(&ours) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
     }
 }
 

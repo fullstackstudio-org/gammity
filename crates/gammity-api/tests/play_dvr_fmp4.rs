@@ -680,6 +680,52 @@ async fn growing_manifests_are_dynamic_and_keep_their_periods() {
     );
 }
 
+/// A sliding window that moves across a change of the decoder configuration inside one run
+/// (segments 8..14 one SPS, 14..21 another) keeps the names of its periods: the period of the
+/// new configuration stays `p<live[14]>` (and `init-<live[14]>`) after segment 14 has left
+/// the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sliding_windows_keep_their_periods_across_a_configuration_change() {
+    let f = fixture("fmp4-slide").await;
+    let names = [f.live[8], f.live[14]];
+    let newest = (now_ms() - f.live[20]) / 1000;
+    let oldest = (now_ms() - f.live[12]) / 1000;
+    for delay in newest..=oldest {
+        let mpd = get(f.addr, &format!("/dvr/live/timeshift_rel-{delay}.mpd")).await;
+        assert_eq!(mpd.status, 200, "{}", mpd.text());
+        let mpd = mpd.text();
+        let ids = attrs(&mpd, "id");
+        let periods: Vec<&String> = ids.iter().filter(|i| i.starts_with('p')).collect();
+        assert!(!periods.is_empty(), "{mpd}");
+        for id in periods {
+            assert!(
+                names.iter().any(|n| *id == format!("p{n}")),
+                "delay {delay}: period {id} is not named after the start of its configuration\n{mpd}"
+            );
+        }
+        let hls = get(
+            f.addr,
+            &format!("/dvr/live/video.hls/timeshift_rel-{delay}.fmp4.m3u8"),
+        )
+        .await;
+        assert_eq!(hls.status, 200, "{}", hls.text());
+        let hls = hls.text();
+        let maps: Vec<&str> = hls
+            .lines()
+            .filter(|l| l.starts_with("#EXT-X-MAP:"))
+            .collect();
+        assert!(!maps.is_empty(), "{hls}");
+        for map in maps {
+            assert!(
+                names
+                    .iter()
+                    .any(|n| *map == format!("#EXT-X-MAP:URI=\"init-{n}.mp4\"")),
+                "delay {delay}: {map} is not named after the start of its configuration\n{hls}"
+            );
+        }
+    }
+}
+
 fn start_of_epoch_plus(secs: i64) -> String {
     let t = UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).unwrap());
     gammity_segment::mpd::xs_datetime(t)[..19].to_owned()
