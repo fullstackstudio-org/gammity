@@ -1337,7 +1337,7 @@ key_id?, systems }` (the systems whose signalling data came back) even when the 
 
 Admin. The monitoring exporters of the config: `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does
 not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`,
-`last_error` with `at` and `message`), and `rules`: the alert rules of the config with `id`, `enabled` and `firing`
+`last_error` with `at` and `message`; for an exporter with an `enrich` hook also `enriched`, `enrich_suppressed` and `enrich_failed`, see [hooks-alert-enrich.md](hooks-alert-enrich.md#status-metrics-and-the-test-button)), and `rules`: the alert rules of the config with `id`, `enabled` and `firing`
 (the alerts raised now: `subject` (the stream or adapter, empty for a rule about the server), `since_ms` and `reason`).
 No secrets or receiver addresses. See [alerts.md](alerts.md) and [alert-rules.md](alert-rules.md).
 
@@ -1356,8 +1356,11 @@ Admin. See [hooks.md](hooks.md).
 The script switch as this process runs it (`scripts`: `enabled`, `dir`, `user` when scripts are on, `restart_required`) and
 every endpoint of `hooks.endpoints` of the running config: `id`, `type`, `transport` (`http` or `script`), `enabled`,
 `state` (`idle`, `ok`, `failing`, `open`, `broken`, with `error` when broken), `bindings` (`stream/input` of the inputs and
-`stream/output` of the push outputs, `epg:<source>` of the EPG sources and `provisioning:<source>` of the provisioning sources
-that name it), for a `session_events` endpoint a `queue` (`queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` with
+`stream/output` of the push outputs, `epg:<source>` of the EPG sources, `provisioning:<source>` of the provisioning sources,
+`select:<stream>` of the streams with an `input_select` binding, `scte35:<stream>` of the streams with a `scte35_decide` binding,
+`balancer` for a `play_redirect` endpoint and `exporter:<id>` of the alert exporters with an `alert_enrich` binding that name it),
+for an `input_select` endpoint `select` (per stream that asks it: `stream`, `last_asked`, `last_reason`, `outcome`, `error`, `prefer`, `avoid`, `until`, `asked` and `failed`, see
+[hooks-input-select.md](hooks-input-select.md#status)), for a `session_events`, `record_done` or `config_changed` endpoint a `queue` (`queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` with
 `queue_full`, `spool_full`, `expired`, `refused` and `disk_error`, `last_seq` and `degraded`, see
 [hooks-sessions.md](hooks-sessions.md#status)), the counters `calls`, `ok`, `refused`, `errors`, `timeouts`,
 `breaker_open`, `cache_hits`, `stale_served` and `in_flight`, and `last_call` (`at`, `duration_ms`, `result`) and `last_error`
@@ -1369,8 +1372,12 @@ definition of the endpoint changes.
 Sends one call with `"test": true` to an endpoint, in one attempt, without the cache or the breaker, and counts nothing.
 Body: `{ "id": "<endpoint id>", "endpoint": { ... } }` with the candidate definition (a secret the form never saw can stay `"***"`),
 for an `input_resolve` endpoint optionally `"stream"` and `"input"` to pick the input to ask about, and for an `output_resolve`
-endpoint optionally `"stream"` and `"output"`. A `source_discover` endpoint is tested with the first source that names it, a
-`session_events` endpoint with a batch of sample events. Answers the test
+endpoint optionally `"stream"` and `"output"`, and for an `input_select` or `scte35_decide` endpoint optionally `"stream"`
+(`422 unknown_binding` when that stream does not ask the hook). A `source_discover` or `stream_metadata` endpoint is tested with the
+first source that names it (nothing is stored), a `session_events`, `record_done` or `config_changed` endpoint with one marked batch
+of sample events (`seq` 0, `"test": true`; not spooled, not counted), and an `input_select`, `scte35_decide`, `play_redirect` or
+`alert_enrich` endpoint with one sample question, in a single attempt, without the breaker: no input switches, no break is taken, no
+viewer is redirected and no alert is sent. The summary says what the hook would have done, never an address or a value. Answers the test
 envelope `{ ok, summary, details, latency_ms }` plus `duration_ms`, `status` (the HTTP status of the hook's answer, absent
 for a script) and `error` (absent when it worked) with `200`, also when the hook failed or refused; `422 unknown_binding` for a
 `stream` and `input` (or `output`) that are not bound to the hook. A script endpoint is run only while scripts are on. A
@@ -1392,7 +1399,7 @@ input address.
 `GET /api/v1/provisioning`
 
 `{ schedules, sources }`: `schedules` says whether this node runs the schedule (in a cluster only the controller does), and each
-source has `id`, `type` (`discover`), `hook`, `enabled`, `apply`, `state` (`disabled`, `idle`, `running`, `ok`, `failing`),
+source has `id`, `type` (`discover` or `metadata`, see [hooks-stream-metadata.md](hooks-stream-metadata.md)), `hook`, `enabled`, `apply`, `state` (`disabled`, `idle`, `running`, `ok`, `failing`),
 `last_run` (`at`, `duration_ms`, `result`: `ok`, `unchanged`, `failed`), `last_success`, `next_run`, `error`, `held` (why an
 automatic apply is waiting for review), `has_answer`, `channels` and `skipped` (of the last answer, with `skipped_reason`),
 `managed` (streams that carry the source's marker) and `pending` (`add`, `update`, `enable`, `disable`, `remove` and `problems`).
@@ -1789,7 +1796,7 @@ range tables this node holds: `enabled`, `streams` (per stream `nodes`, this nod
 Any dashboard role. The balancer of this node (see [cluster.md](cluster.md#the-balancer)): `enabled` (the node has the
 `balancer` role), `max_load`, `nodes` (every node: `id`, `is_self`, `zone`, `state`, `load`, `weight`, `share`,
 `status`, `unaligned_streams`: how many of its aligned streams are `behind` or `ahead`), `counters` (`node`, `reason`, `count`) and `decisions` (the last 32, newest first: `at_ms`, `family`,
-`stream`, `client_zone`, `node`, `reason`). `404` without a `cluster` section.
+`stream`, `client_zone`, `node`, `reason`; the reason `hook` is a decision of a [`play.redirect`](hooks-play-redirect.md) hook) and, while the balancer is bound to a hook or has been, `redirect`: `endpoint`, `hook` (requests a fresh answer of the hook steered), `cached` (a cached answer) and `default` (the balancer's own choice). `404` without a `cluster` section.
 
 #### Cluster alignment
 
@@ -2761,7 +2768,7 @@ WebSocket. Client to server: `{"type":"subscribe","topics":["streams","multiplex
 Besides these topics, `stream:<id>` brings the detail of one stream and `multiplex:<id>` the detail of one multiplex
 (at most four of each per connection).
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
-`removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
+`removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `ad_break_start` and `ad_break_end` (the break of a [`scte35.decide`](hooks-scte35-decide.md) hook, with `input`, `from`, `reason` and the cue in `scte35`), `input_down`,
 `input_up`, `all_failed`, `stopped`, `manual`, and the quality events of [Quality monitoring](#quality-monitoring); for a stream that is [transcoded itself](transcoding.md) `stream` is the stream and `part` says which part the event is about: `source`, a rendition id or `transcode`, see [alerts](alerts.md#streams-that-are-transcoded-themselves)), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
@@ -3258,7 +3265,7 @@ when the input on air has been unavailable for `start_delay_s`, is degraded and 
 data for `switch_settle_ms`, a keyframe) and the cut is made at the new input's keyframe, so continuity counters
 continue, the timeline continues (`processing.timestamps`) and the PMT gets a new version only if the composition
 differs; see [failover.md](failover.md). Every switch is a `stream.event` (`input_switch`) with a `switch` object
-(`cause`, `gap_ms`, `keyframe_aligned`, `wait_ms`); `backup.last_switch.measured` holds the same for the last one.
+(`cause`, `gap_ms`, `keyframe_aligned`, `wait_ms`); `backup.last_switch.measured` holds the same for the last one. `backup.external` says which layer of outside advice is in force, while one is: `source` (`select` for an [`input_select`](hooks-input-select.md) preference, `scte35` for a [`scte35.decide`](hooks-scte35-decide.md) ad break), `hook`, `prefer`, `avoid`, `from_ms`, `until_ms` and `on_air`; it is absent when no hook has a say. See [failover.md](failover.md#outside-advice-the-external-layer).
 Defaults live in `settings.failover`; `streams[].backup` overrides any of them per stream. Both apply to running
 streams without a restart, except the fallback (`settings.failover.fallback`, `backup.fallback`): it is an input the
 runtime appends, so the streams whose fallback changes restart. `backup.fallback` of the stream status says which

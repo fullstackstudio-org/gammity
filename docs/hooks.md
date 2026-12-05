@@ -13,9 +13,9 @@ Hooks come in three classes, and the class says what gammity does with the answe
 
 | Class | What it is | Hook points | When the hook fails |
 |---|---|---|---|
-| **Decision** | gammity asks at a decision point and waits, within a time limit, for an answer it then uses | `input.resolve`, `output.resolve`, `config.validate` | the hook's failure policy: an earlier answer, the configured value, allow or deny |
-| **Data** | gammity fetches a list, on a schedule or on demand; nothing waits for it | `epg.fetch`, `source.discover` | the data in use stays |
-| **Notify** | gammity reports what happened and wants nothing back but an acknowledgement; events are queued, batched and retried | `event.notify`, `session.events` | events wait in the queue until they expire or the queue is full |
+| **Decision** | gammity asks at a decision point and waits, within a time limit, for an answer it then uses | `input.resolve`, `output.resolve`, `config.validate`, `play.redirect`, `scte35.decide`, `alert.enrich`, `input.select` | the hook's failure policy: an earlier answer, the configured value, allow or deny, or simply what gammity would have done without the hook |
+| **Data** | gammity fetches a list, on a schedule or on demand; nothing waits for it | `epg.fetch`, `source.discover`, `stream.metadata` | the data in use stays |
+| **Notify** | gammity reports what happened and wants nothing back but an acknowledgement; events are queued, batched and retried | `event.notify`, `session.events`, `record.done`, `config.changed` | events wait in the queue until they expire or the queue is full |
 
 ## The hook points
 
@@ -26,7 +26,14 @@ Hooks come in three classes, and the class says what gammity does with the answe
 | `config.validate` | a config change is made through the API or the dashboard, after the built-in checks | `hooks.endpoints[]` of type `config_validate` | [hooks-config-validate.md](hooks-config-validate.md) |
 | `epg.fetch` | an EPG source of type `hook` refreshes | `hooks.endpoints[]` of type `epg_fetch`, used by an `epg.sources[]` entry of type `hook` | [hooks-epg.md](hooks-epg.md) |
 | `source.discover` | a provisioning source runs (on a schedule, or on demand) and asks for the channel list of a provider | `hooks.endpoints[]` of type `source_discover`, used by `provisioning.sources[]` | [hooks-source-discover.md](hooks-source-discover.md) |
+| `stream.metadata` | a provisioning source of type `metadata` runs and asks for the names, logos and EPG ids of existing streams | `hooks.endpoints[]` of type `stream_metadata`, used by `provisioning.sources[]` of type `metadata` | [hooks-stream-metadata.md](hooks-stream-metadata.md) |
+| `input.select` | a stream with several inputs asks which one to prefer or avoid (an external layer over automatic failover) | `hooks.endpoints[]` of type `input_select`, bound by `streams[].backup.select` | [hooks-input-select.md](hooks-input-select.md) |
+| `scte35.decide` | an ad break (SCTE-35 cue) is about to start on a stream: pass it, switch to a slate or to another input | `hooks.endpoints[]` of type `scte35_decide`, bound by `streams[].processing.scte35.decide` | [hooks-scte35-decide.md](hooks-scte35-decide.md) |
+| `play.redirect` | the balancer is about to answer a viewer with a redirect and asks where to send them | `hooks.endpoints[]` of type `play_redirect`, bound by `cluster.balancer.redirect` | [hooks-play-redirect.md](hooks-play-redirect.md) |
+| `alert.enrich` | an alert exporter is about to send an alert and asks for extra fields, or to drop it | `hooks.endpoints[]` of type `alert_enrich`, bound by `monitoring.exporters[].enrich` | [hooks-alert-enrich.md](hooks-alert-enrich.md) |
 | `session.events` | a viewer session starts, is still running (optional) or ends; queued on disk, batched, retried | `hooks.endpoints[]` of type `session_events` | [hooks-sessions.md](hooks-sessions.md) |
+| `record.done` | the DVR sealed an extent of a recording; queued on disk, batched, retried | `hooks.endpoints[]` of type `record_done` | [hooks-record-done.md](hooks-record-done.md) |
+| `config.changed` | the config changed, from any origin; queued on disk, batched, retried | `hooks.endpoints[]` of type `config_changed` | [hooks-config-changed.md](hooks-config-changed.md) |
 | `event.notify` | an alert event happens (fire and forget, queued, retried) | `monitoring.exporters[]` of type `webhook` | [alerts.md](alerts.md#webhook) |
 | `play.authorize`, `publish.authorize` | a client wants to play or publish | `auth.backends[]` of type `http` | [auth-backend.md](auth-backend.md) |
 
@@ -35,7 +42,8 @@ The last two existed before hooks. They keep their configuration and their bodie
 ([below](#signing-requests)). The other hook points are served by the endpoints of `hooks.endpoints`.
 
 Not part of hooks: an EPG that already is XMLTV stays an `xmltv` source (an endpoint that returns XMLTV is exactly
-that), and the alert event `config_changed` is the notification for config changes ([alerts.md](alerts.md#events)).
+that), and the alert event `config_changed` is the chat notification for config changes ([alerts.md](alerts.md#events));
+the hook that sends every change to a machine is [`config.changed`](hooks-config-changed.md).
 
 ## A first hook
 
@@ -79,20 +87,23 @@ Every endpoint has an `id` and either a `url` or an `exec` script (not both). Th
 
 | Key | Applies to | Default | Meaning |
 |---|---|---|---|
-| `type` | all | (required) | `input_resolve`, `output_resolve`, `config_validate`, `epg_fetch`, `source_discover` or `session_events` |
+| `type` | all | (required) | `input_resolve`, `output_resolve`, `config_validate`, `epg_fetch`, `source_discover`, `session_events`, `input_select`, `play_redirect`, `stream_metadata`, `scte35_decide`, `alert_enrich`, `record_done` or `config_changed` |
 | `id` | all | (required) | `^[a-z0-9][a-z0-9_-]{0,63}$`, unique over all endpoints |
 | `enabled` | all | `true` | a disabled endpoint is not called; see the page of each hook for what that means |
 | `url` | all | | `http://` or `https://` URL. Redirects are never followed. `http://` to another host than loopback is a config warning (the request travels in clear text) |
 | `exec` | all | | a local script instead of a `url`: `file`, `args`, `env`. See [hooks-scripts.md](hooks-scripts.md) |
 | `secret` | `url` endpoints | | signs every request ([below](#signing-requests)); a config warning when shorter than 16 characters |
 | `headers` | `url` endpoints | `{}` | extra request headers, for example `Authorization`; the values are secrets (`${env:NAME}` works) |
-| `timeout_ms` | all | 3000 | the longest one call may take. `input_resolve` and `output_resolve`: 100 to 30000. `config_validate`: 100 to 10000. `epg_fetch` and `source_discover`: 1000 to 300000, default 30000. `session_events`: 1000 to 60000, default 10000 |
-| `max_concurrency` | all but `session_events` | 8 for a `url`, 2 for an `exec` | most calls in flight at once, 1 to 256 (1 to 16 for an `exec`); further calls wait for a slot. A `session_events` endpoint sends one batch at a time and refuses the key |
-| `cache_s` | `input_resolve`, `output_resolve` | 0 | seconds an answer is reused when it carries no `ttl_s` |
+| `timeout_ms` | all | 3000 | the longest one call may take. `input_resolve` and `output_resolve`: 100 to 30000. `input_select`: 100 to 30000. `config_validate`: 100 to 10000. `epg_fetch`, `source_discover` and `stream_metadata`: 1000 to 300000, default 30000. `session_events`, `record_done` and `config_changed`: 1000 to 60000, default 10000. `play_redirect`: 50 to 5000, default 500. `scte35_decide`: 100 to 5000, default 1000. `alert_enrich`: 100 to 10000, default 1000 |
+| `max_concurrency` | all but the notify types | 8 for a `url`, 2 for an `exec` | most calls in flight at once, 1 to 256 (1 to 16 for an `exec`); further calls wait for a slot. A notify endpoint (`session_events`, `record_done`, `config_changed`) sends one batch at a time and refuses the key |
+| `cache_s` | `input_resolve`, `output_resolve`, `play_redirect`, `alert_enrich` | 0 | seconds an answer is reused when it carries no `ttl_s`; for `play_redirect` and `alert_enrich` at most 3600. The page of each hook says what an answer is kept under |
+| `cache_key` | `play_redirect` | `stream`, `country` | what an answer is cached under: `stream`, `country`, `family`, `ip` ([hooks-play-redirect.md](hooks-play-redirect.md)) |
 | `max_stale_s` | `input_resolve`, `output_resolve` | 300 | seconds past its time-to-live an earlier answer may still be used while the hook fails |
-| `allowed_hosts` | `input_resolve`, `output_resolve`, `source_discover` | `[]` | hosts the hook may point an input or an output at (for `source_discover`: the inputs of the channels). `output_resolve` needs it for any host but the configured one |
+| `allowed_hosts` | `input_resolve`, `output_resolve`, `source_discover`, `play_redirect` | `[]` | hosts the hook may point an input, an output or a viewer at (for `source_discover`: the inputs of the channels; for `play_redirect`: the target of a `url` answer). `output_resolve` needs it for any host but the configured one, `play_redirect` for any `url` answer |
 | `on_error` | `input_resolve`, `output_resolve`, `config_validate` | `fail`, `allow` | what happens when the hook fails: `input_resolve` and `output_resolve` take `fail` or `configured`, `config_validate` takes `allow` or `deny` |
 | `events`, `update_s`, `streams`, `batch_max`, `batch_ms`, `spool_mb`, `max_age_s` | `session_events` | | which session events, how often a running session reports, which streams, and the size of batches and queue: see [hooks-sessions.md](hooks-sessions.md#configuration) |
+| `streams`, `units`, `batch_max`, `batch_ms`, `spool_mb`, `max_age_s` | `record_done` | | which streams and recording units, and the size of batches and queue: see [hooks-record-done.md](hooks-record-done.md#configuration) |
+| `origins`, `include`, `batch_max`, `batch_ms`, `spool_mb`, `max_age_s` | `config_changed` | | which origins of a change, and the size of batches and queue: see [hooks-config-changed.md](hooks-config-changed.md#configuration) |
 
 `secret` and `headers` are secrets: the API and the dashboard show them as `***`, the audit log records only that
 they changed, and gammity never logs a URL, a header value, a request body or an answer body of a hook.
@@ -100,8 +111,17 @@ they changed, and gammity never logs a URL, a header value, a request body or an
 
 What binds to an endpoint: an input's `resolve` names an `input_resolve` endpoint, the `resolve` of a push output (an
 `rtmp` push, an `srt` caller, an `http_push`, and `push.resolve` of an `hls` or `dash` output) names an
-`output_resolve` endpoint, and a provisioning source's `hook` names a `source_discover` endpoint. `session_events`
-endpoints need no binding.
+`output_resolve` endpoint, and a provisioning source's `hook` names a `source_discover` endpoint (type `discover`) or a
+`stream_metadata` endpoint (type `metadata`). The others:
+
+| Binding | Names | Page |
+|---|---|---|
+| `streams[].backup.select.hook` | an `input_select` endpoint | [hooks-input-select.md](hooks-input-select.md) |
+| `streams[].processing.scte35.decide.hook` | a `scte35_decide` endpoint | [hooks-scte35-decide.md](hooks-scte35-decide.md) |
+| `cluster.balancer.redirect.hook` | a `play_redirect` endpoint | [hooks-play-redirect.md](hooks-play-redirect.md) |
+| `monitoring.exporters[].enrich.hook` | an `alert_enrich` endpoint | [hooks-alert-enrich.md](hooks-alert-enrich.md) |
+
+`session_events`, `record_done` and `config_changed` endpoints need no binding.
 
 ## The request
 
@@ -110,9 +130,9 @@ the signed request and its headers to another host) and the TLS certificate is v
 
 | Header | Value |
 |---|---|
-| `X-Gammity-Hook` | the hook point: `input.resolve`, `output.resolve`, `config.validate`, `epg.fetch`, `source.discover`, `session.events`, `event.notify`, `play.authorize` or `publish.authorize` |
+| `X-Gammity-Hook` | the hook point: `input.resolve`, `output.resolve`, `config.validate`, `epg.fetch`, `source.discover`, `stream.metadata`, `input.select`, `scte35.decide`, `play.redirect`, `alert.enrich`, `session.events`, `record.done`, `config.changed`, `event.notify`, `play.authorize` or `publish.authorize` |
 | `X-Gammity-Hook-Version` | the payload version of that hook point, `1` |
-| `X-Gammity-Delivery` | a random id of this call; the same on every retry of one `event.notify` event. A `session.events` batch gets a new id on every attempt: de-duplicate on (`epoch`, `seq`) there |
+| `X-Gammity-Delivery` | a random id of this call; the same on every retry of one `event.notify` event. A batch of a notify hook (`session.events`, `record.done`, `config.changed`) gets a new id on every attempt: de-duplicate on (`epoch`, `seq`) there |
 | `X-Gammity-Signature` | only when the endpoint has a `secret`: `t=<unix seconds>,v1=<hex>` |
 | `User-Agent` | `gammity/<version>` |
 | your `headers` | as configured |
@@ -210,9 +230,9 @@ Answers are not signed: their authenticity is TLS (or the loopback interface).
 ## The answer
 
 The HTTP status decides, and a JSON object refines it. An answer is at most 64 KiB (32 MiB for `epg.fetch`); a larger
-or malformed one is an error (8 MiB for `source.discover`).
+or malformed one is an error (8 MiB for `source.discover` and `stream.metadata`).
 
-A notify hook (`session.events`) is answered differently: any `2xx` is an acknowledgement and the body is ignored, see
+A notify hook (`session.events`, `record.done`, `config.changed`) is answered differently: any `2xx` is an acknowledgement and the body is ignored, see
 [below](#notify-hooks-batches-and-acknowledgements). The table is for the decision and data hooks.
 
 | Answer | Meaning |
@@ -239,13 +259,29 @@ For a script the same table is an exit status: see [hooks-scripts.md](hooks-scri
   failure of an episode is logged at `warn` (target `gammity_api::hooks`, hook id and point, never a URL or a
   body); the next ones at `debug`.
 - **Failure policies.** `input.resolve` and `output.resolve`: an earlier answer first, then `on_error` (`fail` or the
-  configured address). `config.validate`: `on_error` (`allow` or `deny`). `epg.fetch` and `source.discover`: the data
-  in use stays. `session.events`: the events wait in the queue and are sent again.
+  configured address). `config.validate`: `on_error` (`allow` or `deny`). `epg.fetch`, `source.discover` and
+  `stream.metadata`: the data in use stays. `input.select`: the advice lapses and automatic failover goes on alone.
+  `scte35.decide`: the break passes as if there were no hook. `play.redirect`: the balancer picks a node as it would
+  have without the hook. `alert.enrich`: the alert goes out unchanged. `session.events`, `record.done` and
+  `config.changed`: the events wait in the queue and are sent again.
+
+### Recordings and config changes: `record.done` and `config.changed`
+
+Two more notify hooks work exactly like `session.events` (spool on disk, ordered batches, at least once, `seq` per
+`epoch`):
+
+- **`record.done`** sends one event per finished recording unit: a sealed 10-minute extent of the DVR (`unit: "extent"`) or a
+  finished per-programme file (`unit: "programme"`, see [dvr-programmes.md](dvr-programmes.md)). Without `units` an endpoint gets
+  the programmes of the streams that write programme files and the extents of the others. The event has the stream, the time
+  range, the size, a path and the SHA-256 of the file; no file content and no URL. See [hooks-record-done.md](hooks-record-done.md).
+- **`config.changed`** sends one event per config change, from every origin (API, file, restore, cluster, provisioning,
+  and `start` on request), with the origin, the actor and the new revision, and no config content. See
+  [hooks-config-changed.md](hooks-config-changed.md).
 
 ### Notify hooks: batches and acknowledgements
 
-`event.notify` sends one event per request and keeps the retries of the alert pipeline. `session.events` is built for
-volume and for receivers that must not lose anything, so it works differently:
+`event.notify` sends one event per request and keeps the retries of the alert pipeline. `session.events`, `record.done`
+and `config.changed` are built for volume and for receivers that must not lose anything, so they work differently:
 
 - **A batch per request.** The body has an `epoch` (the id of the spool) and an `events` list. Each event has a `seq`,
   a number that only grows within the epoch, per endpoint and gammity node, and the data of the event.
@@ -284,8 +320,11 @@ config with what it did since it was built:
   breaker is still closed), `open` (the breaker is open) or `broken` (the definition cannot be used, with `error`: an
   unresolvable secret, scripts that are off).
 - `bindings` lists what uses the endpoint: inputs and push outputs as `<stream>/<input or output>`, EPG sources as
-  `epg:<source>` and provisioning sources as `provisioning:<source>`. A `session_events` endpoint has none.
-- A `session_events` endpoint also has a `queue`: `queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` (per
+  `epg:<source>`, provisioning sources as
+  `provisioning:<source>`, streams as `select:<stream>` (`input_select`) and `scte35:<stream>` (`scte35_decide`), the
+  balancer as `balancer` (`play_redirect`) and alert exporters as `exporter:<id>` (`alert_enrich`). The notify types
+  have none.
+- A notify endpoint (`session_events`, `record_done`, `config_changed`) also has a `queue`: `queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` (per
   reason), `last_seq` and `degraded` (only when the queue lives in memory because the disk cannot be used). See
   [hooks-sessions.md](hooks-sessions.md#status).
 - The counters: `calls` is every call that was made, with its result in `ok`, `refused`, `errors`, `timeouts` or
@@ -295,7 +334,9 @@ config with what it did since it was built:
 
 Input state of `input.resolve` is in the stream status, see [hooks-input-resolve.md](hooks-input-resolve.md#status);
 that of `output.resolve` is in the status of the output ([hooks-output-resolve.md](hooks-output-resolve.md#status));
-the state of a provisioning source is in [`GET /provisioning`](hooks-source-discover.md#status).
+the state of a provisioning source is in [`GET /provisioning`](hooks-source-discover.md#status). An `input_select` endpoint also
+lists its streams in `select` ([hooks-input-select.md](hooks-input-select.md#status)), and the redirect decisions of the balancer are
+in [hooks-play-redirect.md](hooks-play-redirect.md#status).
 
 `POST /api/v1/hooks/test` (admin) sends one call with `"test": true` to an endpoint, in one attempt, ignoring the
 cache and the breaker and counting nothing. It is the "Save and test" shape of the other exporters: the body is
@@ -307,11 +348,12 @@ stay `"***"`; it is replaced by the stored secret of the endpoint with that id).
 | `id`, `endpoint` | the endpoint to test, as in `hooks.endpoints[]` |
 | `stream`, `input` | `input_resolve` only: the input to ask about (default: the first input bound to the hook, else a sample) |
 | `stream`, `output` | `output_resolve` only: the output to ask about (default: the first output bound to the hook, else a sample) |
+| `stream` | `input_select` and `scte35_decide`: the stream to ask about (default: the first stream bound to the hook, else a sample). `422 unknown_binding` when that stream does not ask this hook |
 
 For a `config_validate` endpoint the call carries the running config (redacted) as a dry run; for an `epg_fetch`
 endpoint it is the request of the first source that names it, and the answer is parsed but not stored. A
 `source_discover` endpoint is asked for the list of the first source that names it, and the answer is checked and
-counted but not stored. A `session_events` endpoint is sent one batch of sample events (`epoch` `test`, every event with `seq` 0 and `test:
+counted but not stored. A `stream_metadata` endpoint is asked for the streams of the first source that names it, and the answer is checked, not stored. An `input_select`, `scte35_decide`, `play_redirect` and `alert_enrich` endpoint is asked one sample question (a stream you name, the first bound one, or a made-up one); the answer is checked the way a real one is, and nothing changes: no input switches, no break is taken, no viewer is redirected and no alert is sent. A `record_done` and a `config_changed` endpoint are sent one sample batch like `session_events`, with a made-up extent or revision. A `session_events` endpoint is sent one batch of sample events (`epoch` `test`, every event with `seq` 0 and `test:
 true`), which is not queued, and must acknowledge it. An `output_resolve` endpoint is asked about a real output and connects nowhere. A script
 endpoint is run the same way, and only while scripts are on.
 
@@ -329,7 +371,7 @@ call failed or was refused (absent when it worked). A resolve test reports the h
 mirrors and headers and the time-to-live, never the address; an EPG test the number of channels and programmes, the
 time span, and the number of programmes skipped with the first reason; a discover test the number of channels read and
 skipped, the input types and the first skipped channel; a session test says the receiver acknowledged a batch of sample
-events. A request that cannot run at all is an error status (`422 unknown_binding` for a `stream` and `input` or
+events. A decision test (`input_select`, `scte35_decide`, `play_redirect`, `alert_enrich`) names what the hook would have done, never an address. A request that cannot run at all is an error status (`422 unknown_binding` for a `stream` and `input` or
 `output` that do not exist or are not bound to the hook).
 
 The dashboard shows the same under **Settings, Hooks**: the *Hook status* block lists each endpoint with its state, what
@@ -344,17 +386,21 @@ The counts start when an endpoint is built and begin again when its definition c
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `gammity_hook_calls_total` | counter | `hook`, `point`, `result` | calls per hook point (`input.resolve`, `output.resolve`, `config.validate`, `epg.fetch`, `source.discover`, `session.events`) and result: `ok`, `refused`, `error`, `timeout`, `breaker_open` |
+| `gammity_hook_calls_total` | counter | `hook`, `point`, `result` | calls per hook point (`input.resolve`, `output.resolve`, `config.validate`, `epg.fetch`, `source.discover`, `stream.metadata`, `input.select`, `scte35.decide`, `play.redirect`, `alert.enrich`, `session.events`, `record.done`, `config.changed`) and result: `ok`, `refused`, `error`, `timeout`, `breaker_open` |
 | `gammity_hook_call_duration_seconds` | histogram | `hook` | how long the calls that were sent took |
-| `gammity_hook_cache_total` | counter | `hook`, `result` | `input.resolve` and `output.resolve` answers served without a call: `hit` (cache) or `stale` (an old answer, because the hook failed) |
+| `gammity_hook_cache_total` | counter | `hook`, `result` | `input.resolve`, `output.resolve`, `play.redirect` and `alert.enrich` answers served without a call: `hit` (cache) or `stale` (an old answer, because the hook failed) |
 | `gammity_hook_breaker_open` | gauge | `hook` | 1 while the breaker is open |
 | `gammity_hook_in_flight` | gauge | `hook` | calls running now |
-| `gammity_hook_queue_events` | gauge | `hook` | `session_events` only: events waiting in the queue |
-| `gammity_hook_queue_bytes` | gauge | `hook` | `session_events` only: the size of the spool on disk |
-| `gammity_hook_dropped_total` | counter | `hook`, `reason` | `session_events` only: events dropped, by `queue_full`, `spool_full`, `expired`, `refused` or `disk_error` |
+| `gammity_hook_queue_events` | gauge | `hook` | notify endpoints (`session_events`, `record_done`, `config_changed`): events waiting in the queue |
+| `gammity_hook_queue_bytes` | gauge | `hook` | notify endpoints: the size of the spool on disk |
+| `gammity_hook_dropped_total` | counter | `hook`, `reason` | notify endpoints: events dropped, by `queue_full`, `spool_full`, `expired`, `refused` or `disk_error` |
 
 Provisioning has its own two families, `gammity_provisioning_pending` and
 `gammity_provisioning_last_success_timestamp_seconds`, see [hooks-source-discover.md](hooks-source-discover.md#metrics).
+Round three adds a few families of its own, each described on the page of its hook:
+`gammity_hook_select_questions_total` and `gammity_hook_select_failed_total` ([hooks-input-select.md](hooks-input-select.md)),
+`gammity_cluster_balancer_hook_decisions_total{outcome}` ([hooks-play-redirect.md](hooks-play-redirect.md)) and
+`gammity_alert_enrich_total{exporter,hook,result}` ([hooks-alert-enrich.md](hooks-alert-enrich.md)).
 
 ## Writing an endpoint
 
@@ -461,7 +507,8 @@ handler.
 
 ## Local scripts (insecure)
 
-Instead of a `url`, an endpoint of the three new hook points can name a local executable (`exec`), which gets the request on
+Instead of a `url`, an endpoint of any hook point except `play.redirect` (a balancer must answer fast, so it is HTTP
+only) can name a local executable (`exec`), which gets the request on
 stdin and answers on stdout. This is **insecure**: a script runs with the rights of the user gammity runs as, it is off
 unless `settings.hook_scripts.enabled` is set **in the config file** (the dashboard, the API, an import, a restore and the
 cluster cannot switch it), and with it on every administrator can run every file in the scripts directory. The page
@@ -485,6 +532,13 @@ recommended way to run local code is the HTTP form on `127.0.0.1`.
   sent to a hook, so adding a hook is no way to read a secret the API does not show an administrator.
 - **Resolved addresses and credentials are secrets** too: they live in memory only and are never part of a log line, the
   status, the API or a WebSocket message. The status shows only the host and port.
+- **Advice is not control.** `input.select` and `scte35.decide` can only choose among inputs you configured, for a
+  limited time, and their advice lapses by itself ([the rules](hooks-input-select.md#security-notes));
+  `play.redirect` can only send a viewer to a host `allowed_hosts` lists or to a node of the cluster
+  ([the rules](hooks-play-redirect.md#security-notes)); `stream.metadata` sets seven text fields on streams you
+  named ([the rules](hooks-stream-metadata.md#what-gammity-checks-in-an-answer)); `alert.enrich` adds capped,
+  cleaned fields to an alert, and drops one only when the exporter allows it
+  ([the rules](hooks-alert-enrich.md#suppressing-an-alert)).
 - **Session events are personal data.** A `session.events` hook sends viewers' addresses and user names to your
   receiver, and holds them in a spool on disk until they are delivered: see
   [hooks-sessions.md](hooks-sessions.md#security-and-privacy).
@@ -500,8 +554,9 @@ recommended way to run local code is the HTTP form on `127.0.0.1`.
 `hooks` is a shareable section: list `"hooks"` in `cluster.sync` to give every node the same endpoints
 ([cluster.md](cluster.md#shared-configuration)). The `${env:NAME}` references inside are resolved on each node, so the
 node needs the variables. `provisioning` is shareable the same way, and its schedule runs on the controller only
-([cluster.md](cluster.md#shared-configuration)). A `session_events` endpoint has a queue per node: every node sends
-the sessions it serves, with its own `host`, and the `seq` numbers are per node and epoch. `settings.hook_scripts`, the switch
+([cluster.md](cluster.md#shared-configuration)). `play.redirect` is asked on the node that has the balancer role, and `input.select` and
+`scte35.decide` on the node that runs the stream. A notify endpoint (`session_events`, `record_done`, `config_changed`) has a queue per node: every node sends
+what it did itself (the sessions it serves, the extents it recorded, the config changes it applied), with its own `host`, and the `seq` numbers are per node and epoch. `settings.hook_scripts`, the switch
 for local scripts, is never shared: a script endpoint in a shared `hooks` section is inert on every node that has not
 turned scripts on in its own file and put the script in its own directory.
 
@@ -513,6 +568,13 @@ turned scripts on in its own file and put the script in its own directory.
 - [hooks-epg.md](hooks-epg.md): an EPG that is not XMLTV, and the gammity EPG JSON reference.
 - [hooks-sessions.md](hooks-sessions.md): every viewer session, delivered to your own service (billing, audience).
 - [hooks-source-discover.md](hooks-source-discover.md): streams that follow a provider's channel list (provisioning).
+- [hooks-stream-metadata.md](hooks-stream-metadata.md): names, logos and EPG ids of existing streams from a CMS.
+- [hooks-input-select.md](hooks-input-select.md): your own say in which input of a stream is preferred.
+- [hooks-scte35-decide.md](hooks-scte35-decide.md): what happens at an ad break: pass, slate or another input.
+- [hooks-play-redirect.md](hooks-play-redirect.md): where the balancer sends a viewer.
+- [hooks-alert-enrich.md](hooks-alert-enrich.md): extra fields on an alert, and maintenance windows.
+- [hooks-record-done.md](hooks-record-done.md): every finished recording extent, for archiving.
+- [hooks-config-changed.md](hooks-config-changed.md): every config change, for a git history or an audit trail.
 - [hooks-scripts.md](hooks-scripts.md): local scripts instead of an HTTP endpoint (insecure).
 - [alerts.md](alerts.md): `event.notify`, `hook_failing`, `hook_recovered`, `hook_queue_dropping`, `provisioning_pending` and `config_changed`.
 - [auth-backend.md](auth-backend.md): `play.authorize` and `publish.authorize`.

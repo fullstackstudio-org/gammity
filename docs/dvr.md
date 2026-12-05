@@ -143,6 +143,18 @@ Two alert events, opt-in like `session_start`: they are only sent by an exporter
 | `dvr_disk_full` | The archive stopped recording because the disk is full or nothing is left to delete. `reason` is the error. |
 | `dvr_recording` | The archive records: at the start of the recorder and when it recovers from a full disk, an error or a pause. |
 
+### Finished extents: the `record.done` hook
+
+For post-processing, the [`record.done`](hooks-record-done.md) hook tells your own service about every extent the
+recorder has sealed: the stream, the range of time, the size, the path below the DVR directory and the SHA-256 of the
+file. Events are queued on disk and delivered at least once, in order, so a receiver that is down misses nothing. That
+is the moment to copy a recording to object storage or to hand it to a transcoder. For a stream that writes a
+[file per programme](dvr-programmes.md), the hook announces each programme file instead (unit `programme`, with the title and
+the guide times), unless the endpoint asks for both with `units`. Nothing is sent for an extent that
+is still being written, and the recorder never waits for the receiver. Config:
+`hooks.endpoints[]` of type `record_done`, with optional `streams` and `units` filters; see
+[hooks-record-done.md](hooks-record-done.md).
+
 ## Catch-up over HLS
 
 The archive is played back as HLS with TS segments: a segment of a playlist is a segment of the archive, served as it

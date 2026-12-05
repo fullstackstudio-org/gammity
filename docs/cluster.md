@@ -1490,7 +1490,16 @@ redirect needs one), when no node has the `deliver` role, and when a zone names 
   per target node and reason, how many aligned streams of each node are `behind` or `ahead` (`unaligned_streams`) and the
   last 32 decisions (no client addresses and no paths). The counter
   `gammity_cluster_balancer_redirects_total{node,reason}` counts decisions (reasons `weighted`, `zone`, `dvr_range`,
-  `unaligned`, `overloaded`, `draining`, `no_candidate`; node `none` when nothing could serve).
+  `unaligned`, `overloaded`, `draining`, `no_candidate`, `hook`; node `none` when nothing could serve).
+- **A hook of your own.** With `cluster.balancer.redirect` the balancer asks a [`play.redirect`](hooks-play-redirect.md)
+  hook before it answers, once per request (and per cached answer, see `cache_s` and `cache_key` of the endpoint). The hook
+  names one of the candidates the balancer offers, or a base URL on a host its `allowed_hosts` lists, and the balancer
+  redirects there, with the viewer's own query. The hook can only choose, never refuse a viewer: no opinion, a failure, a
+  slow answer or an answer that breaks a rule gives the choice above, as if there were no hook. The decisions it steered
+  have the reason `hook`, and `gammity_cluster_balancer_hook_decisions_total{outcome}` counts the outcomes `hook`,
+  `cached` and `default`. The `redirect` block of `GET /api/v1/cluster/balancer` shows them; see
+  [hooks-play-redirect.md](hooks-play-redirect.md#status).
+
 ## Maintenance
 
 Putting a node in maintenance (the dashboard's **Maintenance** action, the drain flag in the API) moves everything

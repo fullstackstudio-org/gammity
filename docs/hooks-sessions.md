@@ -116,7 +116,7 @@ The `session` of `session.start` has what is known when the viewer connects:
 The `session` of `session.update` and `session.end` is the full session record, the one of the
 [session statistics](statistics.md#record): `id`, `stream`, `rendition`, `stream_name`, `output`,
 `protocol`, `user`, `ip`, `user_agent`, `started_at`, `ended_at`, `duration_s`, `bytes`, `end_reason`, `client`,
-`client_claimed`, `client_app` and `country`. Fields that are not known are absent. `end_reason` is one of the values
+`client_claimed`, `client_app`, `country` and `viewer` (the viewer id of the [signed viewer token](viewer-tokens.md) that admitted the session; absent for any other session). Fields that are not known are absent. `end_reason` is one of the values
 in that table (`client_closed`, `stream_stopped`, `access_revoked`, `timeout`, `shutdown`, `slow_consumer`,
 `closed_by_admin`, `max_duration`, `other`).
 

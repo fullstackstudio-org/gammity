@@ -846,7 +846,8 @@ export interface ComponentFilter {
 /** Where a config change came from (`origin` of a `config_changed` event). */
 export type ConfigChangeOrigin = "api" | "file" | "restore" | "import" | "cluster" | "provision" | "start";
 
-/** What a `config_changed` event carries. */
+/** What a `config_changed` event carries (`include`). Reserved: today every event carries the
+ * origin, the actor and the revision only, whichever value is set. */
 export type ConfigChangedInclude = "changes" | "config";
 
 /** `settings.config_history`: the versions of the config file that gammity keeps.
@@ -2692,8 +2693,11 @@ export type HookEndpoint = {
   headers?: Record<string, Secret>;
   /** Unique id; also the name of its spool directory below `settings.data_dir`. */
   id: string;
-  /** What an event carries: `changes` (default) the paths that changed, or `config` those
-   * and the whole config, redacted as in `GET /config`. */
+  /** What an event carries. Both values are accepted and send the same event today: the
+   * origin, the actor and the short revision of the change, with no config content. The
+   * value is reserved for events that will carry more; set `config` only if you want to
+   * receive them when they do. Fetch the content of a revision with the config history
+   * routes. */
   include?: ConfigChangedInclude;
   /** Seconds an undelivered event is kept; older events are dropped (and counted).
    * Default: 86400. */
@@ -2710,8 +2714,8 @@ export type HookEndpoint = {
   timeout_ms?: number;
   type: "config_changed";
   /** `http://` or `https://` URL that receives the batches. Exactly one of `url` and
-   * `exec`. Redirects are never followed. The events can carry the whole config (redacted
-   * as in `GET /config`): use `https://` and a `secret`. */
+   * `exec`. Redirects are never followed. The events say who changed the config and to
+   * which revision; use `https://` and a `secret` anyway. */
   url?: string | null;
 };
 

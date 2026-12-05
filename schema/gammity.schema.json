@@ -2543,16 +2543,16 @@
       ]
     },
     "ConfigChangedInclude": {
-      "description": "What a `config_changed` event carries.",
+      "description": "What a `config_changed` event carries (`include`). Reserved: today every event carries the\norigin, the actor and the revision only, whichever value is set.",
       "oneOf": [
         {
           "const": "changes",
-          "description": "The paths that changed (at most 500).",
+          "description": "The default: what the change was (origin, actor, revision). Reserved for the paths\nthat changed.",
           "type": "string"
         },
         {
           "const": "config",
-          "description": "The paths and the whole config, redacted as in `GET /config`.",
+          "description": "Reserved for the whole config, redacted as in `GET /config`. Not sent yet.",
           "type": "string"
         }
       ]
@@ -8587,7 +8587,7 @@
             "include": {
               "$ref": "#/$defs/ConfigChangedInclude",
               "default": "changes",
-              "description": "What an event carries: `changes` (default) the paths that changed, or `config` those\nand the whole config, redacted as in `GET /config`."
+              "description": "What an event carries. Both values are accepted and send the same event today: the\norigin, the actor and the short revision of the change, with no config content. The\nvalue is reserved for events that will carry more; set `config` only if you want to\nreceive them when they do. Fetch the content of a revision with the config history\nroutes."
             },
             "max_age_s": {
               "default": 86400,
@@ -8636,7 +8636,7 @@
               "type": "string"
             },
             "url": {
-              "description": "`http://` or `https://` URL that receives the batches. Exactly one of `url` and\n`exec`. Redirects are never followed. The events can carry the whole config (redacted\nas in `GET /config`): use `https://` and a `secret`.",
+              "description": "`http://` or `https://` URL that receives the batches. Exactly one of `url` and\n`exec`. Redirects are never followed. The events say who changed the config and to\nwhich revision; use `https://` and a `secret` anyway.",
               "type": [
                 "string",
                 "null"

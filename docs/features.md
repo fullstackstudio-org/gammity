@@ -50,4 +50,5 @@ Cluster tab, or the bulk recipe of the same name). See [alignment.md](alignment.
 
 The **Provisioning** tab under Streams, where streams that follow a provider's channel list are reviewed (see
 [hooks-source-discover.md](hooks-source-discover.md)), has no switch: it is always shown, and its page explains what a
-source is when there is none yet.
+source is when there is none yet. A source of type `metadata` shows there too, with only updates in its proposal
+([hooks-stream-metadata.md](hooks-stream-metadata.md)).

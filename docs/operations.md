@@ -540,7 +540,7 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_input_tr101290_errors_total` | counter | `stream`, `input`, `priority`, `indicator` | TR 101 290 errors per indicator on the input (only indicators that counted an error) |
 | `gammity_input_tr101290_error` | gauge | `stream`, `input`, `priority` | 1 when a TR 101 290 indicator of that priority is in error on the input |
 | `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
-| `gammity_input_stable_buffer_seconds` | gauge | `stream`, `input` | media held by the delay buffer of a stable input (its current delay; see [inputs.md](inputs.md#unstable-internet-sources)) |
+| `gammity_input_stable_buffer_seconds` | gauge | `stream`, `input` | media held by the delay buffer of a stable input (its current delay; see [inputs.md](inputs.md#stable-mode)) |
 | `gammity_input_stable_delay_seconds` | gauge | `stream`, `input` | target delay of a stable input |
 | `gammity_input_stable_buffer_bytes` | gauge | `stream`, `input` | bytes held by the buffer (at most `max_delay_s` times `max_bitrate_mbps`) |
 | `gammity_input_stable_underruns_total` | counter | `stream`, `input` | times the buffer ran dry |
@@ -1008,6 +1008,8 @@ One JSON object per event is posted (`Content-Type: application/json`). The requ
   "input": "backup", "from": "main", "reason": "no data" }
 ```
 
+An exporter with an [`alert.enrich`](hooks-alert-enrich.md) hook adds an `extra` object (the fields the hook answered with) to the body of an event it enriched; an event that was not enriched has no `extra` key, so a receiver sees nothing new until a hook adds something.
+
 | `event` | When | Extra fields |
 |---|---|---|
 | `stream_onair`, `stream_offair` | a stream starts or stops delivering (checked once a second; a stream that is starting, off or idle keeps its last state) | `reason` (what is wrong) |
@@ -1022,7 +1024,7 @@ One JSON object per event is posted (`Content-Type: application/json`). The requ
 | `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source, or the stream itself for a stream that is transcoded itself, with `part` `transcode` (see [transcoding.md](transcoding.md)) | `input` (the transcoder; absent for a stream that is transcoded itself), `part`, `reason` |
 | `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager)) | `input` (the transcoder), `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
-| `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#unstable-internet-sources)) | `input`, `reason` |
+| `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#stable-mode)) | `input`, `reason` |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
 | `softcam_failover` | a softcam input switched to a backup softcam because the one in charge failed (see [cas.md](cas.md#primary-backups-and-parallel-mode)) | `input` (the stream's input), `from` (the softcam that failed), `reason` (the new softcam and what happened) |
 | `softcam_recovered` | a softcam input is served by an earlier, preferred softcam again | `input` (the stream's input), `from` (the softcam that was in charge), `reason` |

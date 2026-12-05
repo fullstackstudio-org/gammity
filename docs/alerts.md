@@ -59,7 +59,7 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source, or the stream itself for a stream that is transcoded itself, with `part` `transcode` (see [transcoding.md](transcoding.md)) | `input` (the transcoder; absent for a stream that is transcoded itself), `part`, `reason` |
 | `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source, or the stream itself for a stream that is transcoded itself, with `part` `transcode` (see [transcoding.md](transcoding.md#gpu-manager)) | `input` (the transcoder; absent for a stream that is transcoded itself), `part`, `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
-| `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#unstable-internet-sources)) | `input`, `reason` |
+| `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#stable-mode)) | `input`, `reason` |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
 | `softcam_failover` | a softcam input switched to a backup softcam because the one in charge failed (time-outs, empty answers or a lost connection; see [cas.md](cas.md#primary-backups-and-parallel-mode)) | `input` (the stream's input), `from` (the softcam that failed), `reason` (the new softcam and what happened) |
 | `softcam_recovered` | a softcam input is served by an earlier, preferred softcam again | `input` (the stream's input), `from` (the softcam that was in charge), `reason` |
@@ -83,6 +83,7 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 
 The opt-in events occur once per viewer, publisher or archive (and `config_changed` once per change), so they are only sent when they are listed in `events`.
 An exporter without an `events` list never sends them. `config_changed` carries no config content, only the revision, the origin and the actor.
+For a machine that must see every change, of every origin, in order and without losing one, use the hook [`config.changed`](hooks-config-changed.md) instead of this event.
 
 ### Streams that are transcoded themselves
 
@@ -123,6 +124,7 @@ An unknown field name, or a `{{` that is never closed, is a configuration error.
 | `url` | a link to the stream in the dashboard, `<monitoring.dashboard_url>/#/streams/<id>`; empty without `monitoring.dashboard_url` |
 | `rule` | the id of the alert rule of a `rule_firing` or `rule_resolved` event, empty for every other event |
 | `severity` | `info`, `warning` or `critical`, see [Severity](#severity) |
+| `extra.<key>` | a field that the exporter's [`alert.enrich`](hooks-alert-enrich.md) hook added, for example `{{extra.customer}}`; empty when the hook did not set it. The key is lower case letters, digits and `_`, at most 32 characters |
 
 In an e-mail the `subject` and `template` are plain text. When the template produces JSON (a Slack body, a webhook whose `content_type` is JSON), the values are escaped as
 the contents of a JSON string, so a quote or a line break in a `reason` cannot break the document. Write the
@@ -139,7 +141,8 @@ refuses one that does not give valid JSON. In a plain text template (Telegram, a
 ```
 
 Without a template one JSON object per event is posted, exactly as described in
-[operations.md](operations.md#webhook). The body is unchanged by hooks. Two keys change the body:
+[operations.md](operations.md#webhook). The body is not changed by the hook headers; an exporter with an [`alert.enrich`](hooks-alert-enrich.md)
+hook adds an `extra` object when the hook answered, and nothing otherwise. Two keys change the body:
 
 - `template`: the request body, for systems that want their own format.
 - `content_type`: the `Content-Type` header (default `application/json`). A JSON type (`application/json`,
@@ -295,6 +298,17 @@ that is gone already (closed by hand) is not an error. Same defaults as PagerDut
 events that start or end a problem, from `warning` upward. A test checks the key against the account and creates no alert
 (Opsgenie has no dry run, and an alert that is closed at once still wakes the person on call).
 
+## Enriching and suppressing alerts
+
+An exporter of type `webhook`, `slack`, `telegram` or `email` can ask your own service about every alert before it is sent,
+with `"enrich": { "hook": "cmdb", "may_suppress": false }`. The [`alert.enrich`](hooks-alert-enrich.md) hook answers with
+extra fields (a customer, an owner, a runbook link) that end up in the `extra` object of a webhook body, in `{{extra.<key>}}`
+of a template and as `key: value` lines under a Slack, Telegram or e-mail message, and with `may_suppress` it may also drop
+the alert for this exporter (a maintenance window). The question is asked in the exporter's own worker, once per event, within the
+`timeout_ms` of the endpoint (default 1 s); if the hook is slow, down or answers badly the alert goes out unchanged. Session
+events and test messages are never put to the hook. The counters `enriched`, `enrich_suppressed` and `enrich_failed` are in the
+[status](#status) of the exporter, and `gammity_alert_enrich_total{exporter,hook,result}` on `/metrics`.
+
 ## Severity
 
 Every alert has a severity. A rule chooses its own; the other events have the one of their kind:
@@ -353,7 +367,7 @@ checked before it is switched on.
 
 `GET /api/v1/monitoring` (admin) lists the exporters of the configuration and, for the alert exporters, what they
 did since they started: events `queued`, `sent`, `failed` (given up after their retries), `dropped` (queue full
-or the sink fell behind) and `suppressed` (by `cooldown_s`), the time of the `last_success` and the `last_error`
+or the sink fell behind) and `suppressed` (by `cooldown_s`), for an exporter with an `enrich` hook also `enriched`, `enrich_suppressed` (dropped by the hook, not counted in `suppressed`) and `enrich_failed`, the time of the `last_success` and the `last_error`
 with its message. The same table is shown under Settings, Monitoring. An exporter that cannot start (a
 `${env:NAME}` that is not set, for example) shows why in `error`.
 

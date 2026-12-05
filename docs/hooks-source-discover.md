@@ -6,6 +6,9 @@ channels to add, to update, to enable again and to switch off. The proposal wait
 gammity itself when you trust the provider. Stream definitions stay ordinary config: a provisioned stream is a stream
 like any other, so everything else gammity does with streams works on it.
 
+(Names, logos and EPG ids of streams that already exist are a different job: a source of type `metadata` keeps them in step without
+touching which streams exist, see [hooks-stream-metadata.md](hooks-stream-metadata.md).)
+
 That is for a headend that gets its channels from a middleware, an IPTV provider's JSON, a database of an operator, or
 a spreadsheet that somebody maintains. Without it the list is copied by hand, or by a script that rewrites the config.
 

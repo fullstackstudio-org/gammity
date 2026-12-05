@@ -46,7 +46,7 @@ A stream keeps its `image` or `file` input as before, with the **absolute path**
 ```
 
 This was chosen over a new `media: "<id>"` field because nothing else has to change: the config model, the schema, the
-lowering and the inline transcoder ([transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder-task-1312),
+lowering and the inline transcoder ([transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder),
 which needs an absolute local path) read it as they always did, and a config stays readable and portable by hand.
 The cost is that the path contains the `data_dir`: if you move the directory, the paths in the config have to change
 with it. The library finds the streams that use a file by comparing these paths.

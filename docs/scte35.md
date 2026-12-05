@@ -131,6 +131,25 @@ the next packets of the stream, so the HLS and DASH markers and the analyzer fol
 On the Overview tab of such a stream (under the preview and the status card), operators get "Ad break now" (with a duration) and "Return
 now"; both ask for confirmation.
 
+## Deciding what happens at a break
+
+gammity passes a cue on and records it; it does not decide what the viewer sees during the break. With a
+[`scte35.decide`](hooks-scte35-decide.md) hook your own service decides, per break, at the moment the cue arrives:
+let the break pass, switch the stream to a slate input for its length, or switch to another input of the stream.
+
+```json
+"processing": { "scte35": { "decide": { "hook": "breaks", "slate": "slate", "max_break_s": 600 } } }
+```
+
+The hook sees the cue (`splice_insert` out, or a `time_signal` with a placement or provider opportunity start), the
+time left until the splice and the inputs of the stream, and answers before the splice point. The switch is the
+ordinary make-before-break switch at a keyframe, so a break starts and ends at the first keyframe at or after the
+splice, not on the exact frame. The stream returns by itself at the end of the break (the cue's length, or the return
+cue) or at `max_break_s`, and the stream events `ad_break_start` and `ad_break_end` say what happened. The cue itself
+stays in the stream untouched: downstream players and ad servers still see it. It is not an ad server: it does not
+insert ads, it only chooses an input. The failover controller treats the decision as a timed override above the
+automatic rules and below a manual selection, see [failover.md](failover.md#outside-advice-the-external-layer).
+
 ## RTMP cue points
 
 ```json

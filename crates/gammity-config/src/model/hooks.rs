@@ -1160,8 +1160,8 @@ pub struct ConfigChangedHook {
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
     /// `http://` or `https://` URL that receives the batches. Exactly one of `url` and
-    /// `exec`. Redirects are never followed. The events can carry the whole config (redacted
-    /// as in `GET /config`): use `https://` and a `secret`.
+    /// `exec`. Redirects are never followed. The events say who changed the config and to
+    /// which revision; use `https://` and a `secret` anyway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
@@ -1189,8 +1189,11 @@ pub struct ConfigChangedHook {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub max_concurrency: Option<u32>,
-    /// What an event carries: `changes` (default) the paths that changed, or `config` those
-    /// and the whole config, redacted as in `GET /config`.
+    /// What an event carries. Both values are accepted and send the same event today: the
+    /// origin, the actor and the short revision of the change, with no config content. The
+    /// value is reserved for events that will carry more; set `config` only if you want to
+    /// receive them when they do. Fetch the content of a revision with the config history
+    /// routes.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ConfigChangedInclude>)]
     pub include: ConfigChangedInclude,
@@ -1288,14 +1291,16 @@ impl RecordUnit {
     }
 }
 
-/// What a `config_changed` event carries.
+/// What a `config_changed` event carries (`include`). Reserved: today every event carries the
+/// origin, the actor and the revision only, whichever value is set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigChangedInclude {
-    /// The paths that changed (at most 500).
+    /// The default: what the change was (origin, actor, revision). Reserved for the paths
+    /// that changed.
     #[default]
     Changes,
-    /// The paths and the whole config, redacted as in `GET /config`.
+    /// Reserved for the whole config, redacted as in `GET /config`. Not sent yet.
     Config,
 }
 

@@ -29,6 +29,27 @@ The default is `no_data` and `no_psi`. The `backup.mode` decides what happens:
 
 A manual selection (`POST /api/v1/streams/{id}/input`) overrides every mode until it is cleared.
 
+### Outside advice: the external layer
+
+Two [hooks](hooks.md) can put a say of your own service on top of the automatic rules, without replacing them. Both
+only choose among the inputs the stream already has, and both lapse by themselves, so a dead hook always ends in plain
+automatic failover:
+
+- [`input.select`](hooks-input-select.md) gives a *preference*: prefer one input, avoid others (cheaper at night, the
+  contribution feed that is known to be bad). It is asked at start, after every health change or switch and every
+  `refresh_s`, and its advice holds for its `ttl_s`.
+- [`scte35.decide`](hooks-scte35-decide.md) gives a timed *override* for an ad break: stay, go to the slate input or to
+  another input, for the length of the break.
+
+In order of strength, the controller follows: a **manual selection** of an operator, then the **override** of an ad
+break, then the **preference**, then the **automatic** rules of the mode. A stronger layer always wins and the weaker
+ones come back when it ends: after the break the preference applies again, and when you clear a manual selection the
+advice still in force takes over. An input that is preferred starts if it is not running and the stream moves to it once
+it has been healthy for two seconds (a settle time, so that a flapping input is not chased); the move is the usual
+make-before-break switch at a keyframe, with the reason *external input preference* or *ad break*. The stream status
+shows the layer in force in `backup.external`, and the switch history says why each switch happened. Neither hook is
+frame accurate: both rely on the keyframe-aligned switch described below.
+
 ### Which inputs run
 
 Inputs with a higher priority than the one on air keep running in `active` mode (their health is
