@@ -680,7 +680,7 @@ export const ENUM_WORDS: Record<string, string> = {
   '19/256': '19/256', '1': '1', '2': '2', '4': '4', '0.35': '0.35', '0.25': '0.25', '0.20': '0.20', '35': '35%', '25': '25%', '20': '20%',
   '1k': '1k', '2k': '2k', '4k': '4k', '8k': '8k', '16k': '16k', '32k': '32k',
   // Streaming and protection
-  ts: 'MPEG-TS', fmp4: 'Fragmented MP4', 'aes-128': 'AES-128', daterange: 'Date range tags', cue: 'Cue tags', cue_point: 'Cue points',
+  ts: 'MPEG-TS', mp4: 'MP4', fmp4: 'Fragmented MP4', 'aes-128': 'AES-128', daterange: 'Date range tags', cue: 'Cue tags', cue_point: 'Cue points',
   speke: 'SPEKE key server', buydrm: 'BuyDRM', cpix: 'Key server (CPIX or SPEKE)', event_stream: 'Event stream',
   cenc: 'CENC (AES-CTR)', cbcs: 'CBCS (AES-CBC)', clearkey: 'ClearKey', widevine: 'Widevine', playready: 'PlayReady', fairplay: 'FairPlay',
   biss: 'BISS', biss_e: 'BISS-E', cam: 'Softcam', ci: 'CI module', newcamd: 'newcamd', csa: 'CSA',
