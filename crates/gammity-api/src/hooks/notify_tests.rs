@@ -794,6 +794,42 @@ async fn a_full_spool_drops_the_oldest_and_alerts_once() {
     assert_eq!(delivered.last().copied(), Some(300));
 }
 
+/// The endpoints of the config at start have a queue (and take events) from the moment the
+/// registry starts, not only once the sweep of old spools is done; an endpoint that is not in
+/// that config waits for the sweep, which may still remove its directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_endpoints_of_the_start_config_have_a_queue_at_once() {
+    let srv = Server::fixed(Reply::new(200, "")).await;
+    let tmp = TempDir::new("at-once");
+    let path = tmp.path().join("gammity.json");
+    std::fs::write(
+        &path,
+        config(tmp.path(), &json!([endpoint(&srv.url(), json!({}))])).to_string(),
+    )
+    .unwrap();
+    let store = ConfigStore::open(&path).unwrap();
+    let registry = Arc::new(NotifyRegistry::default());
+    let cancel = CancellationToken::new();
+    registry.start_with(
+        store.clone(),
+        Arc::new(HookSet::default()),
+        cancel.clone(),
+        fast(),
+    );
+    // No await since the start: the sweep cannot be done yet.
+    let snap = registry
+        .snapshot("billing")
+        .expect("a queue from the start");
+    assert_eq!(snap.last_seq, 0);
+    assert!(registry.sender("billing").try_send(json!({ "event": "x" })));
+    until(Duration::from_secs(5), || {
+        registry.snapshot("billing").unwrap().delivered == 1
+    })
+    .await;
+    assert!(registry.is_ready());
+    cancel.cancel();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_data_dir_that_cannot_be_used_degrades_to_memory() {
     let srv = Server::fixed(Reply::new(200, "")).await;

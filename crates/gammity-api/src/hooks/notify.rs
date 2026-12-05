@@ -330,6 +330,10 @@ struct RegState {
     config: Weak<Config>,
     /// Set once the start-up sweep of old spools is done.
     ready: bool,
+    /// The notify endpoints of the config at start, whose spools the sweep keeps: their
+    /// deliveries start at once, so the status shows their queues from the start. Any other
+    /// endpoint waits for the sweep, which could remove a spool it creates meanwhile.
+    startup: Vec<String>,
     deliveries: HashMap<String, Arc<Delivery>>,
     /// Deliveries that are stopping: a new delivery of the same id waits for them.
     retiring: HashMap<String, watch::Receiver<bool>>,
@@ -381,9 +385,14 @@ impl NotifyRegistry {
             timing,
             runtime: runtime.clone(),
         };
+        let startup = notify_ids(&ctx.store.config());
         if self.ctx.set(ctx).is_err() {
             return;
         }
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .startup = startup;
         let registry = Arc::clone(self);
         runtime.spawn(async move { registry.follow().await });
     }
@@ -397,13 +406,14 @@ impl NotifyRegistry {
         let mut events = ctx.store.subscribe();
         let config = ctx.store.config();
         let base = gammity_config::history::data_dir(&config, ctx.store.path()).join("hooks");
-        let keep: Vec<String> = config
-            .hooks
-            .endpoints
-            .iter()
-            .filter(|d| is_notify(d))
-            .map(|d| d.id().to_owned())
-            .collect();
+        let keep = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .startup
+            .clone();
+        // The deliveries of those endpoints start now, before the sweep.
+        self.sync(&config);
         let _ = tokio::task::spawn_blocking(move || sweep(&base, &keep)).await;
         self.state
             .lock()
@@ -434,14 +444,25 @@ impl NotifyRegistry {
         };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let current = Arc::downgrade(config);
-        if !state.ready || Weak::ptr_eq(&state.config, &current) || ctx.cancel.is_cancelled() {
+        if (state.ready && Weak::ptr_eq(&state.config, &current)) || ctx.cancel.is_cancelled() {
             return;
         }
-        state.config = current;
+        // Before the sweep only the endpoints it keeps get a delivery, and the config is not
+        // marked as done: the first sync after the sweep brings in the rest.
+        let ready = state.ready;
+        if ready {
+            state.config = current;
+        }
+        let startup = std::mem::take(&mut state.startup);
         state.retiring.retain(|_, done| !*done.borrow());
         let data_dir = gammity_config::history::data_dir(config, ctx.store.path());
         let mut next = HashMap::new();
-        for def in config.hooks.endpoints.iter().filter(|d| d.enabled()) {
+        for def in config
+            .hooks
+            .endpoints
+            .iter()
+            .filter(|d| d.enabled() && (ready || startup.iter().any(|k| k == d.id())))
+        {
             let Some(params) = Params::of(def) else {
                 continue;
             };
@@ -466,6 +487,7 @@ impl NotifyRegistry {
                 }
             }
         }
+        state.startup = startup;
         let gone = std::mem::replace(&mut state.deliveries, next);
         for (id, delivery) in gone {
             // A disabled endpoint keeps its spool: undelivered events and `seq` survive until
@@ -529,6 +551,17 @@ impl NotifyRegistry {
 }
 
 /// Removes the spool directories below `base` that belong to no notify endpoint of the config.
+/// The ids of the notify endpoints of `config`, enabled or not.
+fn notify_ids(config: &Config) -> Vec<String> {
+    config
+        .hooks
+        .endpoints
+        .iter()
+        .filter(|d| is_notify(d))
+        .map(|d| d.id().to_owned())
+        .collect()
+}
+
 fn sweep(base: &Path, keep: &[String]) {
     let Ok(entries) = std::fs::read_dir(base) else {
         return;
