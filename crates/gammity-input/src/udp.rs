@@ -712,7 +712,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         for round in 0..4 {
-            // Sent right after a read: it waits until the window since that read is over.
+            // Sent shortly after a read: it waits until the window since that read is over.
+            // Not right after it: a chunk is published while its read still drains the socket,
+            // so a datagram sent the moment the chunk arrives can rightly be taken by that
+            // same read (the next `recvmmsg` before the socket would block).
             let sent = std::time::Instant::now();
             tx.send_to(&packet, ("127.0.0.1", port)).unwrap();
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -729,6 +732,7 @@ mod tests {
                 "window {round} did not hold ({:?})",
                 sent.elapsed()
             );
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let t0 = std::time::Instant::now();
         cancel.cancel();
