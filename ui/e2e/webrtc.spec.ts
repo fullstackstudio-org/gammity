@@ -64,7 +64,7 @@ test.beforeAll(async () => {
     auth: { backends: [{ id: 'tokens', type: 'static', tokens: [{ token: 'letmein', user: 'viewer' }] }] },
   };
   writeFileSync(join(run, 'config.json'), `${JSON.stringify(config, null, 2)}\n`);
-  const check = spawnSync(bin, ['check', '-c', join(run, 'config.json')], { cwd: root, stdio: 'inherit' });
+  const check = spawnSync(bin, ['check', join(run, 'config.json')], { cwd: root, stdio: 'inherit' });
   if (check.status !== 0) {
     const build = spawnSync('cargo', ['build', '-p', 'gammity'], { cwd: root, stdio: 'inherit' });
     expect(build.status).toBe(0);
