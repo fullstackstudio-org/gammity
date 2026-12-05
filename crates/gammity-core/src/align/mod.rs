@@ -11,6 +11,7 @@
 //! This module knows nothing of clusters: the schedule comes in and the facts go out in the
 //! local clock; the cluster code converts both.
 
+pub mod budget;
 pub mod facts;
 pub mod playout;
 pub mod sample;
@@ -20,6 +21,7 @@ pub mod stream;
 #[cfg(test)]
 mod tests;
 
+pub use budget::AlignBudget;
 pub use facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample};
 pub use playout::{MIN_FLOOR, Playout, PlayoutSettings};
 pub use schedule::{Anchor, Schedule};

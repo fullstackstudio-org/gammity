@@ -468,6 +468,14 @@
           "minimum": 2,
           "type": "integer"
         },
+        "memory_mb": {
+          "default": 1024,
+          "description": "The memory (MB, 2^20 bytes) all alignment buffers of this server may hold together.\nA stream that would need more than is left plays with its shortest delay and reports\n`no_memory` until memory is free again. A node-wide setting: streams cannot override\nit. 64 to 65536.",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 64,
+          "type": "integer"
+        },
         "min_s": {
           "default": 2,
           "description": "The buffer (seconds) of the server that receives the channel last: the least delay the\nwhole group plays with. 1 to 60.",

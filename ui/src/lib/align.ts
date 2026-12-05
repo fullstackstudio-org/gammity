@@ -46,6 +46,7 @@ export const STATE_WORD: Record<string, string> = {
   unsupported: 'Not supported',
   fed_by_member: 'Fed by a member',
   off: 'Off',
+  no_memory: 'No memory',
   absent: 'Absent',
 };
 
@@ -55,7 +56,7 @@ export const stateWord = (state: string): string => STATE_WORD[state] ?? state.r
 export function stateTone(state: string): 'ok' | 'warn' | 'bad' | 'muted' {
   if (state === 'aligned') return 'ok';
   if (state === 'converging' || state === 'no_plan') return 'warn';
-  if (state === 'behind' || state === 'ahead' || state === 'different_source') return 'bad';
+  if (state === 'behind' || state === 'ahead' || state === 'different_source' || state === 'no_memory') return 'bad';
   return 'muted';
 }
 
@@ -101,6 +102,8 @@ export function liveLine(a: LineFacts): string {
       return 'This stream cannot be aligned.';
     case 'fed_by_member':
       return 'This stream is fed by another member of the group, so it follows that server and needs no plan of its own.';
+    case 'no_memory':
+      return 'The memory set aside for alignment buffers on this server is used up, so this channel plays with its shortest delay until memory is free again.';
     case 'off':
       return 'Alignment is off.';
     default:

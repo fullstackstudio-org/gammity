@@ -571,7 +571,7 @@ fn render_align(
     fn secs(ms: i64) -> f64 {
         ms as f64 / 1000.0
     }
-    const STATES: [AlignState; 10] = [
+    const STATES: [AlignState; 11] = [
         AlignState::Aligned,
         AlignState::Converging,
         AlignState::Behind,
@@ -582,6 +582,7 @@ fn render_align(
         AlignState::Unsupported,
         AlignState::FedByMember,
         AlignState::Off,
+        AlignState::NoMemory,
     ];
     let mut state = gauge(
         "gammity_stream_align_state",

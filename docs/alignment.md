@@ -138,6 +138,7 @@ The state of a stream on one server (`align.state` in the API, the first word on
 | `unsupported` | Stage 1 aligns video streams; a stream without video says `no_video`. |
 | `fed_by_member` | The input on air pulls the channel from another member of the set. |
 | `off` | `align` is off. |
+| `no_memory` | The memory budget of the server (`settings.align.memory_mb`) is spent: the stream plays with its minimum, whatever the plan asks, and shows it. See [Memory](#memory). |
 
 Next to the state the dashboard shows the delay, its distance to the target, the lag and the reason in words; every
 server of the set shows in a table (server, delay, lag, state). A member that did not answer the decider's last
@@ -149,7 +150,7 @@ what stops the buffer of a long-running channel from creeping empty or full. A s
 stepped, so with the default 100 ms two servers can be about 100 ms apart and both say `aligned`; for a tighter group
 lower `tolerance_ms` (see [Measured](#measured)).
 
-Events (see [alerts.md](alerts.md#events)): `align_lost` when a stream has been `behind`, `ahead`, `no_plan` or on
+Events (see [alerts.md](alerts.md#events)): `align_lost` when a stream has been `behind`, `ahead`, `no_plan`, `no_memory` or on
 `different_source` for 10 seconds, `align_restored` when it is back, and `align_retarget` when the decider moves the
 target. A stream that is `alone`, `off`, `unsupported` or `fed_by_member` never raises `align_lost`: those are
 deliberate setups, not faults.
@@ -165,6 +166,18 @@ rate`, bounded by `max_s x max_bitrate_mbps`. The fastest server of a set holds 
 - Validation estimates the worst case (`max_s` times `max_bitrate_mbps` per aligned stream) and warns on
   `settings.align` when it is large next to what the machine has. Lower `max_s` for the channels that need no wide
   window.
+- **The node-wide budget** `settings.align.memory_mb` (default 1024, 64 to 65536; a setting of the node, streams
+  cannot override it) caps the bytes all playout buffers of the server hold together. A buffer that would grow past
+  the cap is refused: it plays with its minimum delay (the first step drops what it held above it, at a keyframe),
+  reports the state `no_memory` (in the stream's `align` block, the Alignment view and the
+  `gammity_stream_align_state` gauge) and raises `align_lost` once after 10 seconds. The plan is kept while it waits:
+  when streams that took memory shrink or stop and the room for its plan (a quarter more than it needed when it was
+  refused) is free, it steps back onto the plan and `align_restored` follows. A buffer is always granted what it
+  needs to play with its minimum (about one and a half times the minimum plus a second of content), also when the
+  cap is lower than that, so a budget never stops a channel, it only denies it the extra delay. Streams are served
+  first come first served; a change of `memory_mb` applies at once and never cuts a buffer, the ones that hold more
+  shrink on their own steps. Validation warns on `settings.align` when the worst case (`max_s` times
+  `max_bitrate_mbps` per aligned stream) is above the budget.
 - Defaults are 2 s and 30 s (1 to 60 and up to 120 are allowed). Raise `max_s` only as far as the real spread needs.
 
 ## Stable mode and failover
@@ -231,6 +244,7 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
 | `tolerance_ms` | 100 (50 to 2000) | Within this of the plan a server counts as aligned. |
 | `slew_ppm` | 200 (0 to 20000) | Limit of the correction that holds a server on the plan. |
 | `raise_after_s` | 60 (10 to 3600) | How long a server must be behind before the target rises. |
+| `memory_mb` | 1024 (64 to 65536) | Memory all alignment buffers of this server may hold together (`settings.align` only). Beyond it a stream plays with its minimum: `no_memory`. |
 
 Validation errors: ranges, `with` naming something that is no node or group (or a link upstream), `align` on a
 rendition stream, `max_s` not above `min_s`, a stable delay at or above `max_s`. Warnings: `with` that names no other
@@ -300,7 +314,7 @@ timeline by a run of keyframes with the same PTS and the same digest of their pi
 - **HLS and DASH segments** are not interchangeable between servers; only the moment of the content is aligned.
 - **The link** does not use alignment yet: a viewer that is moved between servers lands at the same moment of the
   content, but a link pull does not choose its source by alignment state. The [balancer](#the-balancer) does.
-- The memory of all aligned channels on a node is checked per stream and warned about; a node-wide budget comes later.
+- The memory budget is first come first served: when it is spent, the streams that were refused play with their minimum until memory is free; nothing chooses which channels matter most.
 
 ## Measured
 

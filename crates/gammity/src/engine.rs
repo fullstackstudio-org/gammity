@@ -109,6 +109,8 @@ pub struct Engine {
     ffmpeg_watch: bool,
     /// The aligned streams, for the cluster's alignment (see [`crate::align`]).
     align: Arc<crate::align::AlignRegistry>,
+    /// The memory all alignment buffers of the node share (`settings.align.memory_mb`).
+    align_budget: gammity_core::align::AlignBudget,
     /// Where inputs with `resolve` ask for their address (`input.resolve`); without a
     /// resolver they open their configured address.
     resolve: gammity_core::ResolveGate,
@@ -206,6 +208,9 @@ impl Engine {
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
             align: crate::align::AlignRegistry::new(),
+            align_budget: gammity_core::align::AlignBudget::from_mb(
+                gammity_config::model::AlignDefaults::default().memory_mb,
+            ),
             cam: None,
             simulcrypt: None,
             cas: gammity_cas::CasRegistry::new(),
@@ -558,6 +563,11 @@ impl Engine {
     /// Brings the running streams in line with `config` and returns what changed.
     pub async fn apply(&mut self, config: Arc<Config>) -> ConfigDiff {
         let mut diff = gammity_config::diff(&self.applied, &config);
+        // The memory budget of the alignment buffers applies at once, to every stream.
+        self.align_budget
+            .set_cap(gammity_core::align::AlignBudget::mb_to_bytes(
+                config.settings.align.memory_mb,
+            ));
         // Metadata only: open sessions are relabelled at once, nothing restarts.
         crate::wiring::configure_known_clients(&self.sessions, &config);
         // A stream that becomes placed (or stops being placed) keeps running, but its push
@@ -739,7 +749,12 @@ impl Engine {
                 // whether there is anything to align with.
                 if let (Some(handle), Some(align)) = (
                     &extras.analyzers.align,
-                    wiring::stream_align_config(stream, &config.settings, config.cluster.as_ref()),
+                    wiring::stream_align_config(
+                        stream,
+                        &config.settings,
+                        config.cluster.as_ref(),
+                        Some(&self.align_budget),
+                    ),
                 ) {
                     handle.set_config(align);
                 }
@@ -909,6 +924,7 @@ impl Engine {
             fallback: fallback.as_ref(),
             config_settings: Some(&config.settings),
             cluster: config.cluster.as_ref(),
+            align_budget: Some(&self.align_budget),
         };
         // A hidden part of a stream transcoded inline goes by its parent's name (AD-75).
         let named;
@@ -1085,15 +1101,21 @@ mod tests {
         let handle = engine.align(&id).expect("aligned");
         assert_eq!(handle.config().min, Duration::from_secs(2));
         assert!(handle.config().alone);
+        // The memory budget of the node: the default, shared by every aligned stream.
+        let budget = handle.config().budget.expect("a budget");
+        assert_eq!(budget.cap(), 1024 << 20);
         let starts = engine.view().stream(&id).map(|s| s.stats.starts.get());
 
         // Other defaults: the running stream follows them without a restart.
-        let second = config(r#"{ "min_s": 5, "max_s": 40 }"#, "");
+        let second = config(r#"{ "min_s": 5, "max_s": 40, "memory_mb": 128 }"#, "");
         engine.apply(second).await;
         let now = engine.align(&id).expect("aligned");
         assert!(now.same(&handle));
         assert_eq!(handle.config().min, Duration::from_secs(5));
         assert_eq!(handle.config().max, Duration::from_secs(40));
+        // `memory_mb` applies live to the same budget.
+        assert_eq!(budget.cap(), 128 << 20);
+        assert_eq!(handle.config().budget.as_ref(), Some(&budget));
         assert_eq!(
             engine.view().stream(&id).map(|s| s.stats.starts.get()),
             starts
@@ -1105,7 +1127,10 @@ mod tests {
             "nodes": [ { "id": "a1", "url": "http://192.0.2.1:8443" },
                        { "id": "a2", "url": "http://192.0.2.2:8443" } ] }"#;
         engine
-            .apply(config(r#"{ "min_s": 5, "max_s": 40 }"#, cluster))
+            .apply(config(
+                r#"{ "min_s": 5, "max_s": 40, "memory_mb": 128 }"#,
+                cluster,
+            ))
             .await;
         assert!(!engine.align(&id).expect("aligned").config().alone);
         engine.shutdown().await;

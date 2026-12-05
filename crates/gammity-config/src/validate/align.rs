@@ -7,9 +7,6 @@ use crate::model::{
     aligned_stable_max_delay_s, effective_align,
 };
 
-/// Worst-case memory of the alignment buffers (MB) above which `settings.align` warns.
-const MEMORY_WARN_MB: u64 = 2048;
-
 impl Validator {
     /// The ranges of the defaults and of every stream, the references of `with`, and the
     /// combinations that work but are probably not meant.
@@ -114,11 +111,12 @@ impl Validator {
                 memory_mb += u64::from(eff.max_s) * u64::from(eff.max_bitrate_mbps) / 8;
             }
         }
-        if memory_mb > MEMORY_WARN_MB {
+        let budget_mb = u64::from(c.settings.align.memory_mb);
+        if memory_mb > budget_mb {
             self.warn(
                 "settings.align",
                 format!(
-                    "in the worst case the alignment buffers of {aligned} streams hold {memory_mb} MB (max_s times max_bitrate_mbps per stream): lower max_s or max_bitrate_mbps"
+                    "in the worst case the alignment buffers of {aligned} streams hold {memory_mb} MB (max_s times max_bitrate_mbps per stream), more than settings.align.memory_mb ({budget_mb} MB): streams beyond the budget play with their shortest delay (state no_memory); lower max_s or max_bitrate_mbps, or raise memory_mb"
                 ),
             );
         }
@@ -155,6 +153,7 @@ impl Validator {
             10,
             3600,
         );
+        self.range("settings.align.memory_mb", a.memory_mb.into(), 64, 65_536);
     }
 
     fn stream_align_values(&mut self, base: &str, a: &StreamAlign, g: &AlignDefaults) {

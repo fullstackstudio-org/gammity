@@ -402,6 +402,7 @@ mod tests {
             "unsupported",
             "fed_by_member",
             "off",
+            "no_memory",
             "absent",
         ] {
             assert!(is_state_name(s), "{s}");

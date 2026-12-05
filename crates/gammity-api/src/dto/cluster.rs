@@ -1118,7 +1118,7 @@ pub struct StreamAlign {
     /// The align key.
     pub key: String,
     /// `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
-    /// `unsupported`, `fed_by_member` or `off`.
+    /// `unsupported`, `fed_by_member`, `off` or `no_memory`.
     pub state: String,
     /// Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
     /// `timeline_jump`.

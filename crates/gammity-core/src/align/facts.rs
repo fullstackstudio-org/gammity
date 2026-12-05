@@ -31,6 +31,9 @@ pub enum AlignState {
     FedByMember,
     /// Alignment is off.
     Off,
+    /// The memory budget of the server (`settings.align.memory_mb`) is spent: the stream plays
+    /// with its floor, whatever the plan asks, until memory is free again.
+    NoMemory,
 }
 
 impl AlignState {
@@ -48,6 +51,7 @@ impl AlignState {
             Self::Unsupported => "unsupported",
             Self::FedByMember => "fed_by_member",
             Self::Off => "off",
+            Self::NoMemory => "no_memory",
         }
     }
 }

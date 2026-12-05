@@ -548,7 +548,7 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_input_stable_skips_total` | counter | `stream`, `input` | skips forward to the delay after an outage |
 | `gammity_input_stable_gaps_total` | counter | `stream`, `input` | GOPs missing on every source |
 | `gammity_input_stable_source_units_total` | counter | `stream`, `input`, `source` | GOPs of each source (0 = the input, then its `redundant` partners) that went to the output |
-| `gammity_stream_align_state` | gauge | `stream`, `state` | 1 for the [alignment](alignment.md) state of an aligned stream, 0 for the other states (`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`, `unsupported`, `fed_by_member`, `off`) |
+| `gammity_stream_align_state` | gauge | `stream`, `state` | 1 for the [alignment](alignment.md) state of an aligned stream, 0 for the other states (`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`, `unsupported`, `fed_by_member`, `off`, `no_memory`) |
 | `gammity_stream_align_delay_seconds` | gauge | `stream` | how long the stream holds the content now |
 | `gammity_stream_align_target_delay_seconds` | gauge | `stream` | how long the plan of the group asks it to hold the content |
 | `gammity_stream_align_error_seconds` | gauge | `stream` | when it sends against the plan (positive: later) |

@@ -101,6 +101,9 @@ pub struct WiringCtx<'a> {
     /// The cluster section, for aligned streams (`None`: no cluster, an aligned stream is
     /// alone).
     pub cluster: Option<&'a gammity_config::model::Cluster>,
+    /// The memory budget all aligned streams of the node share (`None` in unit tests of the
+    /// wiring: no cap).
+    pub align_budget: Option<&'a gammity_core::align::AlignBudget>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -387,12 +390,14 @@ pub(crate) fn stream_align_config(
     stream: &Stream,
     settings: &gammity_config::model::Settings,
     cluster: Option<&gammity_config::model::Cluster>,
+    budget: Option<&gammity_core::align::AlignBudget>,
 ) -> Option<gammity_core::align::AlignConfig> {
     let align = gammity_config::model::effective_align(stream, settings)?;
     Some(align_config(
         &aligned_stable(stream, &align),
         &align,
         cluster,
+        budget,
     ))
 }
 
@@ -403,6 +408,7 @@ fn align_config(
     stream: &Stream,
     align: &gammity_config::model::EffectiveAlign,
     cluster: Option<&gammity_config::model::Cluster>,
+    budget: Option<&gammity_core::align::AlignBudget>,
 ) -> gammity_core::align::AlignConfig {
     let secs = |s: u32| Duration::from_secs(u64::from(s));
     let stable = stream
@@ -441,6 +447,7 @@ fn align_config(
         stable,
         fed_from,
         alone,
+        budget: budget.cloned(),
     }
 }
 
@@ -909,7 +916,7 @@ pub fn build_stream(
         }
     }
 
-    match align.map(|a| align_config(stream, &a, ctx.cluster)) {
+    match align.map(|a| align_config(stream, &a, ctx.cluster, ctx.align_budget)) {
         Some(config) => match &analyzers.align {
             Some(handle) => handle.set_config(config),
             None => analyzers.align = Some(gammity_core::align::AlignHandle::new(config)),
@@ -1279,6 +1286,7 @@ mod tests {
             fallback: None,
             config_settings: None,
             cluster: None,
+            align_budget: None,
             resolve: &gammity_core::ResolveGate::default(),
             output_resolve: &gammity_core::OutputResolveGate::default(),
         };
@@ -1439,6 +1447,7 @@ mod tests {
             fallback: None,
             config_settings: None,
             cluster: None,
+            align_budget: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -1485,6 +1494,7 @@ mod tests {
             fallback: None,
             config_settings: None,
             cluster: None,
+            align_budget: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1573,6 +1583,7 @@ mod tests {
             fallback: None,
             config_settings: None,
             cluster: None,
+            align_budget: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1633,6 +1644,7 @@ mod tests {
                 fallback: None,
                 config_settings: None,
                 cluster: None,
+                align_budget: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1802,6 +1814,7 @@ mod tests {
             fallback: None,
             config_settings: None,
             cluster: None,
+            align_budget: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

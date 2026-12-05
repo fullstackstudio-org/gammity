@@ -2836,6 +2836,7 @@ mod tests {
             stable: std::collections::HashMap::new(),
             fed_from: std::collections::HashMap::new(),
             alone: false,
+            budget: None,
         })
     }
 

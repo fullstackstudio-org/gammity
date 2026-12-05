@@ -19,6 +19,7 @@ use arc_swap::ArcSwap;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::budget::AlignBudget;
 use super::facts::{AlignState, Facts};
 use super::playout::{MIN_FLOOR, Playout, PlayoutSettings};
 use super::schedule::{Schedule, pts_diff};
@@ -49,6 +50,9 @@ pub struct AlignConfig {
     pub fed_from: HashMap<String, Vec<String>>,
     /// Nothing to align with (no cluster, or no other server): the state is `alone`.
     pub alone: bool,
+    /// The memory budget all aligned streams of the server share (`settings.align.memory_mb`);
+    /// `None`: no cap.
+    pub budget: Option<AlignBudget>,
 }
 
 /// What a stable input holds itself.
@@ -214,6 +218,7 @@ impl AlignHandle {
             None => Playout::new(settings, now),
         };
         playout.set_settings(settings);
+        playout.set_budget(config.budget.as_ref());
         playout.set_schedule(schedule);
         // A new run starts its input anew.
         playout.input_switched();
@@ -354,6 +359,8 @@ impl AlignRun {
         if self.config_rx.has_changed().unwrap_or(false) {
             self.config = self.config_rx.borrow_and_update().clone();
             settings_changed = true;
+            let budget = self.config.budget.clone();
+            self.playout().set_budget(budget.as_ref());
         }
         if self.input.as_deref() != input {
             self.input = input.map(str::to_owned);
@@ -412,6 +419,7 @@ mod tests {
             stable: HashMap::new(),
             fed_from: HashMap::new(),
             alone: true,
+            budget: None,
         })
     }
 

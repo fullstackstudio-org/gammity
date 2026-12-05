@@ -78,6 +78,14 @@ pub struct AlignDefaults {
     #[schemars(transform = d::align_raise_after_s::schema)]
     #[schemars(range(min = 10, max = 3600))]
     pub raise_after_s: u32,
+    /// The memory (MB, 2^20 bytes) all alignment buffers of this server may hold together.
+    /// A stream that would need more than is left plays with its shortest delay and reports
+    /// `no_memory` until memory is free again. A node-wide setting: streams cannot override
+    /// it. 64 to 65536.
+    #[serde(skip_serializing_if = "d::align_memory_mb::is")]
+    #[schemars(transform = d::align_memory_mb::schema)]
+    #[schemars(range(min = 64, max = 65536))]
+    pub memory_mb: u32,
 }
 
 impl Default for AlignDefaults {
@@ -90,6 +98,7 @@ impl Default for AlignDefaults {
             tolerance_ms: d::align_tolerance_ms::get(),
             slew_ppm: d::align_slew_ppm::get(),
             raise_after_s: d::align_raise_after_s::get(),
+            memory_mb: d::align_memory_mb::get(),
         }
     }
 }

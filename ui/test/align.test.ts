@@ -1,7 +1,7 @@
 // The words and the estimate of the alignment section on the stream page. Run with `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lagText, liveLine, reasonText, secs, tightenTarget, tightenText } from '../src/lib/align.ts';
+import { lagText, liveLine, reasonText, secs, stateTone, stateWord, tightenTarget, tightenText } from '../src/lib/align.ts';
 
 const member = (lag_ms: number, floor_ms = 3000, max_ms = 45000, present = true) => ({ present, lag_ms, floor_ms, max_ms });
 
@@ -34,4 +34,10 @@ test('the live line and the reasons are plain words', () => {
   assert.match(liveLine({ state: 'converging', delay_ms: 20000, target_delay_ms: 21000 }), /1\.0 s to go/);
   assert.match(reasonText('too_far_behind', 4000), /too late by 4\.0 s/);
   assert.equal(reasonText(null), '');
+});
+
+test('a stream without memory for its buffer says so', () => {
+  assert.equal(stateWord('no_memory'), 'No memory');
+  assert.equal(stateTone('no_memory'), 'bad');
+  assert.match(liveLine({ state: 'no_memory' } as Parameters<typeof liveLine>[0]), /shortest delay/);
 });

@@ -266,6 +266,7 @@ pub fn parse_state(name: &str) -> Option<AlignState> {
         "unsupported" => AlignState::Unsupported,
         "fed_by_member" => AlignState::FedByMember,
         "off" => AlignState::Off,
+        "no_memory" => AlignState::NoMemory,
         _ => return None,
     })
 }
@@ -315,6 +316,7 @@ mod tests {
             AlignState::Unsupported,
             AlignState::FedByMember,
             AlignState::Off,
+            AlignState::NoMemory,
         ] {
             assert_eq!(parse_state(s.as_str()), Some(s));
         }

@@ -134,6 +134,7 @@ default_value!(align_max_bitrate_mbps: u32 = 20);
 default_value!(align_tolerance_ms: u32 = 100);
 default_value!(align_slew_ppm: u32 = 200);
 default_value!(align_raise_after_s: u32 = 60);
+default_value!(align_memory_mb: u32 = 1024);
 
 // inputs
 default_value!(udp_port: u16 = 1234);

@@ -166,6 +166,11 @@ export interface AlignDefaults {
    * more than this: when it would have to, it runs ahead of the group instead. Must be
    * above `min_s`. 2 to 120. */
   max_s?: number;
+  /** The memory (MB, 2^20 bytes) all alignment buffers of this server may hold together.
+   * A stream that would need more than is left plays with its shortest delay and reports
+   * `no_memory` until memory is free again. A node-wide setting: streams cannot override
+   * it. 64 to 65536. */
+  memory_mb?: number;
   /** The buffer (seconds) of the server that receives the channel last: the least delay the
    * whole group plays with. 1 to 60. */
   min_s?: number;

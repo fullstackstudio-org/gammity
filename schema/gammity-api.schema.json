@@ -1569,7 +1569,7 @@
           "type": "integer"
         },
         "state": {
-          "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member` or `off`.",
+          "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member`, `off` or `no_memory`.",
           "type": "string"
         },
         "steps_drop": {
@@ -24117,7 +24117,7 @@
           "type": "integer"
         },
         "state": {
-          "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member` or `off`.",
+          "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member`, `off` or `no_memory`.",
           "type": "string"
         },
         "steps_drop": {

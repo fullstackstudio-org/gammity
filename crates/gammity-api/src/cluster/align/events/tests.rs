@@ -154,3 +154,26 @@ fn the_retarget_text_says_pause_or_skip_and_who() {
         "target 11000 ms -> 8000 ms (skip 3000 ms), the automatic rise"
     );
 }
+
+#[test]
+fn no_memory_is_lost_once_and_restored_when_the_memory_comes_back() {
+    let t0 = Instant::now();
+    let mut w = Watch::default();
+    w.observe(at(t0, 0), 0, &seen(AlignState::Aligned));
+    assert!(
+        w.observe(at(t0, 1), 1, &seen(AlignState::NoMemory))
+            .is_empty()
+    );
+    let out = w.observe(at(t0, 11), 11, &seen(AlignState::NoMemory));
+    let [Transition::Lost(s)] = out.as_slice() else {
+        panic!("{out:?}")
+    };
+    assert!(lost_text(s).starts_with("no_memory: "), "{}", lost_text(s));
+    // Once.
+    assert!(
+        w.observe(at(t0, 40), 40, &seen(AlignState::NoMemory))
+            .is_empty()
+    );
+    let out = w.observe(at(t0, 41), 41, &seen(AlignState::Converging));
+    assert_eq!(out, vec![Transition::Restored("news".to_owned())]);
+}

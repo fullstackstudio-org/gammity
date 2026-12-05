@@ -71,7 +71,7 @@ fn explicit_defaults_normalise_to_the_same_bytes() {
     let mut verbose = base();
     verbose["settings"] = json!({ "align": {
         "min_s": 2, "max_s": 30, "retarget": "auto", "max_bitrate_mbps": 20,
-        "tolerance_ms": 100, "slew_ppm": 200, "raise_after_s": 60
+        "tolerance_ms": 100, "slew_ppm": 200, "raise_after_s": 60, "memory_mb": 1024
     } });
     let verbose = load_str(&verbose.to_string()).unwrap().config;
     assert_eq!(plain, verbose);
@@ -111,6 +111,7 @@ fn the_schema_records_the_defaults() {
     assert_eq!(defs["tolerance_ms"]["default"], json!(100));
     assert_eq!(defs["slew_ppm"]["default"], json!(200));
     assert_eq!(defs["raise_after_s"]["default"], json!(60));
+    assert_eq!(defs["memory_mb"]["default"], json!(1024));
 }
 
 // --- validation: errors -------------------------------------------------------------------
@@ -136,6 +137,8 @@ fn settings_ranges() {
         ("slew_ppm", json!(20_001)),
         ("raise_after_s", json!(9)),
         ("raise_after_s", json!(3601)),
+        ("memory_mb", json!(63)),
+        ("memory_mb", json!(65_537)),
     ] {
         let mut c = base();
         c["settings"] = json!({ "align": { field: bad } });
@@ -360,6 +363,16 @@ fn worst_case_memory_warns_once_on_the_settings() {
     // Within the bound: no warning (30 s * 20 Mbit/s / 8 = 75 MB).
     c["streams"][0]["align"] = json!({});
     assert!(warnings(&c).iter().all(|i| i.path != "settings.align"));
+}
+
+#[test]
+fn the_memory_budget_is_the_bound_of_the_worst_case_warning() {
+    // 3000 MB per stream is fine with a budget of 4096 MB, and warns with the default 1024 MB.
+    let mut c = clustered(json!({ "max_s": 120, "max_bitrate_mbps": 200 }));
+    c["settings"]["align"]["memory_mb"] = json!(4096);
+    assert!(warnings(&c).iter().all(|i| i.path != "settings.align"));
+    c["settings"]["align"]["memory_mb"] = json!(1024);
+    assert_warning(&c, "settings.align", "settings.align.memory_mb (1024 MB)");
 }
 
 // --- inline transcoding -------------------------------------------------------------------

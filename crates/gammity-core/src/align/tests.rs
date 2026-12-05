@@ -1657,3 +1657,91 @@ fn a_forward_jump_below_far_is_another_source_too() {
     assert_eq!(s.p.counters().timeline_jumps, 1);
     assert_clean_output(&s);
 }
+
+// --- the memory budget -----------------------------------------------------------------------
+
+/// A buffer with `schedule` that holds `delay` after the live edge, on the shared `budget`.
+fn budgeted(budget: &AlignBudget, t0: Instant, delay: u64) -> Sim {
+    let enc = Encoder::new();
+    let mut sim = Sim::new(settings(2.0, 60), t0, Feed::live(t0, secs(0), 0, 4000));
+    sim.p.set_budget(Some(budget));
+    sim.p.set_schedule(Some(plan(1, &enc, t0 + secs(delay))));
+    sim
+}
+
+#[test]
+fn a_buffer_that_does_not_fit_the_budget_plays_with_its_floor_and_comes_back() {
+    let t0 = Instant::now();
+    // The stream is about 19 kB/s: 25 s are about 470 kB.
+    let budget = AlignBudget::new(200_000);
+    let mut s = budgeted(&budget, t0, 25);
+    s.run(t0 + secs(60));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::NoMemory, "{f:?}");
+    assert!(s.p.no_memory());
+    assert!(f.delay.unwrap() < secs(5), "{:?}", f.delay);
+    assert!(f.buffer_bytes <= 200_000, "{}", f.buffer_bytes);
+    // The plan is kept while it waits.
+    assert_eq!(s.p.schedule().map(|x| x.generation), Some(1));
+    assert_clean_output(&s);
+    // Memory comes back: the buffer returns to the plan.
+    budget.set_cap(2_000_000);
+    s.run(t0 + secs(180));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::Aligned, "{f:?}");
+    assert!(
+        f.delay.unwrap().abs_diff(secs(25)) < ms(100),
+        "{:?}",
+        f.delay
+    );
+    assert!(!s.p.no_memory());
+}
+
+#[test]
+fn the_budget_is_shared_so_the_second_buffer_is_the_one_that_goes_short() {
+    let t0 = Instant::now();
+    // Each stream needs about 190 kB for 10 s; the budget holds about one and a half.
+    let budget = AlignBudget::new(300_000);
+    let mut a = budgeted(&budget, t0, 10);
+    let mut b = budgeted(&budget, t0, 10);
+    a.run(t0 + secs(30));
+    b.run(t0 + secs(30));
+    assert_eq!(a.p.facts().state, AlignState::Aligned, "{:?}", a.p.facts());
+    assert_eq!(b.p.facts().state, AlignState::NoMemory, "{:?}", b.p.facts());
+    assert!(budget.used() <= 300_000 + 100_000, "{}", budget.used());
+    // The first one stops: its memory is free and the second comes back to its plan.
+    drop(a);
+    b.run(t0 + secs(120));
+    assert_eq!(b.p.facts().state, AlignState::Aligned, "{:?}", b.p.facts());
+    assert_eq!(budget.used(), b.p.bytes());
+}
+
+#[test]
+fn a_buffer_within_the_budget_and_one_without_a_budget_are_unchanged() {
+    let t0 = Instant::now();
+    let budget = AlignBudget::new(10_000_000);
+    let mut s = budgeted(&budget, t0, 25);
+    s.run(t0 + secs(60));
+    assert_eq!(s.p.facts().state, AlignState::Aligned);
+    assert_eq!(budget.used(), s.p.bytes());
+    s.p.set_budget(None);
+    assert_eq!(budget.used(), 0);
+    s.run(t0 + secs(80));
+    assert_eq!(s.p.facts().state, AlignState::Aligned);
+}
+
+#[test]
+fn a_budget_smaller_than_every_floor_still_plays_with_the_floors() {
+    let t0 = Instant::now();
+    let budget = AlignBudget::new(1);
+    let mut s = budgeted(&budget, t0, 2);
+    s.run(t0 + secs(30));
+    assert_clean_output(&s);
+    let f = s.p.facts();
+    assert!(
+        f.delay.unwrap().abs_diff(secs(2)) < ms(100),
+        "{:?}",
+        f.delay
+    );
+    assert!(!s.out.is_empty());
+}

@@ -25,12 +25,16 @@ use crate::ApiState;
 pub const LOST_AFTER: Duration = Duration::from_secs(10);
 
 /// Whether `state` says the group does not hold the stream: too late, too early, without a
-/// plan or on another timeline.
+/// plan, on another timeline or without memory for its buffer.
 #[must_use]
 pub fn is_lost_state(state: AlignState) -> bool {
     matches!(
         state,
-        AlignState::Behind | AlignState::Ahead | AlignState::NoPlan | AlignState::DifferentSource
+        AlignState::Behind
+            | AlignState::Ahead
+            | AlignState::NoPlan
+            | AlignState::DifferentSource
+            | AlignState::NoMemory
     )
 }
 
@@ -128,6 +132,9 @@ fn seen_of(l: &LocalStream) -> Seen {
 /// The text of `align_lost`.
 #[must_use]
 pub fn lost_text(s: &Seen) -> String {
+    if s.state == AlignState::NoMemory {
+        return "no_memory: the alignment memory budget of this server (settings.align.memory_mb) is spent, so it plays with its shortest delay".to_owned();
+    }
     let mut text = s.state.as_str().to_owned();
     if let Some(r) = s.reason {
         text.push_str(": ");

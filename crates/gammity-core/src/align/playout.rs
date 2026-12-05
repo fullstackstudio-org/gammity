@@ -62,6 +62,7 @@ use std::time::Duration;
 use gammity_ts::packet::TS_PACKET_SIZE;
 use tokio::time::Instant;
 
+use super::budget::{AlignBudget, Lease};
 use super::facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample};
 use super::sample::{Digest, Envelope};
 use super::schedule::{NS_PER_S, PTS_WRAP, Schedule, pts_add, pts_diff, stretch};
@@ -398,6 +399,18 @@ pub struct Playout {
     /// Smoothed bytes per second of content.
     byte_rate: Option<u64>,
     counters: PlayoutCounters,
+    /// The share of the server's memory budget, if there is one.
+    lease: Option<Lease>,
+    /// Set while the budget is spent: the plan waits here and the buffer plays with its floor.
+    parked: Option<Parked>,
+}
+
+/// The plan of a buffer that plays with its floor because the memory budget is spent.
+#[derive(Debug)]
+struct Parked {
+    schedule: Option<Schedule>,
+    /// Bytes the buffer would need to follow the plan (it comes back when that much is free).
+    need: usize,
 }
 
 impl Playout {
@@ -436,6 +449,8 @@ impl Playout {
             received: 0,
             byte_rate: None,
             counters: PlayoutCounters::default(),
+            lease: None,
+            parked: None,
         }
     }
 
@@ -453,12 +468,18 @@ impl Playout {
     /// The schedule in force (`None`: play with the floor).
     #[must_use]
     pub fn schedule(&self) -> Option<&Schedule> {
-        self.schedule.as_ref()
+        self.schedule
+            .as_ref()
+            .or_else(|| self.parked.as_ref().and_then(|p| p.schedule.as_ref()))
     }
 
     /// A new plan (or none). It applies from the next GOP on; a plan of another generation
     /// ends the `different_source` state of a timeline jump.
     pub fn set_schedule(&mut self, schedule: Option<Schedule>) {
+        if let Some(parked) = self.parked.as_mut() {
+            parked.schedule = schedule;
+            return;
+        }
         let generation = schedule.as_ref().map(|s| s.generation);
         if self.schedule.as_ref().map(|s| s.generation) != generation {
             self.off_plan = None;
@@ -472,6 +493,82 @@ impl Playout {
     /// the source timeline.
     pub fn input_switched(&mut self) {
         self.switch_from = Some(self.cutter.next_index());
+    }
+
+    /// Counts the bytes this buffer holds against `budget` (`None`: no cap). A buffer that
+    /// cannot grow within the budget plays with its floor ([`AlignState::NoMemory`]).
+    pub fn set_budget(&mut self, budget: Option<&AlignBudget>) {
+        if self
+            .lease
+            .as_ref()
+            .map(|l| budget.is_some_and(|b| l.is_of(b)))
+            == Some(true)
+        {
+            return;
+        }
+        self.unpark();
+        self.lease = budget.map(|b| {
+            let mut lease = b.lease();
+            lease.set(self.bytes);
+            lease
+        });
+    }
+
+    /// Whether the buffer plays with its floor for lack of memory.
+    #[must_use]
+    pub fn no_memory(&self) -> bool {
+        self.parked.is_some()
+    }
+
+    /// The plan comes back.
+    fn unpark(&mut self) {
+        if let Some(parked) = self.parked.take() {
+            self.schedule = parked.schedule;
+            self.off_plan = None;
+        }
+    }
+
+    /// What the buffer needs to hold to play with its floor (the floor, half again for the
+    /// GOP being played and one more second): that much is always granted.
+    fn floor_bytes(&self) -> usize {
+        let floor_ms = self.settings.floor.as_millis();
+        let ms = floor_ms * 3 / 2 + 1000;
+        let bytes = match self.byte_rate {
+            Some(rate) => u128::from(rate) * ms / 1000,
+            None => self.settings.max_bytes as u128 * ms / self.settings.max.as_millis().max(1),
+        };
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
+
+    /// Reports the bytes held to the budget: a buffer that cannot grow is parked (it plays
+    /// with its floor), a parked one comes back when the room for its plan is free.
+    fn account(&mut self) {
+        let allowance = self.floor_bytes();
+        let Some(lease) = self.lease.as_mut() else {
+            return;
+        };
+        if let Some(parked) = &self.parked {
+            lease.set(self.bytes);
+            if lease.headroom() >= parked.need.saturating_add(parked.need / 4) {
+                self.unpark();
+            }
+            return;
+        }
+        if lease.try_set(self.bytes, allowance) {
+            return;
+        }
+        let wanted = self.eval.map_or(0, |e| {
+            let rate = u128::from(self.byte_rate.unwrap_or(0));
+            usize::try_from(rate * u128::try_from(e.target_ns.max(0)).unwrap_or(0) / 1_000_000_000)
+                .unwrap_or(usize::MAX)
+        });
+        let need = self.bytes.max(wanted);
+        lease.set(self.bytes);
+        self.parked = Some(Parked {
+            schedule: self.schedule.take(),
+            need,
+        });
+        self.off_plan = None;
     }
 
     /// Bytes held.
@@ -526,6 +623,7 @@ impl Playout {
         }
         self.scratch = units;
         self.trim_bytes();
+        self.account();
     }
 
     fn unsupported(&self) -> bool {
@@ -1270,6 +1368,7 @@ impl Playout {
         let ms = |ns: i128| u64::try_from(ns.max(0) / 1_000_000).unwrap_or(u64::MAX);
         let dur = |ns: i128| Duration::from_nanos(u64::try_from(ns.max(0)).unwrap_or(u64::MAX));
         let state = match eval {
+            _ if self.parked.is_some() => AlignState::NoMemory,
             Some(e) => e.state,
             None if self.unsupported() => AlignState::Unsupported,
             None => AlignState::NoPlan,
@@ -1277,6 +1376,7 @@ impl Playout {
         Facts {
             state,
             reason: eval
+                .filter(|_| self.parked.is_none())
                 .and_then(|e| e.reason)
                 .or_else(|| (state == AlignState::Unsupported).then_some(AlignReason::NoVideo)),
             reason_ms: eval.and_then(|e| e.reason_ns).map(ms),

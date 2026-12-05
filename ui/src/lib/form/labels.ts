@@ -58,6 +58,7 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${a}.max_bitrate_mbps`, 'Bit-rate cap of the buffer'],
     ]),
   ),
+  'settings.align.memory_mb': 'Memory for all alignment buffers (MB)',
   'align.with': 'Align with',
   'align.key': 'Name of the channel in the group',
   // Known clients and players: addresses and user agents, either or both.

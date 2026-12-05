@@ -489,7 +489,7 @@ export interface AlignStreamView {
   /** Moves of the group target this server was told of since it started. */
   retargets: number;
   /** `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
-   * `unsupported`, `fed_by_member` or `off`. */
+   * `unsupported`, `fed_by_member`, `off` or `no_memory`. */
   state: string;
   /** Steps that skipped content. */
   steps_drop: number;
@@ -7585,7 +7585,7 @@ export interface StreamAlign {
   /** Moves of the group target this server was told of since it started. */
   retargets: number;
   /** `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
-   * `unsupported`, `fed_by_member` or `off`. */
+   * `unsupported`, `fed_by_member`, `off` or `no_memory`. */
   state: string;
   /** Steps that skipped content. */
   steps_drop: number;
