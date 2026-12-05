@@ -27224,6 +27224,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "time_base": {
+          "$ref": "#/$defs/Tr101290TimeBase",
+          "default": "arrival",
+          "description": "What the interval rules (PAT, PMT, PTS, SI repetition, timeouts) are timed by: `pcr`\n(the time the multiplexer sent each packet at, so bursty arrival over HTTP or HLS does\nnot count) or `arrival` (the TS carries no PCR)."
+        },
         "unreferenced_pids": {
           "description": "PIDs present that nothing refers to (at most 32).",
           "items": {
@@ -27298,6 +27303,21 @@
         {
           "const": "not_applicable",
           "description": "Not measured: needs the T-STD buffer model, or (PCR accuracy) a constant bit rate TS.",
+          "type": "string"
+        }
+      ]
+    },
+    "Tr101290TimeBase": {
+      "description": "What the interval rules of a TR 101 290 report are timed by.",
+      "oneOf": [
+        {
+          "const": "arrival",
+          "description": "The arrival of the packets at gammity (the TS carries no PCR).",
+          "type": "string"
+        },
+        {
+          "const": "pcr",
+          "description": "The PCR of the TS.",
           "type": "string"
         }
       ]

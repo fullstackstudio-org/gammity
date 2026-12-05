@@ -24,11 +24,29 @@
 //!   when the TS carries null packets and its bit rate is steady, otherwise it is
 //!   [`IndicatorStatus::NotApplicable`].
 //!
+//! # Time base
+//!
+//! The interval rules (PAT, PMT, PTS, SI repetition and timeouts) run on a stream clock:
+//! while the TS carries a PCR, a packet's time is the time of the reference PCR before it
+//! plus its distance in packets at the rate between the last two PCRs ([`TimeBase::Pcr`]).
+//! That is the time the multiplexer sent it at, so an input that arrives in bursts (HTTP,
+//! HLS, a file, a stalled TCP connection) is measured as sent and not as received. Without
+//! a PCR the arrival time is used ([`TimeBase::Arrival`]). Every limit allows a margin of
+//! 1/[`TOLERANCE_DIVISOR`] (5 %) for multiplexers that schedule tables right at the limit.
+//!
+//! # What `PID_error` expects
+//!
+//! TR 101 290 1.6 leaves it to the user which referenced PIDs must have regular data. Here
+//! these are the PCR PID and the video and audio PIDs of the expected programs: every program
+//! of the PAT, or those of the [`Tr101290Scope`] (the service an input selects, which is all
+//! a DVB adapter with a hardware PID filter passes). PIDs that carry data now and then
+//! (SCTE-35, DSM-CC, private sections and data, subtitles, teletext) are not expected.
+//!
 //! The counters, first and last occurrence and the error rates over 1 minute, 15 minutes and
 //! 1 hour start when the analyzer starts and when they are reset
 //! ([`super::AnalyzerHandle::reset_tr101290`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gammity_ts::packet::PID_CAT;
@@ -70,10 +88,30 @@ pub const EIT_OTHER_INTERVAL_NS: u64 = 10 * S;
 pub const TDT_INTERVAL_NS: u64 = 30 * S;
 /// How long an indicator shows as in error after its last error.
 pub const ERROR_HOLD_NS: u64 = 5 * S;
+/// Every interval limit allows `limit / TOLERANCE_DIVISOR` (5 %) more: multiplexers schedule
+/// tables right at the limit (EIT p/f every 2.0 to 2.1 s), and the clock a packet is timed
+/// by has some jitter of its own.
+pub const TOLERANCE_DIVISOR: u64 = 20;
+/// `EIT_PF_error`: a section of an EIT p/f actual sub-table counts as missing when it did not
+/// come for this long (plus the margin) while the other section of the sub-table still comes.
+/// TR 101 290 sets no time for it; two repetition periods keep one lost copy from counting.
+pub const EIT_PF_MISSING_NS: u64 = 2 * EIT_ACTUAL_INTERVAL_NS;
+/// The reference PCR counts as gone when packets arrived for this long without one; the clock
+/// then follows the arrival time until a PCR comes again.
+pub const PCR_LOST_NS: u64 = S;
+/// Largest step the clock extrapolates past the last reference PCR.
+const PCR_EXTRAPOLATE_NS: u64 = 100 * MS;
 /// Timeouts are checked at most this often.
 pub const CHECK_EVERY_NS: u64 = 50 * MS;
 /// No packet for this long suspends the timeouts.
 pub const SILENCE_NS: u64 = S;
+
+/// `limit` with the margin of [`TOLERANCE_DIVISOR`].
+#[inline]
+#[must_use]
+pub const fn tolerant(limit: u64) -> u64 {
+    limit + limit / TOLERANCE_DIVISOR
+}
 
 /// PID of the RST.
 const PID_RST: u16 = 0x0013;
@@ -104,7 +142,7 @@ pub enum Indicator {
     ContinuityCountError,
     /// 1.5.a: no PMT on a PMT PID of the PAT within 0.5 s, or a scrambled PMT PID.
     PmtError2,
-    /// 1.6: a PID the PMT references did not occur for 5 s.
+    /// 1.6: a video, audio or PCR PID of an expected program did not occur for 5 s.
     PidError,
     /// 2.1: `transport_error_indicator` set.
     TransportError,
@@ -314,7 +352,7 @@ impl Indicator {
             Self::PmtError2 => {
                 "No PMT within 0.5 s on a PMT PID of the PAT, or a scrambled PMT PID"
             }
-            Self::PidError => "A PID the PMT refers to did not occur for 5 s",
+            Self::PidError => "A video, audio or PCR PID of the program did not occur for 5 s",
             Self::TransportError => {
                 "transport_error_indicator set (the source could not correct the packet)"
             }
@@ -415,6 +453,54 @@ pub struct Tr101290Snapshot {
     pub pcr_accuracy_max_ns: Option<u64>,
     /// The TS looked like constant bit rate in the last window (null packets, steady rate).
     pub constant_bitrate: bool,
+    /// What the interval rules are timed by right now.
+    pub time_base: TimeBase,
+}
+
+/// What the interval rules (PAT, PMT, PTS, SI repetition, timeouts) are timed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeBase {
+    /// The arrival of the packets at gammity: the TS carries no PCR (yet).
+    #[default]
+    Arrival,
+    /// The PCR: the time the multiplexer sent each packet at, whatever the transport did to
+    /// it on the way.
+    Pcr,
+}
+
+impl TimeBase {
+    /// `arrival` or `pcr`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Arrival => "arrival",
+            Self::Pcr => "pcr",
+        }
+    }
+}
+
+/// The part of the multiplex an analyzer is expected to carry (`PID_error`, `PMT_error_2`,
+/// `PTS_error`): what an input selects from its source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tr101290Scope {
+    /// Program numbers expected; `None`: every program of the PAT.
+    pub programs: Option<BTreeSet<u16>>,
+    /// PIDs passed by a PID filter; `None`: every PID.
+    pub pids: Option<BTreeSet<u16>>,
+}
+
+impl Tr101290Scope {
+    /// Whether program `number` is expected.
+    #[must_use]
+    pub fn program(&self, number: u16) -> bool {
+        self.programs.as_ref().is_none_or(|p| p.contains(&number))
+    }
+
+    /// Whether `pid` passes the PID filter.
+    #[must_use]
+    pub fn pid(&self, pid: u16) -> bool {
+        self.pids.as_ref().is_none_or(|p| p.contains(&pid))
+    }
 }
 
 impl Tr101290Snapshot {
@@ -543,27 +629,44 @@ struct Count {
 }
 
 /// The time a table (or PID) was last seen and whether its current gap was reported.
-#[derive(Debug, Clone, Copy, Default)]
+/// 16 bytes: [`Gap::NEVER`] stands for "not seen yet".
+#[derive(Debug, Clone, Copy)]
 struct Gap {
-    last: Option<u64>,
+    seen: u64,
     open: bool,
 }
 
-impl Gap {
-    fn started(now: u64) -> Self {
+impl Default for Gap {
+    fn default() -> Self {
         Self {
-            last: Some(now),
+            seen: Self::NEVER,
             open: false,
         }
+    }
+}
+
+impl Gap {
+    const NEVER: u64 = u64::MAX;
+
+    fn started(now: u64) -> Self {
+        Self {
+            seen: now,
+            open: false,
+        }
+    }
+
+    /// When the table was last seen.
+    fn last(self) -> Option<u64> {
+        (self.seen != Self::NEVER).then_some(self.seen)
     }
 
     /// The table arrived; true when the interval was too long and not reported yet.
     fn arrive(&mut self, now: u64, floor: u64, limit: u64) -> bool {
         let late = !self.open
             && self
-                .last
-                .is_some_and(|l| now.saturating_sub(l.max(floor)) > limit);
-        self.last = Some(now);
+                .last()
+                .is_some_and(|l| now.saturating_sub(l.max(floor)) > tolerant(limit));
+        self.seen = now;
         self.open = false;
         late
     }
@@ -572,8 +675,8 @@ impl Gap {
     fn check(&mut self, now: u64, floor: u64, limit: u64) -> bool {
         if !self.open
             && self
-                .last
-                .is_some_and(|l| now.saturating_sub(l.max(floor)) > limit)
+                .last()
+                .is_some_and(|l| now.saturating_sub(l.max(floor)) > tolerant(limit))
         {
             self.open = true;
             return true;
@@ -615,6 +718,165 @@ impl PcrAc {
     }
 }
 
+/// The clock the interval rules run on (see the module docs, "Time base"): continuous and
+/// never backwards, advanced by the reference PCR while there is one and by the arrival time
+/// otherwise.
+#[derive(Debug, Clone, Copy)]
+struct StreamClock {
+    /// Clock time at the anchor, nanoseconds.
+    t: u64,
+    /// Packet index of the anchor.
+    index: u64,
+    /// Arrival time of the anchor (with a PCR: of the last reference PCR, or of the data
+    /// that came back after a silence).
+    arrival: u64,
+    /// Last value of the reference PCR, 27 MHz ticks.
+    pcr_ticks: u64,
+    /// PCR tracker slot of the reference PCR; [`StreamClock::NO_PCR`] while the clock follows
+    /// the arrival time.
+    pcr_slot: u8,
+    /// Nanoseconds per packet between the last two reference PCRs (0: not known yet).
+    ns_per_packet: f32,
+    /// Latest time handed out.
+    high: u64,
+    /// Data came back after a silence: the next reference PCR tells whether the stream went
+    /// on (a normal step) or the source restarted (any other step).
+    resume: bool,
+}
+
+impl Default for StreamClock {
+    fn default() -> Self {
+        Self {
+            t: 0,
+            index: 0,
+            arrival: 0,
+            pcr_ticks: 0,
+            pcr_slot: Self::NO_PCR,
+            ns_per_packet: 0.0,
+            high: 0,
+            resume: false,
+        }
+    }
+}
+
+impl StreamClock {
+    /// No reference PCR (PCR tracker slots are below [`super::pcr::MAX_PCR_PIDS`]).
+    const NO_PCR: u8 = u8::MAX;
+
+    /// Whether a reference PCR drives the clock.
+    fn has_pcr(&self) -> bool {
+        self.pcr_slot != Self::NO_PCR
+    }
+
+    /// The time of packet `index` that arrived at `arrival`.
+    fn at(&mut self, index: u64, arrival: u64) -> u64 {
+        let t = if self.has_pcr() {
+            #[allow(clippy::cast_precision_loss)]
+            let ahead = index.saturating_sub(self.index) as f64 * f64::from(self.ns_per_packet);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let ahead = ahead.min(PCR_EXTRAPOLATE_NS as f64) as u64;
+            self.t + ahead
+        } else {
+            self.t + arrival.saturating_sub(self.arrival)
+        };
+        self.high = self.high.max(t);
+        self.high
+    }
+
+    /// Moves the anchor to packet `index` at clock time `t`.
+    fn anchor(&mut self, t: u64, index: u64, arrival: u64) {
+        self.t = t;
+        self.index = index;
+        self.arrival = arrival;
+        self.high = self.high.max(t);
+    }
+
+    /// A PCR of tracker `slot` in packet `index`; `continuous` is false for the first PCR of
+    /// the PID and after any discontinuity. Returns the clock time when the PCR showed that
+    /// the source restarted after a silence (the new floor of the timeouts).
+    fn pcr(
+        &mut self,
+        slot: usize,
+        ticks: u64,
+        continuous: bool,
+        index: u64,
+        arrival: u64,
+    ) -> Option<u64> {
+        let Ok(slot) = u8::try_from(slot) else {
+            return None;
+        };
+        if slot == Self::NO_PCR {
+            return None;
+        }
+        if !self.has_pcr() {
+            // A first reference PCR (or one after the old one went away).
+            let t = self.at(index, arrival);
+            self.anchor(t, index, arrival);
+            self.pcr_slot = slot;
+            self.pcr_ticks = ticks;
+            self.ns_per_packet = 0.0;
+            self.resume = false;
+            return None;
+        }
+        if self.pcr_slot != slot {
+            return None;
+        }
+        let mut floor = None;
+        let t = if continuous {
+            let step = ((ticks + PCR_WRAP - self.pcr_ticks) % PCR_WRAP).saturating_mul(1000) / 27;
+            let packets = index.saturating_sub(self.index);
+            if packets > 0 {
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                let rate = (step as f64 / packets as f64) as f32;
+                self.ns_per_packet = rate;
+            }
+            (self.t + step).max(self.high)
+        } else {
+            // A jump: the stream time goes on from here, without the jump.
+            let t = self.at(index, arrival);
+            if self.resume {
+                floor = Some(t);
+            }
+            t
+        };
+        self.resume = false;
+        self.anchor(t, index, arrival);
+        self.pcr_ticks = ticks;
+        floor
+    }
+
+    /// A batch arrives at `arrival`; `last` is the arrival of the packets before and `silent`
+    /// tells that nothing came for [`SILENCE_NS`] before it.
+    fn begin_batch(&mut self, index: u64, arrival: u64, last: Option<u64>, silent: bool) {
+        // Packets kept coming for a second without a reference PCR: follow the arrival.
+        if self.has_pcr()
+            && let Some(last) = last
+            && last.saturating_sub(self.arrival) > PCR_LOST_NS
+        {
+            let t = self.at(index, last);
+            self.anchor(t, index, last);
+            self.pcr_slot = Self::NO_PCR;
+            self.resume = false;
+        }
+        if silent && self.has_pcr() {
+            self.resume = true;
+            self.arrival = arrival;
+        }
+    }
+
+    fn time_base(&self) -> TimeBase {
+        if self.has_pcr() {
+            TimeBase::Pcr
+        } else {
+            TimeBase::Arrival
+        }
+    }
+}
+
 /// EIT present/following of one service: when sections 0 and 1 were last seen.
 #[derive(Debug, Clone, Copy)]
 struct PfState {
@@ -652,17 +914,18 @@ pub(crate) struct WindowFacts<'a> {
 /// What the analyzer tells [`Tr101290`] about the PAT/PMT after a change.
 #[derive(Debug, Default)]
 pub(crate) struct PsiRefs {
-    /// PMT PIDs of the PAT.
+    /// PMT PIDs of the expected programs (`PMT_error_2`).
     pub pmt_pids: Vec<u16>,
-    /// Elementary and PCR PIDs of the PMTs.
-    pub es_pids: Vec<u16>,
-    /// Video and audio PIDs (PTS checked).
+    /// PIDs with regular data of the expected programs: PCR, video and audio (`PID_error`).
+    pub expected_pids: Vec<u16>,
+    /// Video and audio PIDs of the expected programs (`PTS_error`).
     pub pts_pids: Vec<u16>,
-    /// ECM PIDs of the PMTs.
-    pub ecm_pids: Vec<u16>,
+    /// Every PID the PAT and the PMTs refer to: PMT, elementary, PCR and ECM PIDs of all
+    /// programs (`Unreferenced_PID`).
+    pub referenced_pids: Vec<u16>,
     /// Network PID of the PAT.
     pub nit_pid: Option<u16>,
-    /// Every program of the PAT has its PMT.
+    /// The PAT and the PMT of every expected program were received.
     pub complete: bool,
 }
 
@@ -672,10 +935,13 @@ pub struct Tr101290 {
     counts: Vec<Count>,
     since_ms: u64,
     // --- timing ---
-    /// Packets seen (byte position for the PCR accuracy).
+    /// Packets seen (byte position for the PCR accuracy and the stream clock).
     pub(crate) packet_index: u64,
+    /// The clock the interval rules run on.
+    clock: StreamClock,
+    /// Arrival of the last packet.
     last_packet_ns: Option<u64>,
-    /// Timeouts never count time before this (traffic resumed).
+    /// Timeouts never count time before this (traffic resumed), stream clock.
     floor_ns: u64,
     next_check_ns: u64,
     // --- sync ---
@@ -824,6 +1090,7 @@ impl Tr101290 {
             counts: vec![Count::default(); INDICATORS],
             since_ms: wall_ms(),
             packet_index: 0,
+            clock: StreamClock::default(),
             last_packet_ns: None,
             floor_ns: 0,
             next_check_ns: 0,
@@ -915,13 +1182,17 @@ impl Tr101290 {
         }
     }
 
-    /// A PES unit start with a PTS on `pid`, arrived at `now`.
+    /// A PES unit start with a PTS on `pid` in packet [`Self::packet_index`], arrived at
+    /// `arrival`.
     #[inline]
-    pub(crate) fn pts(&mut self, pid: u16, now: u64, tally: &mut Tally) {
-        if let Ok(i) = self.pts.binary_search_by_key(&pid, |(p, _)| *p)
-            && let Some((_, last)) = self.pts.get_mut(i)
+    pub(crate) fn pts(&mut self, pid: u16, arrival: u64, tally: &mut Tally) {
+        let Ok(i) = self.pts.binary_search_by_key(&pid, |(p, _)| *p) else {
+            return;
+        };
+        let now = self.clock.at(self.packet_index, arrival);
+        if let Some((_, last)) = self.pts.get_mut(i)
             && let Some(l) = last.replace(now)
-            && now.saturating_sub(l.max(self.floor_ns)) > PTS_INTERVAL_NS
+            && now.saturating_sub(l.max(self.floor_ns)) > tolerant(PTS_INTERVAL_NS)
         {
             bump(tally, Indicator::PtsError);
         }
@@ -933,10 +1204,23 @@ impl Tr101290 {
         !self.pts.is_empty() && self.pts.binary_search_by_key(&pid, |(p, _)| *p).is_ok()
     }
 
-    /// A PCR of PCR tracker `slot` in packet [`Self::packet_index`]; `continuous` is false for
-    /// the first PCR and after a discontinuity.
+    /// A PCR of PCR tracker `slot` in packet [`Self::packet_index`], arrived at `arrival`;
+    /// `continuous` is false for the first PCR and after a discontinuity.
     #[inline]
-    pub(crate) fn pcr(&mut self, slot: usize, ticks: u64, continuous: bool, tally: &mut Tally) {
+    pub(crate) fn pcr(
+        &mut self,
+        slot: usize,
+        ticks: u64,
+        continuous: bool,
+        arrival: u64,
+        tally: &mut Tally,
+    ) {
+        if let Some(floor) = self
+            .clock
+            .pcr(slot, ticks, continuous, self.packet_index, arrival)
+        {
+            self.floor_ns = floor;
+        }
         if self.pcr_ac.len() <= slot {
             self.pcr_ac.resize(slot + 1, PcrAc::default());
         }
@@ -951,20 +1235,22 @@ impl Tr101290 {
         }
     }
 
-    /// A packet of the RST PID.
-    pub(crate) fn rst_packet(&mut self, packet: &TsPacket<'_>, now: u64, tally: &mut Tally) {
+    /// A packet of the RST PID, arrived at `arrival`.
+    pub(crate) fn rst_packet(&mut self, packet: &TsPacket<'_>, arrival: u64, tally: &mut Tally) {
         let mut asm = self.rst_asm.take().unwrap_or_default();
         asm.push(packet, |section| {
-            self.on_section(PID_RST, section, now, tally)
+            self.on_section(PID_RST, section, arrival, tally)
         });
         self.rst_asm = Some(asm);
     }
 
-    /// A complete section of PID `pid` (PAT, a PMT PID, CAT or an SI PID).
-    pub(crate) fn on_section(&mut self, pid: u16, s: &[u8], now: u64, tally: &mut Tally) {
+    /// A complete section of PID `pid` (PAT, a PMT PID, CAT or an SI PID) that ended in
+    /// packet [`Self::packet_index`], arrived at `arrival`.
+    pub(crate) fn on_section(&mut self, pid: u16, s: &[u8], arrival: u64, tally: &mut Tally) {
         let Some(&table_id) = s.first() else {
             return;
         };
+        let now = self.clock.at(self.packet_index, arrival);
         if crc_checked(table_id) && !crc_ok(s) {
             bump(tally, Indicator::CrcError);
             return;
@@ -1157,8 +1443,9 @@ impl Tr101290 {
 
     // ------------------------------------------------------------------ PSI changes
 
-    /// Follows a PAT/PMT change at `now`.
-    pub(crate) fn set_psi(&mut self, refs: PsiRefs, now: u64) {
+    /// Follows a PAT/PMT change that arrived at `arrival`.
+    pub(crate) fn set_psi(&mut self, refs: PsiRefs, arrival: u64) {
+        let now = self.clock.at(self.packet_index, arrival);
         self.nit_pid = refs.nit_pid.unwrap_or(PID_NIT) & 0x1FFF;
         let old = std::mem::take(&mut self.pmts);
         self.pmts = refs
@@ -1175,7 +1462,7 @@ impl Tr101290 {
         self.pmts.sort_unstable_by_key(|(p, _)| *p);
         self.pmts.dedup_by_key(|(p, _)| *p);
         let old = std::mem::take(&mut self.referenced);
-        let mut es = refs.es_pids.clone();
+        let mut es = refs.expected_pids;
         es.sort_unstable();
         es.dedup();
         self.referenced = es
@@ -1193,7 +1480,7 @@ impl Tr101290 {
             })
             .collect();
         let old = std::mem::take(&mut self.pts);
-        let mut pts = refs.pts_pids.clone();
+        let mut pts = refs.pts_pids;
         pts.sort_unstable();
         pts.dedup();
         self.pts = pts
@@ -1204,9 +1491,7 @@ impl Tr101290 {
             })
             .collect();
         self.psi_complete = refs.complete;
-        self.psi_pids = refs.pmt_pids;
-        self.psi_pids.extend(refs.es_pids);
-        self.psi_pids.extend(refs.ecm_pids);
+        self.psi_pids = refs.referenced_pids;
         self.rebuild_known();
     }
 
@@ -1233,16 +1518,23 @@ impl Tr101290 {
 
     // ------------------------------------------------------------------ per batch
 
-    /// Starts a batch that arrived at `now`, before its packets are looked at.
-    pub(crate) fn begin_batch(&mut self, now: u64) {
-        if self
+    /// Starts a batch that arrived at `arrival`, before its packets are looked at.
+    pub(crate) fn begin_batch(&mut self, arrival: u64) {
+        let silent = self
             .last_packet_ns
-            .is_none_or(|l| now.saturating_sub(l) > SILENCE_NS)
-        {
+            .is_none_or(|l| arrival.saturating_sub(l) > SILENCE_NS);
+        self.clock
+            .begin_batch(self.packet_index, arrival, self.last_packet_ns, silent);
+        if silent {
             // Nothing arrived for a while: should this batch bring data, the timeouts count
-            // from now (an empty batch during the silence only moves the floor along).
-            self.floor_ns = now;
-            if self.pat.last.is_none() {
+            // from now (an empty batch during the silence only moves the floor along). On the
+            // PCR clock the next PCR decides: a normal step means the stream simply went on
+            // (an HLS segment after the pause between fetches) and the floor stays.
+            let now = self.clock.at(self.packet_index, arrival);
+            if !self.clock.has_pcr() {
+                self.floor_ns = now;
+            }
+            if self.pat.last().is_none() {
                 self.pat = Gap::started(now);
             }
         }
@@ -1289,11 +1581,12 @@ impl Tr101290 {
             .is_some_and(|l| now.saturating_sub(l) <= SILENCE_NS)
     }
 
-    /// The timeouts.
-    fn check(&mut self, now: u64) {
-        if !self.live(now) {
+    /// The timeouts, at arrival time `arrival`.
+    fn check(&mut self, arrival: u64) {
+        if !self.live(arrival) {
             return;
         }
+        let now = self.clock.at(self.packet_index, arrival);
         let floor = self.floor_ns;
         let mut hits: Vec<Indicator> = Vec::new();
         if self.pat.check(now, floor, PAT_INTERVAL_NS) {
@@ -1347,15 +1640,18 @@ impl Tr101290 {
                 hits.push(Indicator::SiRepetitionError);
             }
         }
+        // EIT_PF_error (TR 101 290 3.6.c): when either section of a p/f sub-table is there,
+        // both should be. A section is missing when it stayed away for two repetition periods
+        // while the other section still comes; how late a section is, is EIT_actual_error.
         for pf in self.eit_pf.values_mut() {
             let newest = pf.s0.max(pf.s1);
             let oldest = match (pf.s0, pf.s1) {
                 (Some(a), Some(b)) => a.min(b),
                 _ => pf.born,
             };
-            let missing = newest
-                .is_some_and(|n| now.saturating_sub(n.max(floor)) <= EIT_ACTUAL_INTERVAL_NS)
-                && now.saturating_sub(oldest.max(floor)) > EIT_ACTUAL_INTERVAL_NS;
+            let missing = newest.is_some_and(|n| {
+                now.saturating_sub(n.max(floor)) <= tolerant(EIT_ACTUAL_INTERVAL_NS)
+            }) && now.saturating_sub(oldest.max(floor)) > tolerant(EIT_PF_MISSING_NS);
             if missing && !pf.open {
                 pf.open = true;
                 hits.push(Indicator::EitPfError);
@@ -1364,7 +1660,7 @@ impl Tr101290 {
             }
         }
         for ind in hits {
-            self.record_one(ind, now);
+            self.record_one(ind, arrival);
         }
     }
 
@@ -1483,6 +1779,7 @@ impl Tr101290 {
             missing_pids: self.missing.clone(),
             pcr_accuracy_max_ns: pcr_max,
             constant_bitrate: self.constant_bitrate,
+            time_base: self.clock.time_base(),
         };
         if self.last_published.as_deref() == Some(&snap) {
             return None;
@@ -1522,13 +1819,13 @@ impl Tr101290 {
             return IndicatorStatus::Error;
         }
         let absent = match indicator {
-            Indicator::NitActualError => self.nit_actual.last.is_none(),
+            Indicator::NitActualError => self.nit_actual.last().is_none(),
             Indicator::NitOtherError => self.nit_other.is_empty(),
-            Indicator::SdtActualError => self.sdt_actual.last.is_none(),
+            Indicator::SdtActualError => self.sdt_actual.last().is_none(),
             Indicator::SdtOtherError => self.sdt_other.is_empty(),
-            Indicator::EitActualError | Indicator::EitPfError => self.eit_actual.last.is_none(),
-            Indicator::EitOtherError => self.eit_other.last.is_none(),
-            Indicator::TdtError => self.tdt.last.is_none(),
+            Indicator::EitActualError | Indicator::EitPfError => self.eit_actual.last().is_none(),
+            Indicator::EitOtherError => self.eit_other.last().is_none(),
+            Indicator::TdtError => self.tdt.last().is_none(),
             Indicator::RstError => !self.rst_seen,
             _ => false,
         };

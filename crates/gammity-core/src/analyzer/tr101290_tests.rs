@@ -25,7 +25,14 @@ struct Feed {
     cc: HashMap<u16, u8>,
     /// Elementary streams the PMT lists.
     streams: Vec<(u8, u16)>,
+    /// A second program in the PAT (PMT on [`OTHER_PMT_PID`], video and audio that never
+    /// come), and whether its PMT is sent.
+    other: Option<bool>,
 }
+
+const OTHER_PMT_PID: u16 = 0x1010;
+const OTHER_VIDEO: u16 = 0x200;
+const OTHER_AUDIO: u16 = 0x201;
 
 impl Feed {
     fn new() -> Self {
@@ -36,6 +43,7 @@ impl Feed {
             t0: Instant::now(),
             cc: HashMap::new(),
             streams: vec![(0x1B, VIDEO)],
+            other: None,
         }
     }
 
@@ -65,16 +73,17 @@ impl Feed {
     }
 
     fn pat(&mut self) -> Vec<u8> {
-        let pat = Pat::new(
-            1,
-            0,
-            vec![PatEntry {
-                program_number: 1,
-                pid: PMT_PID,
-            }],
-        )
-        .to_section()
-        .expect("pat");
+        let mut programs = vec![PatEntry {
+            program_number: 1,
+            pid: PMT_PID,
+        }];
+        if self.other.is_some() {
+            programs.push(PatEntry {
+                program_number: 2,
+                pid: OTHER_PMT_PID,
+            });
+        }
+        let pat = Pat::new(1, 0, programs).to_section().expect("pat");
         self.section(0, &pat)
     }
 
@@ -99,7 +108,30 @@ impl Feed {
         }
         .to_section()
         .expect("pmt");
-        self.section(PMT_PID, &pmt)
+        let mut d = self.section(PMT_PID, &pmt);
+        if self.other == Some(true) {
+            let other = Pmt {
+                program_number: 2,
+                version: 0,
+                current_next: true,
+                section_number: 0,
+                last_section_number: 0,
+                pcr_pid: OTHER_VIDEO,
+                program_descriptors: Vec::new(),
+                streams: [(0x1B, OTHER_VIDEO), (0x0F, OTHER_AUDIO)]
+                    .into_iter()
+                    .map(|(stream_type, pid)| PmtStream {
+                        stream_type,
+                        pid,
+                        descriptors: Vec::new(),
+                    })
+                    .collect(),
+            }
+            .to_section()
+            .expect("pmt");
+            d.extend(self.section(OTHER_PMT_PID, &other));
+        }
+        d
     }
 
     /// A payload packet on `pid` (not a unit start).
@@ -654,5 +686,296 @@ fn indicators_have_names_numbers_and_priorities() {
         assert_eq!(Indicator::from_name(ind.name()), Some(*ind));
         let major = ind.number().split('.').next().expect("number");
         assert_eq!(major, ind.priority().to_string());
+    }
+}
+
+// ---------------------------------------------------------------------- field test cases
+
+const SCTE35: u16 = 0x102;
+const DATA: u16 = 0x103;
+
+fn program_1() -> Tr101290Scope {
+    Tr101290Scope {
+        programs: Some([1].into()),
+        pids: None,
+    }
+}
+
+#[test]
+fn an_unscoped_multiplex_expects_every_program() {
+    let mut f = Feed::new();
+    f.other = Some(true);
+    f.run(0, 7000, true, none);
+    f.tick(7000);
+    assert_eq!(f.count(Indicator::PidError), 2);
+    assert_eq!(f.report().missing_pids, vec![OTHER_VIDEO, OTHER_AUDIO]);
+}
+
+#[test]
+fn a_filtered_multiplex_expects_only_the_selected_program() {
+    // A DVB adapter with a hardware PID filter: the PAT lists both programs and both PMTs
+    // come, but only the elementary streams of program 1 are passed.
+    let mut f = Feed::new();
+    f.other = Some(true);
+    f.a.set_tr101290_scope(program_1());
+    f.run(0, 12_000, true, none);
+    f.tick(12_000);
+    assert_eq!(f.count(Indicator::PidError), 0);
+    assert!(f.report().missing_pids.is_empty());
+    // The PIDs of program 2 are still referenced: not unreferenced either.
+    assert_eq!(f.count(Indicator::UnreferencedPid), 0);
+    // The PMT of program 2 is not passed at all: no PMT_error_2 for it.
+    let mut f = Feed::new();
+    f.other = Some(false);
+    f.a.set_tr101290_scope(program_1());
+    f.run(0, 12_000, true, none);
+    f.tick(12_000);
+    assert_eq!(f.count(Indicator::PmtError2), 0);
+    assert_eq!(f.count(Indicator::PidError), 0);
+    // The selected program is checked as before.
+    let mut f = Feed::new();
+    f.other = Some(true);
+    f.streams.push((0x0F, AUDIO));
+    f.a.set_tr101290_scope(program_1());
+    f.run(0, 7000, true, none);
+    f.tick(7000);
+    assert_eq!(f.count(Indicator::PidError), 1);
+    assert_eq!(f.report().missing_pids, vec![AUDIO]);
+}
+
+#[test]
+fn a_pid_filter_limits_the_expected_pids() {
+    let mut f = Feed::new();
+    f.streams.push((0x0F, AUDIO));
+    f.a.set_tr101290_scope(Tr101290Scope {
+        programs: None,
+        pids: Some([0, PMT_PID, VIDEO].into()),
+    });
+    f.run(0, 7000, true, none);
+    f.tick(7000);
+    assert_eq!(f.count(Indicator::PidError), 0);
+}
+
+#[test]
+fn sporadic_pids_are_not_expected_by_pid_error() {
+    let mut f = Feed::new();
+    // SCTE-35 (stream type 0x86) and private sections (0x05) carry data now and then.
+    f.streams.push((0x86, SCTE35));
+    f.streams.push((0x05, DATA));
+    f.run(0, 12_000, true, none);
+    f.tick(12_000);
+    assert_eq!(f.count(Indicator::PidError), 0);
+    assert!(f.report().missing_pids.is_empty());
+}
+
+/// EIT p/f actual sections 0 and 1 of service 1, each every `period` ms, section 1
+/// `offset` ms after section 0.
+fn eit_carousel(period: u64, offset: u64) -> impl FnMut(&mut Feed, u64) -> Vec<u8> {
+    move |f: &mut Feed, ms: u64| {
+        let mut d = Vec::new();
+        if ms.is_multiple_of(period) {
+            d.extend(f.section(0x12, &eit(0x4E, 0)));
+        }
+        if ms >= offset && (ms - offset).is_multiple_of(period) {
+            d.extend(f.section(0x12, &eit(0x4E, 1)));
+        }
+        d
+    }
+}
+
+#[test]
+fn eit_sections_at_2_05_s_are_not_an_error() {
+    // As measured on a professional headend: each section every 2.05 s, interleaved.
+    let mut f = Feed::new();
+    f.run(0, 30_000, true, eit_carousel(2050, 1020));
+    f.tick(30_000);
+    assert_eq!(f.count(Indicator::EitPfError), 0);
+    assert_eq!(f.count(Indicator::EitActualError), 0);
+    // Both sections together every 2.05 s: the EIT actual gap is 2.05 s as well.
+    let mut f = Feed::new();
+    f.run(0, 30_000, true, eit_carousel(2050, 0));
+    f.tick(30_000);
+    assert_eq!(f.count(Indicator::EitPfError), 0);
+    assert_eq!(f.count(Indicator::EitActualError), 0);
+}
+
+#[test]
+fn eit_pf_error_when_section_1_stops() {
+    let mut f = Feed::new();
+    // Both sections for 10 s, then section 0 alone.
+    f.run(0, 20_000, true, |f, ms| {
+        let mut d = Vec::new();
+        if ms.is_multiple_of(1000) {
+            d.extend(f.section(0x12, &eit(0x4E, 0)));
+            if ms < 10_000 {
+                d.extend(f.section(0x12, &eit(0x4E, 1)));
+            }
+        }
+        d
+    });
+    f.tick(20_000);
+    assert_eq!(f.count(Indicator::EitPfError), 1);
+    assert_eq!(f.status(Indicator::EitPfError), IndicatorStatus::Error);
+    assert_eq!(f.count(Indicator::EitActualError), 0);
+}
+
+/// 10 ms of a healthy stream at content time `ms`: a PCR on the video PID every 20 ms,
+/// PAT (when `pat`) and PMT every 100 ms, an SDT every 500 ms, EIT p/f sections every
+/// second, a video PES every 40 ms.
+fn content(f: &mut Feed, ms: u64, pat: bool) -> Vec<u8> {
+    let mut d = Vec::new();
+    if ms.is_multiple_of(20) {
+        d.extend_from_slice(&pcr_packet(f, VIDEO, ms * 27_000, false));
+    }
+    if ms.is_multiple_of(100) {
+        if pat {
+            d.extend(f.pat());
+        }
+        d.extend(f.pmt());
+    }
+    if ms.is_multiple_of(500) {
+        d.extend(f.section(0x11, &sdt(0x42, 1)));
+    }
+    if ms.is_multiple_of(1000) {
+        d.extend(f.section(0x12, &eit(0x4E, 0)));
+    }
+    if ms % 1000 == 500 {
+        d.extend(f.section(0x12, &eit(0x4E, 1)));
+    }
+    if ms.is_multiple_of(40) {
+        d.extend(f.pes(VIDEO));
+    } else {
+        d.extend(f.es(VIDEO));
+    }
+    d
+}
+
+/// Delivers the content from `from` to `to` ms in bursts: each burst carries `sizes[i]` ms
+/// of content and arrives at once, when its content ends (the way HTTP delivers it).
+fn bursts(f: &mut Feed, from: u64, to: u64, sizes: &[u64], pat: impl Fn(u64) -> bool) {
+    let mut ms = from;
+    let mut i = 0;
+    while ms < to {
+        let size = sizes[i % sizes.len()];
+        let end = (ms + size).min(to);
+        let mut d = Vec::new();
+        for t in (ms..end).step_by(10) {
+            d.extend(content(f, t, pat(t)));
+        }
+        f.at(end, &d);
+        ms = end;
+        i += 1;
+    }
+}
+
+const SI_TIMED: [Indicator; 7] = [
+    Indicator::PatError2,
+    Indicator::PmtError2,
+    Indicator::PtsError,
+    Indicator::SiRepetitionError,
+    Indicator::SdtActualError,
+    Indicator::EitActualError,
+    Indicator::EitPfError,
+];
+
+#[test]
+fn bursty_arrival_with_a_steady_pcr_has_no_timing_errors() {
+    let mut f = Feed::new();
+    // 200 to 900 ms of content per burst, arriving 200 to 900 ms apart.
+    bursts(&mut f, 0, 20_000, &[800, 200, 900, 400, 600], |_| true);
+    f.tick(20_000);
+    for i in SI_TIMED {
+        assert_eq!(f.count(i), 0, "{}", i.name());
+    }
+    assert_eq!(f.report().time_base, TimeBase::Pcr);
+}
+
+#[test]
+fn without_a_pcr_the_arrival_time_is_used() {
+    let mut f = Feed::new();
+    f.run(0, 2000, true, none);
+    f.tick(2000);
+    assert_eq!(f.report().time_base, TimeBase::Arrival);
+}
+
+#[test]
+fn the_clock_follows_the_arrival_when_the_pcr_stops() {
+    let mut f = Feed::new();
+    for t in (0..2000).step_by(10) {
+        let d = content(&mut f, t, true);
+        f.at(t, &d);
+    }
+    // The PCR stops, the rest goes on; then the PAT stops too.
+    let f2 = |f: &mut Feed, t: u64, pat: bool| {
+        let d: Vec<u8> = content(f, t, pat)
+            .chunks(TS_PACKET_SIZE)
+            .filter(|p| p[3] & 0x30 != 0x20)
+            .flatten()
+            .copied()
+            .collect();
+        f.at(t, &d);
+    };
+    for t in (2000..4000).step_by(10) {
+        f2(&mut f, t, true);
+    }
+    f.tick(4000);
+    assert_eq!(f.report().time_base, TimeBase::Arrival);
+    for t in (4000..6000).step_by(10) {
+        f2(&mut f, t, !(4000..5000).contains(&t));
+    }
+    f.tick(6000);
+    assert_eq!(f.count(Indicator::PatError2), 1);
+}
+
+#[test]
+fn bursty_arrival_still_finds_a_pat_that_stops() {
+    let mut f = Feed::new();
+    // The PAT is missing from 5 s to 6 s of content time.
+    bursts(&mut f, 0, 10_000, &[800, 200, 900, 400, 600], |t| {
+        !(5000..6000).contains(&t)
+    });
+    f.tick(10_000);
+    assert_eq!(f.count(Indicator::PatError2), 1);
+    assert_eq!(f.count(Indicator::SiRepetitionError), 0);
+}
+
+#[test]
+fn segments_with_pauses_between_them_have_no_timing_errors() {
+    // HLS: two seconds of content every two seconds, fetched within 100 ms.
+    let mut f = Feed::new();
+    for seg in 0..10u64 {
+        let start = seg * 2000;
+        let mut d = Vec::new();
+        for t in (start..start + 2000).step_by(10) {
+            d.extend(content(&mut f, t, true));
+        }
+        // Delivered in five chunks over 100 ms, 1.9 s after the previous segment came.
+        let at = start + 100;
+        let per = d.len().div_ceil(5 * TS_PACKET_SIZE) * TS_PACKET_SIZE;
+        for (k, chunk) in d.chunks(per).enumerate() {
+            f.at(at + k as u64 * 20, chunk);
+        }
+    }
+    f.tick(21_000);
+    for i in SI_TIMED {
+        assert_eq!(f.count(i), 0, "{}", i.name());
+    }
+}
+
+#[test]
+fn an_outage_with_a_pcr_jump_counts_no_timeouts() {
+    let mut f = Feed::new();
+    for t in (0..2000).step_by(10) {
+        let d = content(&mut f, t, true);
+        f.at(t, &d);
+    }
+    // The source stops for five seconds; the live encoder went on meanwhile.
+    for t in (7000..9000).step_by(10) {
+        let d = content(&mut f, t, true);
+        f.at(t, &d);
+    }
+    f.tick(9000);
+    for i in SI_TIMED {
+        assert_eq!(f.count(i), 0, "{}", i.name());
     }
 }

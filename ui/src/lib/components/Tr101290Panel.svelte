@@ -131,8 +131,15 @@
         </div>
       {/each}
     </div>
-    {#if report.missing_pids.length > 0 || report.unreferenced_pids.length > 0 || report.pcr_accuracy_max_ns != null}
-      <dl class="extra">
+    <dl class="extra">
+        <div>
+          <dt title="What the PAT, PMT, PTS and table intervals are measured on">Intervals timed by</dt>
+          {#if report.time_base === 'pcr'}
+            <dd title="The time the multiplexer sent each packet at: bursty arrival (HTTP, HLS) does not count">PCR</dd>
+          {:else}
+            <dd title="The TS carries no PCR: the moment packets arrive at gammity">Arrival</dd>
+          {/if}
+        </div>
         {#if report.missing_pids.length > 0}
           <div><dt>Missing PIDs</dt><dd class="mono bad">{report.missing_pids.map(hex).join(', ')}</dd></div>
         {/if}
@@ -142,8 +149,7 @@
         {#if report.pcr_accuracy_max_ns != null}
           <div><dt title="Largest PCR inaccuracy estimate of the last second (constant bit rate)">PCR accuracy</dt><dd class="num">{int(report.pcr_accuracy_max_ns)} ns</dd></div>
         {/if}
-      </dl>
-    {/if}
+    </dl>
   {/if}
 </section>
 

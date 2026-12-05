@@ -68,7 +68,9 @@ pub use pes::{PesEvent, PesState};
 pub use pids::PidSnapshot;
 pub use psi::{PmtEntry, ProgramFilter, PsiChange, PsiSnapshot, PsiTracker};
 pub use psi_tree::{EitPf, PsiTreeSnapshot, SiSnapshot, SiTracker};
-pub use tr101290::{Indicator, IndicatorSnapshot, IndicatorStatus, Tr101290Snapshot};
+pub use tr101290::{
+    Indicator, IndicatorSnapshot, IndicatorStatus, TimeBase, Tr101290Scope, Tr101290Snapshot,
+};
 
 use pids::{NO_PCR, PidTable};
 use psi::PidSet;
@@ -369,6 +371,9 @@ pub struct Analyzer {
     clock: CueClock,
     /// TR 101 290 state.
     tr: tr101290::Tr101290,
+    /// The part of the multiplex TR 101 290 expects (see [`Analyzer::set_tr101290_scope`]);
+    /// `None`: everything. Boxed: it is configuration, and absent for most analyzers.
+    tr_scope: Option<Box<tr101290::Tr101290Scope>>,
     /// The reset request of the handle last acted on.
     tr_reset_seen: u64,
     /// Arrival time of the current batch, nanoseconds since `epoch`.
@@ -483,6 +488,7 @@ impl Analyzer {
             scte35: Vec::new(),
             clock: CueClock::NONE,
             tr: tr101290::Tr101290::new(),
+            tr_scope: None,
             tr_reset_seen: 0,
             now_ns: 0,
         }
@@ -640,7 +646,8 @@ impl Analyzer {
                     _ => {}
                 }
                 let continuous = matches!(event, PcrEvent::Ok | PcrEvent::Repetition);
-                self.tr.pcr(usize::from(slot), ticks, continuous, &mut t.tr);
+                self.tr
+                    .pcr(usize::from(slot), ticks, continuous, arrival_ns, &mut t.tr);
             }
         }
         if p.pusi()
@@ -753,30 +760,59 @@ impl Analyzer {
         }
     }
 
-    /// What TR 101 290 needs to know of the PAT and PMTs.
+    /// Sets the part of the multiplex this analyzer is expected to carry (the program an
+    /// input selects, a PID filter): TR 101 290 only expects the PIDs of those programs.
+    pub fn set_tr101290_scope(&mut self, scope: tr101290::Tr101290Scope) {
+        let scope = (scope != tr101290::Tr101290Scope::default()).then(|| Box::new(scope));
+        if scope != self.tr_scope {
+            self.tr_scope = scope;
+            if self.psi.pat().is_some() {
+                self.tr.set_psi(self.psi_refs(), self.now_ns);
+            }
+        }
+    }
+
+    /// What TR 101 290 needs to know of the PAT and PMTs. Only the expected programs (the
+    /// scope) are timed and expected; the PIDs of every program count as referenced.
     fn psi_refs(&self) -> tr101290::PsiRefs {
+        let everything = tr101290::Tr101290Scope::default();
+        let scope = self.tr_scope.as_deref().unwrap_or(&everything);
         let mut refs = tr101290::PsiRefs {
             nit_pid: self.psi.pat().and_then(gammity_ts::Pat::network_pid),
             complete: self.psi.pat().is_some(),
             ..tr101290::PsiRefs::default()
         };
-        for (_, pmt_pid, pmt) in self.psi.programs() {
-            refs.pmt_pids.push(pmt_pid);
+        for (number, pmt_pid, pmt) in self.psi.programs() {
+            refs.referenced_pids.push(pmt_pid);
+            let expected = scope.program(number) && scope.pid(pmt_pid);
+            if expected {
+                refs.pmt_pids.push(pmt_pid);
+            }
             let Some(pmt) = pmt else {
-                refs.complete = false;
+                refs.complete &= !expected;
                 continue;
             };
+            tr101290::ca_pids(&pmt.program_descriptors, &mut refs.referenced_pids);
             if pmt.pcr_pid != PID_NULL {
-                refs.es_pids.push(pmt.pcr_pid);
+                refs.referenced_pids.push(pmt.pcr_pid);
+                if expected && scope.pid(pmt.pcr_pid) {
+                    refs.expected_pids.push(pmt.pcr_pid);
+                }
             }
-            tr101290::ca_pids(&pmt.program_descriptors, &mut refs.ecm_pids);
             for es in &pmt.streams {
-                refs.es_pids.push(es.pid);
-                tr101290::ca_pids(&es.descriptors, &mut refs.ecm_pids);
-                if matches!(
-                    es.kind(),
-                    gammity_ts::StreamKind::Video | gammity_ts::StreamKind::Audio
-                ) {
+                refs.referenced_pids.push(es.pid);
+                tr101290::ca_pids(&es.descriptors, &mut refs.referenced_pids);
+                // Only video and audio have regular data; SCTE-35, data, subtitles and
+                // teletext may stay away for a long time (TR 101 290 1.6 leaves the choice
+                // of PIDs to the user).
+                if expected
+                    && scope.pid(es.pid)
+                    && matches!(
+                        es.kind(),
+                        gammity_ts::StreamKind::Video | gammity_ts::StreamKind::Audio
+                    )
+                {
+                    refs.expected_pids.push(es.pid);
                     refs.pts_pids.push(es.pid);
                 }
             }

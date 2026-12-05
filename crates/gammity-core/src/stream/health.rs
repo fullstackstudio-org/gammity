@@ -336,6 +336,12 @@ async fn run_monitor(
     cancel: CancellationToken,
 ) {
     let mut analyzer = Analyzer::new(handle.clone());
+    // TR 101 290 expects what this input selects (a DVB adapter with a hardware PID filter
+    // passes nothing else), not every program of the PAT.
+    analyzer.set_tr101290_scope(crate::analyzer::Tr101290Scope {
+        programs: demand.programs.clone(),
+        pids: demand.pids.clone(),
+    });
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !cancel.is_cancelled() {

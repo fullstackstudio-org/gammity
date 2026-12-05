@@ -8572,6 +8572,10 @@ export interface Tr101290Report {
   revision: number;
   /** When the counters started (analyzer start or the last reset), Unix milliseconds. */
   since_ms: number;
+  /** What the interval rules (PAT, PMT, PTS, SI repetition, timeouts) are timed by: `pcr`
+   * (the time the multiplexer sent each packet at, so bursty arrival over HTTP or HLS does
+   * not count) or `arrival` (the TS carries no PCR). */
+  time_base?: Tr101290TimeBase;
   /** PIDs present that nothing refers to (at most 32). */
   unreferenced_pids: number[];
 }
@@ -8589,6 +8593,9 @@ export interface Tr101290Response {
 
 /** The current state of one indicator. */
 export type Tr101290Status = "ok" | "error" | "not_present" | "not_applicable";
+
+/** What the interval rules of a TR 101 290 report are timed by. */
+export type Tr101290TimeBase = "arrival" | "pcr";
 
 /** One profile of `GET /transcoding/profiles`. */
 export interface TranscodeProfileUsage {

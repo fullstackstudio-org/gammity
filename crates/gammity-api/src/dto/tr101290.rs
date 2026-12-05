@@ -1,7 +1,7 @@
 //! The ETSI TR 101 290 report of one side of a stream (`GET /streams/{id}/tr101290`, the
 //! WebSocket message `stream.tr101290`).
 
-use gammity_core::analyzer::tr101290::{Indicator, IndicatorStatus, Tr101290Snapshot};
+use gammity_core::analyzer::tr101290::{Indicator, IndicatorStatus, TimeBase, Tr101290Snapshot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +97,31 @@ pub struct Tr101290Report {
     pub pcr_accuracy_max_ns: Option<u64>,
     /// The TS looked like constant bit rate in the last second (null packets, steady rate).
     pub constant_bitrate: bool,
+    /// What the interval rules (PAT, PMT, PTS, SI repetition, timeouts) are timed by: `pcr`
+    /// (the time the multiplexer sent each packet at, so bursty arrival over HTTP or HLS does
+    /// not count) or `arrival` (the TS carries no PCR).
+    #[serde(default)]
+    pub time_base: Tr101290TimeBase,
+}
+
+/// What the interval rules of a TR 101 290 report are timed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Tr101290TimeBase {
+    /// The arrival of the packets at gammity (the TS carries no PCR).
+    #[default]
+    Arrival,
+    /// The PCR of the TS.
+    Pcr,
+}
+
+impl From<TimeBase> for Tr101290TimeBase {
+    fn from(t: TimeBase) -> Self {
+        match t {
+            TimeBase::Arrival => Self::Arrival,
+            TimeBase::Pcr => Self::Pcr,
+        }
+    }
 }
 
 impl Tr101290Report {
@@ -136,6 +161,7 @@ impl Tr101290Report {
             missing_pids: s.missing_pids.clone(),
             pcr_accuracy_max_ns: s.pcr_accuracy_max_ns,
             constant_bitrate: s.constant_bitrate,
+            time_base: s.time_base.into(),
         }
     }
 
