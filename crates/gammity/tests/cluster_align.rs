@@ -23,7 +23,9 @@
 //!
 //! One node may receive the same encode through a restamping hop (the test moves every PTS,
 //! DTS and PCR of its source by a constant that makes them wrap a few seconds in): it is
-//! matched on its keyframe digests alone and aligns with the others (stage 3a).
+//! matched on its keyframe digests alone and aligns with the others (stage 3a). The hop then
+//! moves its timestamps by 1.3 s, as a relay that fails over does: the node gets its new shift
+//! in a new plan, and the target and every delay stay.
 //!
 //! The same alignment, and a restart of the slowest node, are repeated for a radio programme
 //! (audio only, PCR on the audio PID) and for a channel passed on scrambled: those are
@@ -109,8 +111,15 @@ impl Source {
 
     /// Like [`Source::start_as`]; with `restamp`, every frame is tagged (so every keyframe has
     /// its own digest, as real pictures do) and its PTS, DTS and PCR are moved by that many
-    /// 90 kHz ticks (zero: none): the same encode behind a hop that restamps it.
-    fn start_with(mode: Mode, port: u16, lag_s: u64, epoch: Instant, restamp: Option<u64>) -> Self {
+    /// 90 kHz ticks (zero: none), read for every frame: the same encode behind a hop that
+    /// restamps it, and may move its offset (a relay that fails over).
+    fn start_with(
+        mode: Mode,
+        port: u16,
+        lag_s: u64,
+        epoch: Instant,
+        restamp: Option<Arc<AtomicU64>>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
@@ -126,8 +135,8 @@ impl Source {
                 if mode != Mode::Video || restamp.is_some() {
                     tag_frame(&mut bytes, FIRST_FRAME + j);
                 }
-                if let Some(offset) = restamp {
-                    restamp_packets(&mut bytes, offset);
+                if let Some(offset) = &restamp {
+                    restamp_packets(&mut bytes, offset.load(Ordering::Relaxed));
                 }
                 for chunk in bytes.chunks(7 * 188) {
                     let _ = sock.send_to(chunk, ("127.0.0.1", port));
@@ -168,12 +177,6 @@ impl Receiver {
             Mode::Audio | Mode::Scrambled => tagged_second_of,
         };
         Self::start_with(frame_of)
-    }
-
-    /// A receiver of keyframes whose PTS a hop moved by `offset` ticks (set when the hop
-    /// starts).
-    fn start_restamped(offset: Arc<AtomicU64>) -> Self {
-        Self::start_with(move |p| keyframe_at(p, offset.load(Ordering::Relaxed)))
     }
 
     fn start_with(frame_of: impl Fn(&[u8]) -> Option<u64> + Send + 'static) -> Self {
@@ -222,11 +225,6 @@ impl Drop for Receiver {
 
 /// The frame number of the video PES that starts in `packet` when it is a keyframe.
 fn keyframe_of(packet: &[u8]) -> Option<u64> {
-    keyframe_at(packet, 0)
-}
-
-/// Like [`keyframe_of`], for a stream whose PTS were moved by `offset` ticks.
-fn keyframe_at(packet: &[u8], offset: u64) -> Option<u64> {
     if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
         return None;
     }
@@ -248,7 +246,6 @@ fn keyframe_at(packet: &[u8], offset: u64) -> Option<u64> {
         | u64::from(b[2] >> 1) << 15
         | u64::from(b[3]) << 7
         | u64::from(b[4] >> 1);
-    let pts = pts.wrapping_sub(offset) & MASK33;
     let frame = pts.checked_sub(PTS_BASE)? / FRAME_TICKS;
     frame.is_multiple_of(GOP).then_some(frame)
 }
@@ -562,16 +559,19 @@ fn start_rig(tag: &str) -> Rig {
 }
 
 fn start_rig_as(mode: Mode, tag: &str) -> Rig {
-    start_rig_with(mode, tag, None)
+    start_rig_with(mode, tag, false)
 }
 
-/// Like [`start_rig_as`] for video; `offsets`: the PTS offset of a restamping hop per node
-/// (zero without one, set before the sources start), which its receiver takes off again.
-fn start_rig_with(mode: Mode, tag: &str, offsets: Option<&[Arc<AtomicU64>]>) -> Rig {
+/// Like [`start_rig_as`]; with `tagged`, the receivers find keyframes by the tags of the
+/// sources instead of their PTS (which a restamping hop moves).
+fn start_rig_with(mode: Mode, tag: &str, tagged: bool) -> Rig {
     let receivers: Vec<Receiver> = (0..3)
-        .map(|i| match offsets {
-            Some(o) => Receiver::start_restamped(Arc::clone(&o[i])),
-            None => Receiver::start_as(mode),
+        .map(|_| {
+            if tagged {
+                Receiver::start_with(tagged_second_of)
+            } else {
+                Receiver::start_as(mode)
+            }
         })
         .collect();
     let inputs: Vec<u16> = (0..3).map(|_| free_port()).collect();
@@ -1315,7 +1315,7 @@ const ORIGINAL: u64 = 1 << 32;
 #[test]
 fn a_server_behind_a_restamping_hop_aligns_with_the_others() {
     let offsets: Vec<Arc<AtomicU64>> = (0..3).map(|_| Arc::new(AtomicU64::new(ORIGINAL))).collect();
-    let rig = start_rig_with(Mode::Video, "align-restamp", Some(&offsets));
+    let rig = start_rig_with(Mode::Video, "align-restamp", true);
     let controller = rig.cluster.stable_controller();
     // The node behind the hop is not the controller: the middle one, 4 s behind.
     let slowest = (controller + 1) % 3;
@@ -1330,7 +1330,7 @@ fn a_server_behind_a_restamping_hop_aligns_with_the_others() {
         .map(|i| {
             // Every source tags its frames (so all carry the same pictures); the middle one
             // has other timestamps.
-            let offset = offsets[i].load(Ordering::Relaxed);
+            let offset = Arc::clone(&offsets[i]);
             Source::start_with(Mode::Video, rig.inputs[i], lags[i], epoch, Some(offset))
         })
         .collect();
@@ -1360,5 +1360,42 @@ fn a_server_behind_a_restamping_hop_aligns_with_the_others() {
     assert!(
         all_aligned(&rig.cluster, &nodes),
         "still aligned after the wrap"
+    );
+
+    // The hop fails over and back: its timestamps move 1.3 s (not a whole GOP), far less than
+    // the five minutes below which a new difference needs evidence.
+    let (generation, target) = settled_plan(&rig.cluster, controller);
+    offsets[middle].fetch_add(117_000, Ordering::Relaxed);
+    let moved = Instant::now();
+    let (new_generation, new_target) = rig.cluster.wait_for_value(
+        "a new plan for the moved hop",
+        Duration::from_secs(60),
+        |c| {
+            let s = set(c, controller);
+            let g = s["generation"].as_u64()?;
+            (g > generation && s["aligned"].as_u64() == Some(3))
+                .then(|| (g, s["target_ms"].as_i64()))
+        },
+    );
+    eprintln!(
+        "restamped: the moved hop aligned again after {:?} (generation {generation} -> {new_generation})",
+        moved.elapsed()
+    );
+    near(
+        new_target.unwrap_or(-1),
+        target,
+        "the target stays when the hop moves",
+    );
+    assert_settled(&all, "after the hop moved its timestamps");
+    let delays: Vec<i64> = nodes
+        .iter()
+        .map(|&i| target_delay(&rig.cluster, i))
+        .collect();
+    near(delays[controller], 11_000, "the fastest still holds 11 s");
+    near(delays[middle], 7_000, "the moved one still holds 7 s");
+    near(delays[slowest], 2_000, "the slowest still holds 2 s");
+    assert!(
+        all_aligned(&rig.cluster, &nodes),
+        "still aligned after the hop moved"
     );
 }

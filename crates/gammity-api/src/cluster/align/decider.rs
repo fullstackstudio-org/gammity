@@ -13,26 +13,32 @@
 //! # The same encode with other timestamps (stage 3a)
 //!
 //! When no run matches with equal PTS, keyframes are matched on their digest alone: a run of
-//! [`MATCH_RUN`] consecutive keyframes of one member found in the other's history with the
+//! [`SHIFTED_RUN`] consecutive keyframes of one member found in the other's history with the
 //! same digests, one lag and one PTS difference (within [`SHIFT_TOL_TICKS`], taken around the
-//! 33-bit wrap). That is the same encode passed through a hop that restamped it (another
-//! gammity with `continuous` timestamps, a provider's remux). Every member then has a
-//! **shift**: added to its PTS it gives the PTS of the plan's timeline, and the plan it is
-//! sent carries it (`pts_shift`), so its buffer places content by the plan's PTS. Only
-//! keyframe digests count (the digest of a PCR grid packet contains the PCR, which a restamp
-//! changes). A run that fits more than one difference (a picture that does not change, so
-//! every keyframe has the same digest) is no match, unless one of them is the difference the
-//! two members already had. A difference closer than [`SHIFT_MIN_TICKS`] to zero or to the
-//! difference two members had is content that repeats within the history (a loop, a clip
-//! played twice), not a restamp, and is not taken. Members of different encodes have
+//! 33-bit wrap). That is the same encode passed through a hop that restamped it (a provider's
+//! remux, a relay that rebases timestamps, a gammity relay with `continuous` timestamps after
+//! it failed over). Every member then has a **shift**: added to its PTS it gives the PTS of the
+//! plan's timeline, and the plan it is sent carries it (`pts_shift`), so its buffer places
+//! content by the plan's PTS. Only keyframe digests count (the digest of a PCR grid packet
+//! contains the PCR, which a restamp changes). A run that fits more than one difference (a
+//! picture that does not change, so every keyframe has the same digest) is no match, unless
+//! one of them is the difference the two members already had. A difference closer than
+//! [`SHIFT_MIN_TICKS`] to zero or to the difference two members had may be content that
+//! repeats within the history (a loop, a clip played twice): it is taken only when the other
+//! member refutes the old difference (it recorded the moments the run maps to there and has
+//! other pictures at them; see `Peer::refutes`). Members of different encodes have
 //! different digests and stay `different_source`.
 //!
-//! The shifts of a component are fixed up to one constant, the timeline of the plan. It is
-//! chosen so the most members are consistent with the plan, then so the most keep the shift
-//! they had, then so the most have none. A member that does not say it applies shifts
-//! (`applies_pts_shift`, an older version) is only ever given a shift of zero: when the plan's
-//! timeline needs another one for it, it is `different_source`, as before stage 3a. A change
-//! of a member's shift is a new generation (it moves where its content belongs).
+//! The matches form groups strongest first (confirmed by a third member, then equal PTS); a
+//! match that contradicts its group is left out, and a member most of whose matches
+//! contradict is set apart (`group`). The shifts of a group are fixed up to one
+//! constant, the timeline of the plan. It is chosen so the most members are consistent with
+//! the plan, then so the most keep the shift they had, then so the most have none. A member
+//! that does not say it applies shifts (`applies_pts_shift`, an older version) is only ever
+//! given a shift of zero: when the plan's timeline needs another one for it, it is
+//! `different_source`, as before stage 3a. A change of a member's shift is a new generation (it
+//! moves where its content belongs). A member present but off the plan's timeline forgets its
+//! shift after [`SHIFT_FORGET_US`].
 //!
 //! A channel without clear video (radio, passed on scrambled) is sampled on its PCR grid
 //! instead of at keyframes. Samples match only samples of their kind, and a plan is in the
@@ -100,12 +106,19 @@ pub const SHIFT_TOL_TICKS: i64 = 2;
 /// A recent run whose digests point to more PTS differences than this is a picture that does
 /// not change: it matches nothing on its digest alone.
 const MAX_SHIFT_CANDIDATES: usize = 64;
-/// A PTS difference matched on the digest alone is taken only this far (or further) from
-/// zero and from the difference two members already had (90 kHz ticks: five minutes, twice
-/// the history). Content that repeats within the history (a loop, a test pattern, a
-/// repeated clip) would otherwise match itself a few seconds or minutes off; a hop that
-/// restamps moves the timestamps by an arbitrary 33-bit value, almost never this little.
+/// Keyframes a run matched on the digest alone needs (more than [`MATCH_RUN`]: there is no
+/// PTS to cross-check, and the digest covers only the start of a picture).
+pub const SHIFTED_RUN: usize = 8;
+/// A PTS difference matched on the digest alone that is closer than this to zero or to the
+/// difference two members already had (90 kHz ticks: five minutes, twice the history) needs
+/// evidence: content that repeats within the history (a loop, a test pattern, a repeated
+/// clip) would otherwise match itself a few seconds or minutes off. The evidence is that the
+/// other member recorded the moments the pictures belong to at the old difference and has
+/// other pictures there (a relay with `continuous` timestamps that failed over and back).
 pub const SHIFT_MIN_TICKS: i64 = 2 * HISTORY_US / 1000 * 90;
+/// A member that has been off the plan's timeline this long forgets its shift: it is
+/// matched afresh, without the old difference standing in the way.
+pub const SHIFT_FORGET_US: i64 = 60 * US_PER_S;
 /// The current target counts an interval it misses by at most this.
 pub const MARGIN_US: i64 = 250_000;
 /// At most one automatic move of the target per this long (per key).
@@ -258,6 +271,9 @@ struct Member {
     /// Added to its PTS, the PTS of the plan's timeline (stage 3a); `None` until it was on a
     /// timeline with others.
     shift: Option<i64>,
+    /// Since when it is present but off the plan's timeline (it forgets its shift after
+    /// [`SHIFT_FORGET_US`]).
+    off_since: Option<i64>,
 }
 
 impl Member {
@@ -344,6 +360,10 @@ impl Member {
         self.floor = f.floor_us;
         self.max = f.max_us.max(f.floor_us);
         self.facts = Some(f.clone());
+        if !f.applies_pts_shift {
+            // A version without shifts (or one that went back to it) is on its own PTS.
+            self.shift = self.shift.filter(|sh| sh.abs() <= SHIFT_TOL_TICKS);
+        }
     }
 }
 
@@ -455,28 +475,31 @@ fn same_shift(a: i64, b: i64) -> bool {
     norm(a - b).abs() <= SHIFT_TOL_TICKS
 }
 
-/// Pushes a lag onto a run, dropping its oldest lags while they spread more than
-/// [`MATCH_SPREAD_US`]; whether the run is long enough.
-fn extend_run(run: &mut VecDeque<i64>, lag: i64) -> bool {
-    run.push_back(lag);
-    while run.len() > 1
-        && run.iter().max().unwrap_or(&0) - run.iter().min().unwrap_or(&0) > MATCH_SPREAD_US
-    {
+/// Pushes a lag (with what it was measured on) onto a run, dropping its oldest entries while
+/// the lags spread more than [`MATCH_SPREAD_US`]; whether the run has `need` entries.
+fn extend_run<T>(run: &mut VecDeque<(i64, T)>, lag: i64, item: T, need: usize) -> bool {
+    run.push_back((lag, item));
+    loop {
+        let lags = run.iter().map(|(l, _)| *l);
+        let spread = lags.clone().max().unwrap_or(0) - lags.min().unwrap_or(0);
+        if run.len() <= 1 || spread <= MATCH_SPREAD_US {
+            break;
+        }
         run.pop_front();
     }
-    run.len() >= MATCH_RUN
+    run.len() >= need
 }
 
 /// Whether a run of [`MATCH_RUN`] consecutive recent keyframes of `x` is in `y`'s history with
 /// the same PTS and digests and one lag. Samples match only samples of their kind.
 fn match_exact(x: &Member, y: &PtsMap) -> bool {
     let skip = x.history.len().saturating_sub(MATCH_RECENT);
-    let mut run: VecDeque<i64> = VecDeque::new();
+    let mut run: VecDeque<(i64, ())> = VecDeque::new();
     let mut found = false;
     for s in x.history.iter().skip(skip) {
         match y.get(&(s.kind, s.pts)) {
             Some(&(digest, arrival)) if digest == s.digest => {
-                found |= extend_run(&mut run, s.arrival_us - arrival);
+                found |= extend_run(&mut run, s.arrival_us - arrival, (), MATCH_RUN);
             }
             _ => run.clear(),
         }
@@ -484,16 +507,57 @@ fn match_exact(x: &Member, y: &PtsMap) -> bool {
     found
 }
 
-/// The PTS differences (ticks added to `x`'s PTS give `y`'s) at which a run of [`MATCH_RUN`]
+/// What the matching knows of the other member of a pair.
+struct Peer<'a> {
+    /// Its samples by kind and PTS.
+    pts: &'a PtsMap,
+    /// Its keyframes by digest.
+    digests: &'a DigestMap,
+    /// The PTS of its oldest and newest keyframe.
+    span: Option<(u64, u64)>,
+}
+
+impl Peer<'_> {
+    /// Whether the keyframes `run` (PTS and digest) are refuted at the PTS difference `r`:
+    /// the peer recorded the moments they map to (inside its span) and has none of these
+    /// pictures there, at least [`MATCH_RUN`] times and never the same picture. Content that
+    /// repeats gives moments the peer has not recorded, or the same pictures; a restamp moves
+    /// the pictures away from the moments the peer recorded them at.
+    fn refutes(&self, run: &[(u64, u64)], r: i64) -> bool {
+        let Some((first, last)) = self.span else {
+            return false;
+        };
+        let mut refuted = 0;
+        for &(pts, digest) in run {
+            let q = pts_add(pts, r);
+            if pts_diff(q, first) < 0 || pts_diff(q, last) > 0 {
+                continue;
+            }
+            let same = (-SHIFT_TOL_TICKS..=SHIFT_TOL_TICKS).any(|t| {
+                self.pts
+                    .get(&(SampleKind::Keyframe, pts_add(q, t)))
+                    .is_some_and(|(d, _)| *d == digest)
+            });
+            if same {
+                return false;
+            }
+            refuted += 1;
+        }
+        refuted >= MATCH_RUN
+    }
+}
+
+/// The PTS differences (ticks added to `x`'s PTS give `y`'s) at which a run of [`SHIFTED_RUN`]
 /// consecutive recent keyframes of `x` is in `y`'s history with the same digests, one lag
 /// and that difference (stage 3a). When the digests point to too many differences only
-/// `known` (the difference the two had) is tried.
-fn match_shifted(x: &Member, y: &DigestMap, known: Option<i64>) -> Vec<i64> {
+/// `known` (the difference the two had) is tried. A difference closer than
+/// [`SHIFT_MIN_TICKS`] to zero or to `known` is taken only when `y` refutes that one.
+fn match_shifted(x: &Member, y: &Peer, known: Option<i64>) -> Vec<i64> {
     let skip = x.history.len().saturating_sub(MATCH_RECENT);
     let recent: Vec<&Sample> = x.history.iter().skip(skip).collect();
     let mut candidates: Vec<i64> = known.into_iter().collect();
     'collect: for s in recent.iter().filter(|s| s.kind == SampleKind::Keyframe) {
-        for &(pts, _) in y.get(&s.digest).map_or(&[][..], Vec::as_slice) {
+        for &(pts, _) in y.digests.get(&s.digest).map_or(&[][..], Vec::as_slice) {
             let d = pts_diff(pts, s.pts);
             if !candidates.contains(&d) {
                 candidates.push(d);
@@ -504,32 +568,42 @@ fn match_shifted(x: &Member, y: &DigestMap, known: Option<i64>) -> Vec<i64> {
             }
         }
     }
-    // Near zero or near the known difference: content that repeats, not a restamp.
-    let repeat = |d: i64| {
-        d.abs() < SHIFT_MIN_TICKS
-            || known.is_some_and(|k| !same_shift(d, k) && norm(d - k).abs() < SHIFT_MIN_TICKS)
-    };
     let mut found: Vec<i64> = Vec::new();
     for delta in candidates {
-        if repeat(delta) || found.iter().any(|f| same_shift(*f, delta)) {
+        if found.iter().any(|f| same_shift(*f, delta)) {
             continue;
         }
-        let mut run: VecDeque<i64> = VecDeque::new();
-        let mut ok = false;
+        let mut run: VecDeque<(i64, (u64, u64))> = VecDeque::new();
+        let mut matched: Option<Vec<(u64, u64)>> = None;
         for s in &recent {
             let hit = (s.kind == SampleKind::Keyframe)
-                .then(|| y.get(&s.digest))
+                .then(|| y.digests.get(&s.digest))
                 .flatten()
                 .and_then(|list| {
                     list.iter()
                         .find(|(pts, _)| same_shift(pts_diff(*pts, s.pts), delta))
                 });
             match hit {
-                Some(&(_, arrival)) => ok |= extend_run(&mut run, s.arrival_us - arrival),
+                Some(&(_, arrival)) => {
+                    let lag = s.arrival_us - arrival;
+                    if extend_run(&mut run, lag, (s.pts, s.digest), SHIFTED_RUN) {
+                        matched = Some(run.iter().map(|(_, k)| *k).collect());
+                    }
+                }
                 None => run.clear(),
             }
         }
-        if ok {
+        let Some(matched) = matched else {
+            continue;
+        };
+        // Near zero or near the known difference: content that repeats, unless the peer
+        // shows that difference is wrong for these pictures.
+        let repeat = [Some(0), known].into_iter().flatten().any(|r| {
+            !same_shift(delta, r)
+                && norm(delta - r).abs() < SHIFT_MIN_TICKS
+                && !y.refutes(&matched, r)
+        });
+        if !repeat {
             found.push(delta);
         }
     }
@@ -539,18 +613,13 @@ fn match_shifted(x: &Member, y: &DigestMap, known: Option<i64>) -> Vec<i64> {
 /// The PTS difference from `a` to `b` (ticks added to `a`'s PTS give `b`'s) when they are on
 /// one timeline: zero for equal PTS (stage 1), else the one difference their digests fit
 /// (stage 3a), or of several the one they had.
-fn link(
-    a: &Member,
-    b: &Member,
-    maps: (&PtsMap, &PtsMap),
-    digests: (&DigestMap, &DigestMap),
-) -> Option<i64> {
-    if match_exact(a, maps.1) || match_exact(b, maps.0) {
+fn link(a: &Member, b: &Member, pa: &Peer, pb: &Peer) -> Option<i64> {
+    if match_exact(a, pb.pts) || match_exact(b, pa.pts) {
         return Some(0);
     }
     let known = a.shift.zip(b.shift).map(|(sa, sb)| norm(sa - sb));
-    let mut found = match_shifted(a, digests.1, known);
-    for d in match_shifted(b, digests.0, known.map(|k| norm(-k))) {
+    let mut found = match_shifted(a, pb, known);
+    for d in match_shifted(b, pa, known.map(|k| norm(-k))) {
         let d = norm(-d);
         if !found.iter().any(|f| same_shift(*f, d)) {
             found.push(d);
@@ -840,6 +909,19 @@ impl Decider {
                 shifted = true;
                 m.rate_track.clear();
                 m.phase_ref = None;
+            }
+        }
+        // A member off the timeline for a while forgets its shift: an old difference must not
+        // keep it from being matched at a new one.
+        for (id, m) in &mut key.members {
+            if shifts.contains_key(id) || !m.present {
+                m.off_since = None;
+            } else if m.shift.is_some() {
+                let since = *m.off_since.get_or_insert(now);
+                if now - since >= SHIFT_FORGET_US {
+                    m.shift = None;
+                    m.off_since = None;
+                }
             }
         }
         let generation_before = key.plan.map(|p| p.generation);
@@ -1370,6 +1452,24 @@ fn components(key: &mut Key) -> Components {
             map
         })
         .collect();
+    let spans: Vec<Option<(u64, u64)>> = ids
+        .iter()
+        .map(|id| {
+            let mut kf = key.members[id]
+                .history
+                .iter()
+                .filter(|s| s.kind == SampleKind::Keyframe);
+            let first = kf.next()?.pts;
+            Some((first, kf.next_back().map_or(first, |s| s.pts)))
+        })
+        .collect();
+    let peers: Vec<Peer> = (0..ids.len())
+        .map(|i| Peer {
+            pts: &maps[i],
+            digests: &digests[i],
+            span: spans[i],
+        })
+        .collect();
     // Links `(i, j, d)`: PTS of `i` plus `d` is PTS of `j`.
     let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); ids.len()];
     for i in 0..ids.len() {
@@ -1378,43 +1478,103 @@ fn components(key: &mut Key) -> Components {
             if !a.matchable || !b.matchable {
                 continue;
             }
-            if let Some(d) = link(a, b, (&maps[i], &maps[j]), (&digests[i], &digests[j])) {
+            if let Some(d) = link(a, b, &peers[i], &peers[j]) {
                 links[i].push((j, d));
                 links[j].push((i, norm(-d)));
             }
         }
     }
-    // Shifts against the first member of each group: `shift(j) = shift(i) - d`. A link that
-    // contradicts the shifts found already is left out.
-    let mut rel: Vec<Option<i64>> = vec![None; ids.len()];
-    let mut out = Components::default();
-    for root in 0..ids.len() {
-        if rel[root].is_some() {
-            continue;
+    let (groups, rel) = group(&links);
+    Components {
+        groups: groups
+            .into_iter()
+            .map(|g| g.into_iter().map(|i| ids[i].clone()).collect())
+            .collect(),
+        rel: ids.iter().cloned().zip(rel).collect(),
+    }
+}
+
+/// Groups members by their links (`links[i]`: `(j, d)`, PTS of `i` plus `d` is PTS of `j`):
+/// the groups (members in order, groups by their first member) and every member's shift
+/// against the first of its group (`shift(j) = shift(i) - d`).
+///
+/// Links are joined strongest first: the ones most other members confirm (a path through a
+/// third member with the same difference), then exact links (equal PTS) before shifted ones.
+/// A link that contradicts what is already joined is left out. A member most of whose links
+/// contradict its group is put in a group of its own, its links left out.
+fn group(links: &[Vec<(usize, i64)>]) -> (Vec<Vec<usize>>, Vec<i64>) {
+    let n = links.len();
+    let find = |i: usize, j: usize| links[i].iter().find(|(k, _)| *k == j).map(|(_, d)| *d);
+    let mut out_of: Vec<bool> = vec![false; n];
+    loop {
+        let mut edges: Vec<(usize, usize, usize, i64)> = Vec::new();
+        for i in (0..n).filter(|i| !out_of[*i]) {
+            for &(j, d) in links[i].iter().filter(|(j, _)| *j > i && !out_of[*j]) {
+                let support = (0..n)
+                    .filter(|k| !out_of[*k] && *k != i && *k != j)
+                    .filter(|&k| {
+                        matches!((find(i, k), find(k, j)), (Some(a), Some(b)) if same_shift(a + b, d))
+                    })
+                    .count();
+                edges.push((support, i, j, d));
+            }
         }
-        rel[root] = Some(0);
-        let mut group = vec![root];
-        let mut queue = VecDeque::from([root]);
-        while let Some(i) = queue.pop_front() {
-            let base = rel[i].unwrap_or(0);
-            for &(j, d) in &links[i] {
-                if rel[j].is_none() {
-                    rel[j] = Some(norm(base - d));
-                    group.push(j);
-                    queue.push_back(j);
+        edges.sort_by_key(|&(support, i, j, d)| (std::cmp::Reverse(support), d != 0, i, j));
+        // Join, keeping every member's group (by index) and its shift in that group.
+        let mut comp: Vec<usize> = (0..n).collect();
+        let mut rel: Vec<i64> = vec![0; n];
+        for &(_, i, j, d) in &edges {
+            if comp[i] != comp[j] {
+                let (from, delta) = (comp[j], norm(rel[i] - d - rel[j]));
+                for k in 0..n {
+                    if comp[k] == from {
+                        comp[k] = comp[i];
+                        rel[k] = norm(rel[k] + delta);
+                    }
                 }
             }
         }
-        group.sort_unstable();
-        out.groups
-            .push(group.iter().map(|&i| ids[i].clone()).collect());
+        // Members whose links mostly contradict the shifts found.
+        let mut changed = false;
+        for i in 0..n {
+            if out_of[i] {
+                continue;
+            }
+            let (mut agree, mut contradict) = (0, 0);
+            for &(j, d) in links[i].iter().filter(|(j, _)| !out_of[*j]) {
+                if same_shift(rel[j], rel[i] - d) {
+                    agree += 1;
+                } else {
+                    contradict += 1;
+                }
+            }
+            if contradict > agree {
+                out_of[i] = true;
+                changed = true;
+            }
+        }
+        if changed {
+            continue;
+        }
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut first: Vec<Option<usize>> = vec![None; n];
+        for i in 0..n {
+            match first[comp[i]] {
+                Some(g) => groups[g].push(i),
+                None => {
+                    first[comp[i]] = Some(groups.len());
+                    groups.push(vec![i]);
+                }
+            }
+        }
+        let mut shifts = vec![0; n];
+        for g in &groups {
+            for &i in g {
+                shifts[i] = norm(rel[i] - rel[g[0]]);
+            }
+        }
+        return (groups, shifts);
     }
-    out.rel = ids
-        .iter()
-        .zip(rel)
-        .map(|(id, r)| (id.clone(), r.unwrap_or(0)))
-        .collect();
-    out
 }
 
 /// Re-anchors the base on recent content and lets it follow the source rate.

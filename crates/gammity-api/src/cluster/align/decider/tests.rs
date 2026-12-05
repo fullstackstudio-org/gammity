@@ -699,6 +699,163 @@ fn repeating_content_is_no_restamp() {
 }
 
 #[test]
+fn a_loop_close_to_the_plans_timestamps_is_no_restamp() {
+    // The pictures repeat every 30 s. The fastest server starts late; the others lag 20 and
+    // 25 s, so its first keyframes are newer than anything they recorded, while the same
+    // pictures 30 s earlier are in their history: one difference fits, 30 s off. That is the
+    // loop (the others have not recorded the moments the pictures belong to), not a hop.
+    let mut fakes = vec![
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 20, 2, 30),
+        Fake::new("n2", 25, 2, 30),
+    ];
+    for f in &mut fakes {
+        f.period = 30;
+    }
+    fakes[0].from = Some(40 * S);
+    let mut d = Decider::new();
+    for s in 0..100 {
+        let present: Vec<Fake> = fakes
+            .iter()
+            .filter(|f| f.from.is_none_or(|from| s * S >= from))
+            .cloned()
+            .collect();
+        for (_, p) in step(&mut d, s * S, &present) {
+            assert_eq!(p.pts_shift, 0, "second {s}: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_still_picture_with_few_keyframes_and_no_known_difference_is_no_match() {
+    // Fewer candidates than the limit, every one of them fits: no match.
+    let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 4, 2, 30)];
+    fakes[1].pts_offset = RESTAMP;
+    for f in &mut fakes {
+        f.still = true;
+    }
+    let mut d = Decider::new();
+    for s in 0..30 {
+        for (_, p) in step(&mut d, s * S, &fakes) {
+            assert_eq!(p.pts_shift, 0, "second {s}: {p:?}");
+            assert_ne!(p.state, AlignState::Aligned, "second {s}: {p:?}");
+        }
+    }
+}
+
+/// A relay changes its offset by `change` ticks (not a whole GOP) after the member was aligned
+/// with offset `start`: it gets the new shift in a new generation, keeps its delay and the
+/// target stays.
+fn small_offset_change(start: i64, change: i64) {
+    let mut fakes = vec![
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 4, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    fakes[1].pts_offset = start;
+    let mut d = Decider::new();
+    let before = steps(&mut d, 0, 60, &fakes);
+    let (target, generation) = d.target(KEY).unwrap();
+    let delay = delay_of(&before["n1"], &fakes[1], 59 * S);
+    assert!(same_pts_shift(before["n1"].pts_shift, -start));
+    fakes[1].pts_offset = start + change;
+    let after = steps(&mut d, 60, 90, &fakes);
+    let (t, g) = d.target(KEY).unwrap();
+    assert!(g > generation);
+    assert!(close(t, target, 1_000), "{t} vs {target}");
+    assert_eq!(after["n1"].state, AlignState::Aligned, "{:?}", after["n1"]);
+    assert!(
+        same_pts_shift(after["n1"].pts_shift, -start - change),
+        "{}",
+        after["n1"].pts_shift
+    );
+    assert!(close(
+        delay_of(&after["n1"], &fakes[1], 89 * S),
+        delay,
+        1_000
+    ));
+    assert_eq!(after["n0"].pts_shift, 0);
+    assert_eq!(after["n2"].pts_shift, 0);
+}
+
+#[test]
+fn a_restamped_relay_that_moves_its_offset_a_little_gets_the_new_shift() {
+    // 1.3 s: a relay with `continuous` timestamps that failed over and back.
+    small_offset_change(RESTAMP, 117_000);
+}
+
+#[test]
+fn a_relay_with_continuous_timestamps_that_moves_off_zero_gets_a_shift() {
+    // The relay started on the source's own timestamps (offset 0) and moved 0.7 s back.
+    small_offset_change(0, -63_000);
+}
+
+#[test]
+fn a_member_whose_links_mostly_contradict_its_group_is_put_apart() {
+    // 0-1 and 1-2 on equal PTS, 0-2 off by 5 s, 2-3 on equal PTS: the 0-2 link contradicts
+    // the others, 2 still agrees with 1 and 3, so only that link is outvoted.
+    let links = |pairs: &[(usize, usize, i64)], n: usize| {
+        let mut l: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
+        for &(i, j, d) in pairs {
+            l[i].push((j, d));
+            l[j].push((i, norm(-d)));
+        }
+        l
+    };
+    let (groups, rel) = group(&links(
+        &[(0, 1, 0), (1, 2, 0), (0, 2, 450_000), (2, 3, 0)],
+        4,
+    ));
+    assert_eq!(groups, vec![vec![0, 1, 2, 3]]);
+    assert!(rel.iter().all(|r| *r == 0), "{rel:?}");
+    // A member linked to two others at a difference neither of them shares with the rest is
+    // put apart, and the others keep their shifts.
+    let (groups, rel) = group(&links(
+        &[
+            (0, 1, 0),
+            (1, 2, 0),
+            (0, 2, 0),
+            (3, 0, 9_000),
+            (3, 1, 18_000),
+            (3, 2, 27_000),
+        ],
+        4,
+    ));
+    assert_eq!(groups, vec![vec![0, 1, 2], vec![3]]);
+    assert_eq!(&rel[..3], &[0, 0, 0]);
+    // A consistent restamp: shifts as the links say.
+    let (groups, rel) = group(&links(&[(0, 1, 1_000), (1, 2, 2_000), (0, 2, 3_000)], 3));
+    assert_eq!(groups, vec![vec![0, 1, 2]]);
+    assert_eq!(rel, vec![0, -1_000, -3_000]);
+}
+
+#[test]
+fn a_member_off_the_timeline_for_a_minute_forgets_its_shift() {
+    let mut fakes = vec![
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 4, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    fakes[1].pts_offset = RESTAMP;
+    let mut d = Decider::new();
+    let before = steps(&mut d, 0, 60, &fakes);
+    assert!(same_pts_shift(before["n1"].pts_shift, -RESTAMP));
+    // Another encode for a while: the old shift stays at first, then goes.
+    let timeline = fakes[1].timeline;
+    fakes[1].timeline = timeline + 9;
+    let soon = steps(&mut d, 60, 90, &fakes);
+    assert_ne!(soon["n1"].state, AlignState::Aligned);
+    assert!(same_pts_shift(soon["n1"].pts_shift, -RESTAMP));
+    let later = steps(&mut d, 90, 140, &fakes);
+    assert_eq!(later["n1"].pts_shift, 0, "{:?}", later["n1"]);
+    // Back on the encode: matched again with its shift.
+    fakes[1].timeline = timeline;
+    let back = steps(&mut d, 140, 180, &fakes);
+    assert_eq!(back["n1"].state, AlignState::Aligned, "{:?}", back["n1"]);
+    assert!(same_pts_shift(back["n1"].pts_shift, -RESTAMP));
+}
+
+#[test]
 fn a_member_that_applies_no_shifts_gets_none() {
     // Two older members on different timestamps: the plan is on those of the first.
     let mut old_hop = Fake::new("n1", 4, 2, 30);

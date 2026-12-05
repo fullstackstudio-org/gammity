@@ -164,40 +164,53 @@ including the controller, radio and scrambled channels align.
 
 ## The same encode with other timestamps
 
-A server may receive the same encode through a hop that **restamps** it: another gammity with `continuous` timestamps,
-a provider's remux, a relay that rebases PTS and PCR. The pictures are the same, but every timestamp is moved by a
-constant. Such a server is aligned too:
+A server may receive the same encode through a hop that **restamps** it: a provider's remux or a relay that rebases
+PTS and PCR, or another gammity with `continuous` timestamps after it failed over between inputs. The pictures are the
+same, but every timestamp is moved by a constant. Such a server is aligned too:
 
 - When no run of keyframes matches with equal PTS, the decider matches on the **digest of the picture data alone**: a
-  run of four consecutive keyframes found in another server's history with the same digests, one lag and one PTS
+  run of eight consecutive keyframes found in another server's history with the same digests, one lag and one PTS
   difference (within two ticks of the 90 kHz clock, taken around the 33-bit wrap, so a hop whose timestamps wrap at
   another moment is no problem).
 - The server then gets a **PTS shift** with its plan (`pts_shift` of the exchange): its buffer adds it to every PTS
   before it places content, so it plays to the same schedule as the others. Nothing changes in its output timestamps.
 - Which timestamps the plan is on is chosen once: the servers that are already on the plan keep their shift, otherwise
   the most servers keep their own timestamps. When the hop restarts with another offset the server is matched again
-  and gets its new shift in a new generation of the plan; the target and every other server's delay stay.
+  and gets its new shift in a new generation of the plan; the target and every other server's delay stay. A server
+  that is off the plan's timestamps for a minute forgets its old shift.
+- When the matches contradict each other (A matches B and B matches C at equal PTS, but A matches C at another
+  difference), the matches most other servers confirm win, then the ones with equal PTS; a contradicting match is left
+  out. A server most of whose matches contradict the others is set apart.
 - A picture that does not change (a test card, black) has the same digest at every keyframe, so any PTS difference
   would fit: that is **no match**, and a restamped server stays `different_source` until the picture moves again. A
   shift found before the picture stood still is kept. With equal PTS a still picture matches as before.
 - Content that **repeats** (a loop, a clip played twice, a test pattern) would match itself a few seconds or minutes
-  off. A PTS difference found this way is therefore only taken when it is at least five minutes away from zero and
-  from the difference the two servers already had; a hop that restamps moves the timestamps by an arbitrary 33-bit
-  value, almost never by less. A hop that moves them by less than five minutes is not recognised (the server stays
-  `different_source`).
+  off. A PTS difference closer than five minutes to zero or to the difference the two servers already had is
+  therefore only taken with **evidence**: the other server recorded the moments those pictures would have at the old
+  difference, and has other pictures there (at least four keyframes, none the same). A loop gives no such evidence (the
+  other server has the same pictures there, or has not recorded those moments yet); a hop does. So a gammity relay with
+  `continuous` timestamps, which starts on the source's own timestamps and moves them by frames to seconds when it fails
+  over, is followed through every failover. A move of less than five minutes is recognised as soon as the other server
+  has recorded the moments in question: at once for a move back, after about as long as the move for a move forward. A
+  larger difference needs no evidence.
 - **Radio and scrambled channels** are matched on their PCR grid, whose digest contains the PCR itself; a restamped
   one stays `different_source`.
 - **Another encode** of the programme has other picture data, so other digests: it stays `different_source`.
 
 Measured in the integration test (three processes on one machine, lags of 0, 4 and 9 s, the middle server behind a hop
 whose timestamps wrap 15 s after it starts): all three aligned 6 s after the last source started, held 11, 7 and 2 s,
-and sent every keyframe after the wrap within 5.5 ms of each other (two runs).
+and sent every keyframe after the wrap within 6.5 ms of each other (three runs). When the hop then moved its
+timestamps by 1.3 s, the server was aligned on a new plan with its new shift 10 s later, with the same target and
+delays.
 
 **Mixed versions.** A server reports in its facts that it applies shifts (`applies_pts_shift`). The decider never
-gives a shift to a server that does not (an older version): the plan may still be on that server's timestamps, with the
-others shifted onto them, but a server that would need a shift itself stays `different_source`, exactly as before. An
-older controller sends no shifts at all, so under it a restamped server stays `different_source` too. The fields are
-additive; nothing else in the exchange changes.
+gives a shift to a server that does not (an older version), and a server that stops reporting it loses its shift: the
+plan may still be on that server's timestamps, with the others shifted onto them, but a server that would need a shift
+itself stays `different_source`, exactly as before. When the plan's timestamps are chosen, servers that can be on the
+plan count first, then servers that keep the shift they have, then servers that keep their own timestamps: an older
+server can pull the plan onto its timestamps, but a plan that is already running is not moved just because more
+servers would then need no shift. An older controller sends no shifts at all, so under it a restamped server stays
+`different_source` too. The fields are additive; nothing else in the exchange changes.
 
 ## States and reasons
 
