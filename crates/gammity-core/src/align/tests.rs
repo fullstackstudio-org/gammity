@@ -2180,3 +2180,41 @@ fn a_budget_smaller_than_every_floor_still_plays_with_the_floors() {
     );
     assert!(!s.out.is_empty());
 }
+
+/// A looping radio source whose content, joined again after an outage and a skip, lands one
+/// frame before where the output left it (the content of frame 553 is that of frame 278, and
+/// frame 279 went out last): the output timestamps fold there, the PCR never goes back.
+#[test]
+fn content_joined_a_frame_back_after_a_skip_folds_the_timestamps() {
+    let sc = Scenario {
+        lag_ms: 2835,
+        floor_s: 3,
+        max_s: 33,
+        plan_ms: Some(27_522),
+        outages: vec![(280, 144)],
+        change: Some((875, 642)),
+        cap_bps: 20_000_000,
+        jitter: vec![
+            2, 29, 18, 0, 9, 18, 29, 28, 16, 10, 29, 14, 8, 7, 12, 2, 21, 16, 1, 6, 28, 20, 24, 1,
+            17, 18, 7, 23, 28, 28, 21, 28, 4, 10, 12, 14, 28, 15, 24, 28,
+        ],
+        lag_change: None,
+        timeline_jump: Some(1338),
+        timeline_back: Some(311),
+        drift_ppm: 215,
+        loop_gops: Some(11),
+        mode: Mode::Audio,
+    };
+    let s = run_scenario(&sc);
+    let frames = s.frames();
+    let at = frames
+        .iter()
+        .position(|&n| n == 279)
+        .expect("frame 279 played");
+    assert_eq!(frames.get(at + 1), Some(&553));
+    for w in pcr_trace(&s.bytes).windows(2) {
+        let step = w[1].2.signed_ticks_since(w[0].2);
+        assert!(step > 0, "PCR went back after frame {:?}", w[0].0);
+    }
+    assert_eq!(cc_errors(&s.bytes), 0);
+}

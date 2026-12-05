@@ -1370,9 +1370,12 @@ impl Playout {
             span
         };
         let out_start = pts_add(out_key, -lead / 300);
+        // Output timestamps that start before the end of the content in front go back, by
+        // however little (content of a looping source joined after a skip can land a frame
+        // before where it left off): passed on unfolded, the PCR would step back.
         let jump = self.tail.is_some_and(|t| {
             let out = super::schedule::pts_ns(pts_diff(out_start, t.out_end));
-            (out - (start - t.due_end)).abs() > JUMP_TOL_NS
+            out < 0 || (out - (start - t.due_end)).abs() > JUMP_TOL_NS
         });
         let piece = Piece {
             due: start,
