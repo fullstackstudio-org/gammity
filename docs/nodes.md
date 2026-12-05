@@ -225,7 +225,7 @@ server** (a neighbor), or as `dvr` of a neighbor in the config.
 | --- | --- | --- |
 | Record: **All**, **A selection**, **None** | `record`: `"all"`, `"none"`, `{ "ids", "categories", "tags" }` | Which channels with a `dvr` section this server records. The page counts them ("records 12 of 40 channels"). |
 | Keep for (days) | `retention_h` (hours) | A ceiling: the lower of this and the channel's own retention. Empty: each channel decides. |
-| Exchange archive data with other servers | `storage_sync` | Off: this server copies nothing from other servers and is no source for them, in either direction. |
+| Exchange archive data with other servers | `storage_sync` | Off: this server copies nothing from other servers and is no source for them, in either direction: the cluster never picks it as a source, and a direct request for its raw archive is refused with `403 storage_sync_off`. A server that wanted to copy from it shows `not_shared` with the reason. |
 | When a recording is not here | `fallback`: `proxy`, `redirect`, `off` | **Fetch it through this server** (`proxy`), **Send the viewer there** (`redirect`), **Nothing** (`off`). Empty: the cluster's setting. |
 
 Below the section the effect is shown: the channels recorded, the oldest recording and the disk used of the declared

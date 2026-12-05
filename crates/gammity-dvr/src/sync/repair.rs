@@ -857,7 +857,7 @@ impl RepairWorker {
             let (state, text) = if p.not_shared {
                 (
                     RepairState::NotShared,
-                    "the upstream does not share the raw archive with this server (share dvr_mirror)"
+                    "the upstream does not give the raw archive to this server (share dvr_mirror missing, or storage_sync is off there)"
                         .to_owned(),
                 )
             } else {
@@ -928,7 +928,7 @@ impl RepairWorker {
                 RepairState::Unavailable
             };
             let text = last_error.unwrap_or_else(|| {
-                "the upstream does not share the raw archive with this server (share dvr_mirror)"
+                "the upstream does not give the raw archive to this server (share dvr_mirror missing, or storage_sync is off there)"
                     .to_owned()
             });
             warn!(archive = %self.reader.name(), "DVR repair: {text}");

@@ -489,7 +489,7 @@ impl MirrorWorker {
             if not_shared {
                 s.state = MirrorState::NotShared;
                 s.last_error = Some(
-                    "the upstream does not share the raw archive with this server (share dvr_mirror)"
+                    "the upstream does not give the raw archive to this server (share dvr_mirror missing, or storage_sync is off there)"
                         .to_owned(),
                 );
             } else {

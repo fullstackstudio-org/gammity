@@ -221,6 +221,50 @@ fn recording(dvr: &Value) -> Value {
         "outputs": [{ "type": "http_ts", "id": "ts" }], "dvr": dvr }] })
 }
 
+/// A node with `storage_sync: false` is no source for a mirror: n1 copies nothing from n0 and
+/// its status says why (`not_shared`) instead of retrying in the dark.
+#[test]
+fn a_mirror_of_a_node_with_storage_sync_off_copies_nothing_and_says_why() {
+    let mut o = options(
+        vec![
+            (0, recording(&json!({ "retention_h": 1, "segment_s": 1 }))),
+            (
+                1,
+                json!({ "streams": [{ "id": "cam",
+                    "inputs": [{ "type": "gammity", "id": "g", "from": ["n0"] }],
+                    "outputs": [{ "type": "http_ts", "id": "ts" }],
+                    "dvr": { "retention_h": 1, "segment_s": 1,
+                             "sync": { "from": ["n0"], "mode": "mirror" } } }] }),
+            ),
+        ],
+        false,
+    );
+    o.node_extra = vec![(0, json!({ "dvr": { "storage_sync": false } }))];
+    let c = TestCluster::start("dvr-mirror-sync-off", 3, &o);
+    let dir1 = archive_dir(&c, 1);
+    // n0 has recorded a few extents (and is not a source for n1).
+    wait_or_dump(&c, "n0 records for 20 s", Duration::from_secs(90), |c| {
+        dvr_info(c, 0)["seconds"].as_f64().unwrap_or(0.0) > 20.0
+    });
+    wait_or_dump(
+        &c,
+        "n1 says why it copies nothing",
+        Duration::from_secs(60),
+        |c| {
+            let sync = &dvr_info(c, 1)["sync"];
+            sync["state"] == "not_shared"
+                && sync["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("storage_sync"))
+        },
+    );
+    assert!(
+        extents(&dir1).values().all(|(sealed, _)| !sealed),
+        "n1 copied sealed extents of a node with storage_sync off: {:?}",
+        extents(&dir1)
+    );
+}
+
 #[test]
 fn a_mirror_node_keeps_a_byte_identical_copy_and_a_third_node_shows_the_state() {
     let mut c = TestCluster::start(

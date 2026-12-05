@@ -17,7 +17,9 @@
 //! queue, so a mirror cannot slow a recording. Every answer is signed like a stream (the
 //! route policy of `/dvr/`). Order of checks: the peer and the stream (outside the grant: the
 //! same 404 as an unknown stream), the stream records (`no_dvr`: a relaying stream has no raw
-//! archive to give), the share (`not_shared`), then the request.
+//! archive to give), the share (`not_shared`), this node's own `storage_sync` (`storage_sync_off`:
+//! a node that exchanges no archive data is no source for anyone, whatever the grant says),
+//! then the request.
 
 // The checks answer the refusal itself, as the other link routes do.
 #![allow(clippy::result_large_err)]
@@ -64,6 +66,17 @@ pub(crate) fn admit(config: &Config, peer: &str, id: &str) -> Result<(), Respons
             StatusCode::FORBIDDEN,
             "not_shared",
             "the raw archive of this stream is not shared with you",
+        ));
+    }
+    // `dvr.storage_sync: false` of this node works in both directions (docs/nodes.md): the
+    // cluster never picks it as a source, and a direct request is refused the same way.
+    if let Some(cluster) = &config.cluster
+        && !cluster.syncs_storage(&cluster.id)
+    {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "storage_sync_off",
+            "this server exchanges no archive data with other servers (storage_sync is off)",
         ));
     }
     Ok(())
@@ -382,6 +395,33 @@ mod tests {
         );
         assert_eq!(status(admit(&c, "n0", "rec")), 404, "never itself");
         assert_eq!(status(admit(&c, "stranger", "rec")), 404);
+    }
+
+    #[test]
+    fn a_node_with_storage_sync_off_is_no_source() {
+        let make = |dvr: &str| -> Config {
+            serde_json::from_str(&format!(
+                r#"{{ "version": 1,
+                 "http": {{ "listeners": [{{ "bind": "127.0.0.1:8000" }},
+                                          {{ "bind": "127.0.0.1:9000", "roles": ["cluster"] }}] }},
+                 "cluster": {{ "id": "n0", "secret": "cluster-secret-0123456789abcdef-0123",
+                     "allow_plaintext": true,
+                     "nodes": [ {{ "id": "n0", "url": "http://127.0.0.1:9001"{dvr} }},
+                                {{ "id": "n1", "url": "http://127.0.0.1:9002" }} ] }},
+                 "streams": [ {{ "id": "rec", "inputs": [], "dvr": {{ "retention_h": 1 }} }} ] }}"#
+            ))
+            .unwrap()
+        };
+        let on = make("");
+        assert_eq!(status(admit(&on, "n1", "rec")), 200);
+        let on = make(r#", "dvr": { "storage_sync": true }"#);
+        assert_eq!(status(admit(&on, "n1", "rec")), 200);
+        let off = make(r#", "dvr": { "storage_sync": false }"#);
+        let refused = admit(&off, "n1", "rec").unwrap_err();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        // An unknown stream or peer still answers 404 first: nothing leaks.
+        assert_eq!(status(admit(&off, "stranger", "rec")), 404);
+        assert_eq!(status(admit(&off, "n1", "nope")), 404);
     }
 
     #[test]

@@ -118,7 +118,8 @@ pub struct ExtentList {
 /// Why an [`ExtentSource`] could not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
-    /// The publisher does not share its raw archive with us (share `dvr_mirror`).
+    /// The publisher gives us no raw archive: the share `dvr_mirror` is missing, or the
+    /// publisher has `storage_sync` off (both answer 403).
     NotShared,
     /// The extent (or the archive) does not exist (any more).
     NotFound,
@@ -131,7 +132,7 @@ pub enum SourceError {
 impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotShared => f.write_str("the raw archive is not shared with this server"),
+            Self::NotShared => f.write_str("the raw archive is not given to this server (share dvr_mirror, or storage_sync is off there)"),
             Self::NotFound => f.write_str("not found"),
             Self::Busy => f.write_str("the upstream is busy"),
             Self::Unavailable(t) => f.write_str(t),

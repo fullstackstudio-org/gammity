@@ -218,7 +218,18 @@ impl ProviderSource for LinkProviders {
                 .and_then(|s| s.dvr.as_ref())
                 .and_then(|d| d.retention_h)
                 .map_or(0, |h| to.saturating_sub(u64::from(h) * 3_600_000));
+            // The ranking leaves out nodes with `storage_sync: false`: say so in the status
+            // (`not_shared`) instead of "no upstream offers this archive".
+            let asked = candidates.clone();
             candidates = cluster.order_dvr_sources(&self.stream, candidates, from, to);
+            if asked.iter().any(|(id, _)| {
+                !candidates.iter().any(|(c, _)| c == id)
+                    && config.cluster.as_ref().is_some_and(|c| {
+                        c.id != *id && c.node(id).is_some() && !c.syncs_storage(id)
+                    })
+            }) {
+                out.not_shared = true;
+            }
         }
         for (upstream, at) in candidates {
             let Some(up) = self.state.upstream(&upstream) else {
