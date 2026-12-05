@@ -24,9 +24,12 @@
 //!   [`ConfigEvent::Changed`] a reload sends (with [`ChangeSource::Api`]). The store remembers
 //!   the hash of its own write so the watcher event it causes is ignored. When writing fails
 //!   nothing changes: the running config and the old file stay as they were.
-//! - After every swap (mutation, reload) and at start the store saves the file bytes as a
-//!   version ([`crate::history`], AD-42). That never fails or delays the change: an error is
-//!   a log line.
+//! - With every swap (mutation, reload) and at start the store saves the file bytes as a
+//!   version ([`crate::history`], AD-42), *before* the new config becomes visible, so a reader
+//!   that sees a revision (`GET /config`, a hook, the audit, the cluster sync) finds its
+//!   version in the history. Saving never fails or refuses the change: the file is already
+//!   written (mutation) or edited (reload) at that point, so an error is a log line and the
+//!   running config still follows the file; that revision then simply has no version.
 //! - Besides the file config the store holds the *effective* config
 //!   ([`ConfigStore::effective`], [`crate::effective`]): the file config merged with an overlay
 //!   of derived config that the gammity link (and later the cluster) sets with
@@ -404,6 +407,26 @@ struct Inner {
     overlay_changes: watch::Sender<u64>,
     /// See [`ConfigStore::set_extra_check`].
     extra: ExtraChecks,
+    /// Test-only observer, called right after a new snapshot became visible.
+    #[cfg(test)]
+    on_publish: PublishProbe,
+}
+
+/// Called with the store right after [`ConfigStore::publish`] made a new snapshot visible.
+#[cfg(test)]
+type PublishFn = dyn Fn(&ConfigStore) + Send + Sync;
+
+#[cfg(test)]
+#[derive(Default)]
+struct PublishProbe(std::sync::OnceLock<Box<PublishFn>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for PublishProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishProbe")
+            .field("installed", &self.0.get().is_some())
+            .finish()
+    }
 }
 
 /// A check of a new config that needs more than the config itself (files it names), run on
@@ -463,6 +486,8 @@ impl ConfigStore {
                 overlay: Mutex::new(Arc::new(Overlay::default())),
                 overlay_changes: watch::channel(0).0,
                 extra: ExtraChecks(std::sync::OnceLock::new()),
+                #[cfg(test)]
+                on_publish: PublishProbe::default(),
                 path,
                 current: ArcSwap::from_pointee(snapshot),
                 status: ArcSwap::from_pointee(ConfigStatus::Valid),
@@ -498,8 +523,9 @@ impl ConfigStore {
         ConfigHistory::for_config(&self.config(), &self.inner.path)
     }
 
-    /// Saves `bytes` as a version according to `settings.config_history`. Never fails: a
-    /// problem is logged and the change that caused the version stays.
+    /// Saves `bytes` as a version according to `settings.config_history`. Called before the
+    /// config it belongs to is published. Never fails: a problem is logged and the change that
+    /// caused the version still goes ahead (the file holds it already), without a version.
     fn save_version(&self, config: &Config, bytes: &[u8], revision: &Revision, new: NewVersion) {
         let keep = config.settings.config_history.keep;
         if keep == 0 {
@@ -512,6 +538,17 @@ impl ConfigStore {
                 revision = %revision,
                 "cannot save the config version: {e}"
             );
+        }
+    }
+
+    /// Makes `snapshot` the running config for every reader. Callers save its version
+    /// ([`ConfigStore::save_version`]) first, so a reader that sees the new revision can find
+    /// it in the history.
+    fn publish(&self, snapshot: ConfigSnapshot) {
+        self.inner.current.store(Arc::new(snapshot));
+        #[cfg(test)]
+        if let Some(probe) = self.inner.on_publish.0.get() {
+            probe(self);
         }
     }
 
@@ -754,21 +791,8 @@ impl ConfigStore {
             tracing::warn!(revision = %revision, "config: {w}");
         }
         let config = Arc::new(loaded.config);
-        self.inner.current.store(Arc::new(ConfigSnapshot {
-            config: Arc::clone(&config),
-            revision: revision.clone(),
-            warnings: loaded.warnings.into(),
-            document: Arc::new(document),
-            rewritten: None,
-        }));
-        self.refresh_effective();
-        self.inner.status.store(Arc::new(ConfigStatus::Valid));
-        tracing::info!(
-            revision = %revision,
-            changed_streams = diff.changed_streams().count(),
-            changed_sections = diff.sections.len(),
-            "config reloaded"
-        );
+        // The version first, then the swap: a reader that sees the new revision finds it in
+        // the history (see `publish`).
         self.save_version(
             &config,
             &bytes,
@@ -779,6 +803,21 @@ impl ConfigStore {
                 summary: Some(VersionSummary::of(&diff)),
                 shared: None,
             },
+        );
+        self.publish(ConfigSnapshot {
+            config: Arc::clone(&config),
+            revision: revision.clone(),
+            warnings: loaded.warnings.into(),
+            document: Arc::new(document),
+            rewritten: None,
+        });
+        self.refresh_effective();
+        self.inner.status.store(Arc::new(ConfigStatus::Valid));
+        tracing::info!(
+            revision = %revision,
+            changed_streams = diff.changed_streams().count(),
+            changed_sections = diff.sections.len(),
+            "config reloaded"
         );
         let _ = self.inner.events.send(ConfigEvent::Changed {
             revision: revision.clone(),
@@ -828,8 +867,10 @@ impl ConfigStore {
     ///    `<name>.conflict-<unix ms>` with an error in the log. When the document did not
     ///    change, or its text equals the file on disk byte for byte, nothing is written and the running
     ///    revision is returned;
-    /// 6. the store records the new hash as its own write, swaps the config and sends
-    ///    [`ConfigEvent::Changed`] with the diff and [`ChangeSource::Api`].
+    /// 6. the store records the new hash as its own write, saves the new version
+    ///    ([`crate::history`]), then swaps the config and sends [`ConfigEvent::Changed`] with
+    ///    the diff and [`ChangeSource::Api`]. A version that cannot be saved is logged and does
+    ///    not stop the swap: the file holds the change already.
     ///
     /// Any error leaves the running config and the file unchanged.
     pub fn apply_mutation<F>(&self, if_match: &str, mutate: F) -> Result<Revision, MutationError>
@@ -967,21 +1008,9 @@ impl ConfigStore {
         state.last_seen = Some(revision.clone());
         let diff = Arc::new(diff::diff(&current.config, &loaded.config));
         let after = Arc::new(loaded.config);
-        self.inner.current.store(Arc::new(ConfigSnapshot {
-            config: Arc::clone(&after),
-            revision: revision.clone(),
-            warnings: written.warnings.into(),
-            document: Arc::new(written.document),
-            rewritten: written.rewritten.clone().map(Arc::from),
-        }));
-        self.refresh_effective();
-        self.inner.status.store(Arc::new(ConfigStatus::Valid));
-        tracing::info!(
-            revision = %revision,
-            changed_streams = diff.changed_streams().count(),
-            changed_sections = diff.sections.len(),
-            "config changed through the API and written back"
-        );
+        // The version first, then the swap: a reader that sees the new revision finds it in
+        // the history (see `publish`). The file is already written, so a version that cannot
+        // be saved does not hold the change back: the running config follows the file.
         self.save_version(
             &after,
             written.text.as_bytes(),
@@ -992,6 +1021,21 @@ impl ConfigStore {
                 summary: Some(VersionSummary::of(&diff)),
                 shared: meta.shared.get(),
             },
+        );
+        self.publish(ConfigSnapshot {
+            config: Arc::clone(&after),
+            revision: revision.clone(),
+            warnings: written.warnings.into(),
+            document: Arc::new(written.document),
+            rewritten: written.rewritten.clone().map(Arc::from),
+        });
+        self.refresh_effective();
+        self.inner.status.store(Arc::new(ConfigStatus::Valid));
+        tracing::info!(
+            revision = %revision,
+            changed_streams = diff.changed_streams().count(),
+            changed_sections = diff.sections.len(),
+            "config changed through the API and written back"
         );
         let _ = self.inner.events.send(ConfigEvent::Changed {
             revision: revision.clone(),
@@ -1478,6 +1522,82 @@ mod tests {
             store.apply_mutation(rev.short(), rename_a),
             Err(MutationError::Conflict { current }) if current == new
         ));
+    }
+
+    /// A reader that sees a new config (API `GET /config`, a hook, the audit, the cluster
+    /// sync) must find its version in the history (`GET /config/history`): the version is
+    /// saved before the config becomes visible, for mutations and reloads alike.
+    #[test]
+    fn a_new_config_is_visible_only_after_its_version_is_saved() {
+        let dir = TempDir::new("publish-order");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let seen = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+        let record = Arc::clone(&seen);
+        store
+            .inner
+            .on_publish
+            .0
+            .set(Box::new(move |s: &ConfigStore| {
+                let revision = s.revision();
+                let found = s
+                    .history()
+                    .find(revision.as_str())
+                    .expect("history")
+                    .is_some();
+                record
+                    .lock()
+                    .expect("probe")
+                    .push((revision.short().to_owned(), found));
+            }))
+            .unwrap_or_else(|_| panic!("probe set twice"));
+
+        let mutated = store
+            .apply_mutation(store.revision().short(), rename_a)
+            .expect("mutation");
+        std::fs::write(dir.file(), TWO).expect("write");
+        let ReloadOutcome::Changed {
+            revision: reloaded, ..
+        } = store.reload()
+        else {
+            panic!("expected a reload");
+        };
+
+        let seen = seen.lock().expect("probe").clone();
+        assert_eq!(
+            seen,
+            vec![
+                (mutated.short().to_owned(), true),
+                (reloaded.short().to_owned(), true),
+            ],
+            "every published revision must already have its version"
+        );
+    }
+
+    /// A version that cannot be saved does not hold a change back: the file is written, so
+    /// the running config follows it (the revision just has no version).
+    #[test]
+    fn a_version_that_cannot_be_saved_still_applies_the_change() {
+        let dir = TempDir::new("history-fails");
+        // `data_dir` is a regular file, so the history directory below it cannot be created.
+        let blocker = dir.0.join("not-a-dir");
+        std::fs::write(&blocker, b"").expect("blocker");
+        let text = ONE.replacen(
+            "\"version\": 1",
+            &format!(
+                "\"version\": 1, \"settings\": {{ \"data_dir\": {} }}",
+                serde_json::to_string(&blocker.display().to_string()).expect("json")
+            ),
+            1,
+        );
+        std::fs::write(dir.file(), text).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let new = store
+            .apply_mutation(store.revision().short(), rename_a)
+            .expect("mutation");
+        assert_eq!(store.revision(), new);
+        assert_eq!(Revision::of(&std::fs::read(dir.file()).expect("read")), new);
+        assert!(store.history().list().is_err());
     }
 
     #[test]
