@@ -691,7 +691,12 @@ async fn a_test_of_an_output_hook_names_the_host_and_the_fields_never_a_value() 
         .get("out_ok")
         .cloned()
         .unwrap_or_default();
-    assert_eq!(seen.last().unwrap()["stream"], "sample");
+    // Requests of the earlier test (stream `s`) may still be recorded after this one, so look
+    // for the sample's request instead of taking the last.
+    assert!(
+        seen.iter().any(|r| r["stream"] == "sample"),
+        "no request for the sample stream: {seen:?}"
+    );
 
     // "No opinion" keeps the configured address; a refused answer shows the rule only.
     let d = data(
