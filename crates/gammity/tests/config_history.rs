@@ -449,8 +449,10 @@ async fn a_file_edit_is_a_version_too() {
     let mut v: Value = serde_json::from_str(&text).unwrap();
     v["streams"][0]["name"] = json!("Edited by hand");
     std::fs::write(&s.path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    // The version is saved just before the reloaded config becomes current, so wait for both.
     s.wait_until("the version of the file edit", async |s| {
-        versions(s, &t).await.len() == 2
+        let list = versions(s, &t).await;
+        list.len() == 2 && list[0]["current"] == true
     })
     .await;
     let list = versions(&s, &t).await;
