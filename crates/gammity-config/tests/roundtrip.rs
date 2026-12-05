@@ -156,7 +156,7 @@ fn explicit_defaults_normalize_to_the_same_bytes() {
     verbose["streams"][0]["inputs"][0]["rtp"] = json!("auto");
     verbose["streams"][0]["inputs"][0]["enabled"] = json!(true);
     verbose["streams"][0]["processing"] =
-        json!({ "pid_layout": "preserve", "psi": { "mode": "regenerate" } });
+        json!({ "pid_layout": "preserve", "psi": { "mode": "auto" } });
     verbose["http"]["listeners"][0]["roles"] = json!(["api", "ui", "play"]);
     let verbose = load_str(&verbose.to_string()).unwrap().config;
 

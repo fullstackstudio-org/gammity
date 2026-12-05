@@ -7,6 +7,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `dvb` input without `pnr` carried only the first program, not the whole transponder** ([docs](docs/dvb.md#a-whole-transponder-as-one-stream)). The docs promised the whole multiplex, but the rebuilt PSI described one program; only `processing.psi.mode: "passthrough"` gave everything. `psi.mode` has a new default, `auto`: a stream whose enabled inputs are all `dvb` inputs without `pnr` (and without their own `descramble`) and that needs no rebuilt tables (no `epg`, `transcode`, `scramble`, and `processing` holds nothing but `drop_pids`) now passes the PSI through. Mixed input kinds keep the rebuilt tables, as does an explicit `"regenerate"`. The config check warns about a `dvb` input without `pnr` on a stream that rebuilds its PSI. This changes what such a stream sends (listed under changed defaults for `streams[].processing.psi.mode`; write `"regenerate"` to keep the first program only).
+
 ## [0.8.3] - 2026-12-05
 
 Cluster alignment: the same channel at the same moment on every server (also radio, scrambled channels, input

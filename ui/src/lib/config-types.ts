@@ -5629,7 +5629,10 @@ export interface Psi {
    * setting is then ignored. */
   eit?: PassDrop | null;
   /** Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the
-   * input through unchanged. Most settings on this tab need them rebuilt. */
+   * input through unchanged. Most settings on this tab need them rebuilt. `auto` rebuilds
+   * them, except for a stream that takes a whole transponder from a `dvb` input without a
+   * program number (see docs/dvb.md): that one passes them through, so every program
+   * reaches the output. */
   mode?: PsiMode;
   /** Pass the network table (NIT) of the input on, or remove it. Default: removed. */
   nit?: PassDrop;
@@ -5651,7 +5654,7 @@ export interface Psi {
 }
 
 /** Whether PSI is rebuilt or passed through. */
-export type PsiMode = "regenerate" | "passthrough";
+export type PsiMode = "auto" | "regenerate" | "passthrough";
 
 /** `pssh` data per system (base64). */
 export interface PsshData {

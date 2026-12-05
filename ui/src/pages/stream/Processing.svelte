@@ -82,7 +82,7 @@
   const transcoded = $derived(
     ((s.draft?.inputs ?? []) as { type?: string; transcoder?: string }[]).filter((i) => i?.type === 'transcode' && i.transcoder).map((i) => i.transcoder as string),
   );
-  const regenerate = $derived((p?.psi?.mode ?? 'regenerate') === 'regenerate');
+  const regenerate = $derived((p?.psi?.mode ?? 'auto') !== 'passthrough');
 
   // Ad markers: on means "operators may insert cues on this stream" (`scte35.insert`).
   const inserting = $derived(p?.scte35?.insert === true);

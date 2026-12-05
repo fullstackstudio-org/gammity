@@ -1835,3 +1835,27 @@ fn custom_tables_go_out_at_their_interval_and_replace_the_generated_sdt() {
         "a table on an elementary stream PID is held back"
     );
 }
+
+/// What `processing.psi.mode: auto` resolves to for a whole-transponder `dvb` input: the PSI is
+/// passed through, so every program of the multi-program stream reaches the output, where the
+/// default rebuilt tables carry the first one only.
+#[test]
+fn passthrough_carries_every_program_of_an_mpts_and_regenerate_only_the_first() {
+    let data = fixture("mpts_3programs.ts");
+    let input_pids: std::collections::BTreeSet<u16> = packets(&data)
+        .iter()
+        .map(|p| TsPacket::new(p).pid())
+        .filter(|&pid| pid != 0x1FFF)
+        .collect();
+    let passed = process(
+        ProcessingSpec {
+            psi_mode: PsiMode::Passthrough,
+            ..ProcessingSpec::default()
+        },
+        &data,
+        7,
+    );
+    assert!(passed.pids().is_superset(&input_pids));
+    let rebuilt = process(ProcessingSpec::default(), &data, 7);
+    assert!(rebuilt.pids().len() < input_pids.len());
+}

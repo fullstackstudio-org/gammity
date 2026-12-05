@@ -65,6 +65,14 @@ pub const CHANGED_DEFAULTS: &[ChangedDefault] = &[
         effect: "The GeoIP database is no longer downloaded on the first start, and sessions have no country until you turn it on (`settings.geoip.enabled`). To keep the old behaviour write `\"geoip\": {\"enabled\": true}` under `settings`.",
         needs_section: false,
     },
+    ChangedDefault {
+        path: "streams[].processing.psi.mode",
+        from: "\"regenerate\"",
+        to: "\"auto\"",
+        since: "0.8.4",
+        effect: "A stream whose inputs are all dvb inputs without pnr (the whole transponder) and that needs no rebuilt tables now passes the PSI through, so its output carries every program of the transponder instead of only the first. Write \"regenerate\" to keep the first program only.",
+        needs_section: false,
+    },
 ];
 
 /// A config that leaves out a setting whose default changed.
@@ -205,7 +213,10 @@ mod tests {
     fn a_missing_section_leaves_its_settings_out() {
         assert_eq!(
             findings(&json!({})).len(),
-            CHANGED_DEFAULTS.iter().filter(|c| !c.needs_section).count()
+            CHANGED_DEFAULTS
+                .iter()
+                .filter(|c| !c.needs_section && !c.path.contains("[]"))
+                .count()
         );
     }
 

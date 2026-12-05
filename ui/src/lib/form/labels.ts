@@ -590,7 +590,7 @@ export const itemNoun = (path: string): string | undefined => ITEM_NOUNS[plainPa
 /** Option labels of enum settings by path: the stored value stays, the person reads words. */
 export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'link.srt': { auto: 'Automatic port', outputs: 'SRT output', off: 'Off' },
-  'processing.psi.mode': { regenerate: 'Rebuild for this stream', passthrough: 'Pass through from the input' },
+  'processing.psi.mode': { auto: 'Automatic', regenerate: 'Rebuild for this stream', passthrough: 'Pass through from the input' },
   'processing.psi.nit': { pass: 'Pass on', drop: 'Remove' },
   'processing.psi.eit': { pass: 'Pass on', drop: 'Remove' },
   'processing.psi.cat': { pass: 'Pass on', drop: 'Remove' },

@@ -294,8 +294,8 @@ fn fixed_epg(config: &Config, stream: &Stream, epg: &StreamEpg) -> FixedEpg {
         // The EIT is only generated when PSI is regenerated (otherwise the input's passes).
         eit_configured: epg.generates_eit()
             && (r.present_following || r.schedule)
-            && stream.processing.psi.mode == PsiMode::Regenerate,
-        tot_configured: stream.processing.psi.mode == PsiMode::Regenerate
+            && stream.processing.psi.mode != PsiMode::Passthrough,
+        tot_configured: stream.processing.psi.mode != PsiMode::Passthrough
             && stream.processing.psi.tdt == TdtMode::Generate,
     }
 }

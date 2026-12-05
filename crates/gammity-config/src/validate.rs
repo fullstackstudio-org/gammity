@@ -1297,6 +1297,16 @@ impl Validator {
             }
         }
 
+        if s.enabled && s.whole_transponder_rebuilt() {
+            self.warn(
+                &format!("{base}.processing.psi.mode"),
+                "a dvb input without pnr is the whole transponder, but this stream rebuilds its PSI \
+                 (psi.mode \"regenerate\", or other settings need it), so the output carries only \
+                 the first program: set pnr on the input, or use psi.mode \"passthrough\" without \
+                 those settings",
+            );
+        }
+
         if let Some(t) = s.backup.down_after_s {
             self.min(&format!("{base}.backup.down_after_s"), t, 1);
         }

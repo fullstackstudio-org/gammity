@@ -291,7 +291,9 @@ impl Validator {
                             format!("stream {:?} is disabled: the service will wait", s.stream),
                         );
                     }
-                    if st.processing.psi.mode == PsiMode::Passthrough && s.pnr.is_none() {
+                    if (st.processing.psi.mode == PsiMode::Passthrough || st.auto_psi_passthrough())
+                        && s.pnr.is_none()
+                    {
                         self.warn(
                             &format!("{sbase}.pnr"),
                             format!(

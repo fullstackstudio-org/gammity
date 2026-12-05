@@ -10,7 +10,8 @@ Everything is configured in the config file or in the dashboard (Adapters); the 
 - An **adapter** (`adapters[]` in the config) owns one frontend. It stays tuned to one transponder, with or without
   streams, so its signal, its service list and its events are always there.
 - A stream reads from an adapter with a `dvb` input: `{ "type": "dvb", "adapter": "a1", "pnr": 101 }`. Without
-  `pnr` the input is the whole transponder (an MPTS). All streams on one adapter share one source, so the card
+  `pnr` the input is the whole transponder (an MPTS) and the stream passes the PSI through, so its output carries
+  every program (see [A whole transponder as one stream](#a-whole-transponder-as-one-stream)). All streams on one adapter share one source, so the card
   delivers each packet once, however many streams use it.
 - The adapter opens **hardware PID filters** for what its streams need (PAT, CAT, NIT, SDT, TDT and the PMTs, plus the
   elementary streams of the selected programs, plus anything an EIT source wants). When the card has too few
@@ -161,6 +162,21 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 
 `examples/dvb.json` has all three adapters and two streams. An input can also carry `descramble` (see
 [cas.md](cas.md)), and an adapter can have a default `descramble` for its inputs.
+
+### A whole transponder as one stream
+
+A `dvb` input without `pnr` (the stream `whole-transponder` above) takes every program of the transponder. With the
+default `processing.psi.mode` (`auto`) such a stream passes PAT, PMT, SDT and the other tables through unchanged, so
+the output is the whole multiplex. Rebuilt tables describe one program, so the output would carry only the first.
+
+`auto` passes the PSI through only when **every enabled input** of the stream is a `dvb` input without `pnr` (and
+without its own `descramble`) and nothing else on the stream needs rebuilt tables: no `epg`, `transcode` or
+`scramble`, and `processing` holds nothing but `drop_pids`. A stream with another kind of input next to the `dvb`
+input (a backup over UDP, say) keeps the rebuilt tables, so a failover never changes what the tables describe.
+`psi.mode: "passthrough"` forces the passthrough, `"regenerate"` forces the rebuilt tables (the first program only).
+
+The config check warns on a `dvb` input without `pnr` whose stream rebuilds its PSI: set `pnr` to pick the program, or
+drop the settings that need the rebuilt tables.
 
 ### Adapter settings
 

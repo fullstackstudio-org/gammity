@@ -122,6 +122,47 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// True when `processing.psi.mode` is `auto` and this stream is a whole-transponder relay:
+    /// every enabled input is a `dvb` input without `pnr` (and without its own `descramble`),
+    /// and nothing needs rebuilt tables (no `epg`, `transcode`, `scramble`, and `processing`
+    /// holds nothing but `drop_pids`). Such a stream passes the PSI through, so the output
+    /// carries all programs of the transponder instead of only the first.
+    ///
+    /// Mixed input kinds never qualify: a failover from a transponder to a single program
+    /// needs one consistent set of tables. The adapter-level or global `descramble` default
+    /// is not visible here; the caller must also check it.
+    #[must_use]
+    pub fn auto_psi_passthrough(&self) -> bool {
+        if self.processing.psi.mode != PsiMode::Auto
+            || self.epg.is_some()
+            || self.transcode.is_some()
+            || self.scramble.is_some()
+        {
+            return false;
+        }
+        let mut plain = self.processing.clone();
+        plain.drop_pids.clear();
+        if plain != Processing::default() {
+            return false;
+        }
+        let mut enabled = self.inputs.iter().filter(|i| i.enabled()).peekable();
+        enabled.peek().is_some()
+            && enabled
+                .all(|i| matches!(i, Input::Dvb(d) if d.pnr.is_none() && d.descramble.is_none()))
+    }
+
+    /// True when an enabled `dvb` input takes the whole transponder (no `pnr`) while the stream
+    /// rebuilds its PSI: the output then carries only the first program.
+    #[must_use]
+    pub fn whole_transponder_rebuilt(&self) -> bool {
+        self.processing.psi.mode != PsiMode::Passthrough
+            && !self.auto_psi_passthrough()
+            && self
+                .inputs
+                .iter()
+                .any(|i| i.enabled() && matches!(i, Input::Dvb(d) if d.pnr.is_none()))
+    }
+
     /// The `transcode` section when it is enabled (the stream is transcoded inline).
     #[must_use]
     pub fn inline_transcode(&self) -> Option<&super::StreamTranscode> {
@@ -478,8 +519,12 @@ pub fn default_no_data_after_ms(kind: &str) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PsiMode {
-    /// Rebuild PAT, PMT and SDT.
+    /// Decide per stream: pass the tables through when every enabled input is a `dvb` input
+    /// without `pnr` (the whole transponder) and nothing else on the stream needs rebuilt
+    /// tables; rebuild them otherwise.
     #[default]
+    Auto,
+    /// Rebuild PAT, PMT and SDT.
     Regenerate,
     /// Pass the program tables of the input through unchanged; only the PID removal applies.
     Passthrough,
@@ -577,7 +622,10 @@ pub fn parse_fixed_offset(s: &str) -> Option<i32> {
 #[serde(deny_unknown_fields, default)]
 pub struct Psi {
     /// Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the
-    /// input through unchanged. Most settings on this tab need them rebuilt.
+    /// input through unchanged. Most settings on this tab need them rebuilt. `auto` rebuilds
+    /// them, except for a stream that takes a whole transponder from a `dvb` input without a
+    /// program number (see docs/dvb.md): that one passes them through, so every program
+    /// reaches the output.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PsiMode>)]
     pub mode: PsiMode,

@@ -16730,8 +16730,8 @@
         },
         "mode": {
           "$ref": "#/$defs/PsiMode",
-          "default": "regenerate",
-          "description": "Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the\ninput through unchanged. Most settings on this tab need them rebuilt."
+          "default": "auto",
+          "description": "Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the\ninput through unchanged. Most settings on this tab need them rebuilt. `auto` rebuilds\nthem, except for a stream that takes a whole transponder from a `dvb` input without a\nprogram number (see docs/dvb.md): that one passes them through, so every program\nreaches the output."
         },
         "nit": {
           "$ref": "#/$defs/PassDrop",
@@ -16784,6 +16784,11 @@
     "PsiMode": {
       "description": "Whether PSI is rebuilt or passed through.",
       "oneOf": [
+        {
+          "const": "auto",
+          "description": "Decide per stream: pass the tables through when every enabled input is a `dvb` input\nwithout `pnr` (the whole transponder) and nothing else on the stream needs rebuilt\ntables; rebuild them otherwise.",
+          "type": "string"
+        },
         {
           "const": "regenerate",
           "description": "Rebuild PAT, PMT and SDT.",

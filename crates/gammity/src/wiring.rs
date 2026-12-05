@@ -789,6 +789,11 @@ pub fn build_stream(
         &mut warnings,
     );
     let descrambles = descramble.iter().any(Option::is_some);
+    // A whole-transponder relay (`dvb` input without `pnr`, `psi.mode` left on auto) passes the
+    // PSI through, so all programs reach the output, as docs/dvb.md promises.
+    if stream.auto_psi_passthrough() && !descrambles {
+        processing.psi_mode = PsiMode::Passthrough;
+    }
     processing.ca_select = ca_select;
     // A stream that scrambles itself never forwards CA data of its input: its own CA
     // descriptors, ECMs and CAT replace them.
@@ -1130,7 +1135,7 @@ pub fn processing_spec(
 
     ProcessingSpec {
         psi_mode: match p.psi.mode {
-            ConfigPsiMode::Regenerate => PsiMode::Regenerate,
+            ConfigPsiMode::Auto | ConfigPsiMode::Regenerate => PsiMode::Regenerate,
             ConfigPsiMode::Passthrough => PsiMode::Passthrough,
         },
         pnr,

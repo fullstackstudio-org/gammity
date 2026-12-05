@@ -176,7 +176,7 @@ pub struct EitGenerators {
 pub fn generates_eit(stream: &Stream) -> bool {
     stream.epg.as_ref().is_some_and(StreamEpg::generates_eit)
         && stream.enabled
-        && stream.processing.psi.mode == PsiMode::Regenerate
+        && stream.processing.psi.mode != PsiMode::Passthrough
 }
 
 /// What the generator of `stream` follows, if the stream generates EIT.

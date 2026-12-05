@@ -132,7 +132,7 @@ How it works:
 - Continuity downstream: continuity counters continue across source switches, skipped GOPs,
   reconnects and HLS discontinuities; a jump of the source clock is folded so PCR, PTS and DTS
   continue without a step and the PCR never goes backwards. PSI versions stay stable with the
-  default `processing.psi.mode: regenerate`.
+  default `processing.psi.mode` (`auto`, which rebuilds the tables for a stable input).
 
 **Memory.** A stable input holds at most `max_delay_s × max_bitrate_mbps` in total (with the
 defaults 30 s × 20 Mbit/s = 75 MB): the delay buffer, the GOP being collected per source and, with
