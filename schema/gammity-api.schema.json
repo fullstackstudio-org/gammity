@@ -1458,6 +1458,15 @@
             "null"
           ]
         },
+        "cover_ms": {
+          "description": "How much of the floor allows for the lag of the backup inputs (`cover_backups`),\nmilliseconds; absent when nothing is covered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "decider": {
           "description": "The node that runs the decider this server follows (this server's own id on the\ndecider).",
           "type": [
@@ -1483,7 +1492,7 @@
           ]
         },
         "floor_ms": {
-          "description": "The smallest buffer of this server, milliseconds.",
+          "description": "The smallest buffer of this server, milliseconds (with `cover_ms`).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -24460,6 +24469,15 @@
             "null"
           ]
         },
+        "cover_ms": {
+          "description": "How much of the floor allows for the lag of the backup inputs (`cover_backups`),\nmilliseconds; absent when nothing is covered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "decider": {
           "description": "The node that runs the decider this server follows (this server's own id on the\ndecider).",
           "type": [
@@ -24485,7 +24503,7 @@
           ]
         },
         "floor_ms": {
-          "description": "The smallest buffer of this server, milliseconds.",
+          "description": "The smallest buffer of this server, milliseconds (with `cover_ms`).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

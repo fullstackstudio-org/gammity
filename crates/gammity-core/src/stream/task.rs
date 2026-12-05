@@ -74,7 +74,9 @@ use crate::stream::control::{
     StreamEventKind, SwitchMetrics, SwitchRecord, unix_ms,
 };
 use crate::stream::health::{self, HealthProbe, HealthSample, InputMonitor};
-use crate::stream::splice::{CutPoint, EsPlan, Holdback, SpliceBuffer, SpliceGate, SpliceInfo};
+use crate::stream::splice::{
+    CutPoint, EsPlan, Holdback, JoinKind, JoinWant, JoinWatch, SpliceBuffer, SpliceGate, SpliceInfo,
+};
 use crate::stream::{
     InputSlotSpec, LiveInputs, Pipeline, StageCtx, StreamCarry, StreamId, StreamSettings,
     same_input,
@@ -143,6 +145,9 @@ pub(crate) struct Feed {
     pub gate: Option<SpliceGate>,
     /// While a cut is pending: keeps the old input from ending mid-PES.
     pub holdback: Option<Holdback>,
+    /// While a content join is prepared (aligned streams): stops the old input at the join
+    /// point.
+    pub join: Option<JoinWatch>,
 }
 
 /// Result of draining the ready input chunks within one wake-up.
@@ -193,6 +198,12 @@ impl StreamCore {
     /// When the last chunk of the input on air arrived (`None`: never).
     pub(crate) fn last_input(&self) -> Option<Instant> {
         self.last_input.or(self.last_ingest)
+    }
+
+    /// The window of a content join (aligned streams: the maximum delay of the buffer, which
+    /// is as far apart as two inputs can be and still be joined); `None`: not aligned.
+    pub(crate) fn join_window(&self) -> Option<Duration> {
+        self.align.as_ref().map(AlignRun::max)
     }
 
     /// See [`Pipeline::audio_lead`].
@@ -278,7 +289,7 @@ impl StreamCore {
             });
         }
         if psi.is_some() {
-            self.switch_input(input, psi, None, now);
+            self.switch_input(input, None, psi, None, now);
         }
     }
 
@@ -289,11 +300,13 @@ impl StreamCore {
         self.set_active_input(input as u64);
     }
 
-    /// Tells the pipeline that input `input` is on air from now on; `psi` is what is already
-    /// known of its PAT/PMT, `splice` where it was spliced in (`None`: a hard cut).
+    /// Tells the pipeline that input `input` (with id `id`; `None`: the same input again) is on
+    /// air from now on; `psi` is what is already known of its PAT/PMT, `splice` where it was
+    /// spliced in (`None`: a hard cut).
     pub(crate) fn switch_input(
         &mut self,
         input: usize,
+        id: Option<&str>,
         psi: Option<Arc<crate::analyzer::PsiSnapshot>>,
         splice: Option<SpliceInfo>,
         now: Instant,
@@ -303,16 +316,40 @@ impl StreamCore {
         self.ctx.input_psi = psi;
         self.ctx.splice = splice;
         if let Some(align) = &mut self.align {
-            align.input_switched();
+            align.input_switched(id);
         }
         self.pipeline.input_switch(&mut self.ctx);
         self.ctx.input_psi = None;
         self.ctx.splice = None;
     }
 
-    /// Like [`Self::ingest`], through the splice gate while there is one.
+    /// Like [`Self::ingest`], through the splice gate while there is one. While a content
+    /// join is prepared the old input stops at its join point: from there on nothing of it goes
+    /// in (and it does not count as delivering).
     pub(crate) fn ingest_gated(&mut self, chunk: &TsChunk, feed: &mut Feed, now: Instant) {
+        if let Some(w) = &mut feed.join {
+            if w.stopped().is_some() {
+                return;
+            }
+            let n = w.scan(chunk);
+            if n < chunk.packet_count() {
+                self.last_input = Some(now);
+                if n > 0 {
+                    let head = TsChunk::new_unchecked(
+                        chunk.data().slice(..n * gammity_ts::packet::TS_PACKET_SIZE),
+                        chunk.recv(),
+                    );
+                    self.ingest_filtered(&head, feed, now);
+                }
+                return;
+            }
+        }
         self.last_input = Some(now);
+        self.ingest_filtered(chunk, feed, now);
+    }
+
+    /// Runs a chunk of the input on air through the gate and the holdback into the pipeline.
+    fn ingest_filtered(&mut self, chunk: &TsChunk, feed: &mut Feed, now: Instant) {
         if feed.gate.is_none() && feed.holdback.is_none() {
             self.ingest(chunk, now);
             return;
@@ -619,6 +656,49 @@ struct Preroll {
     armed: Option<u64>,
 }
 
+/// Where the content join of a pending switch stands (aligned streams; see
+/// [`Failover::join_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinPhase {
+    /// Not decided yet: the target is not ready, or the input on air gave no key yet.
+    Undecided,
+    /// No join for this switch (the inputs are not on one timeline, or it was given up): the
+    /// usual cut.
+    Off,
+    /// The target leads: the input on air plays on until it reaches a join point the target
+    /// has buffered.
+    Lead,
+    /// The target lags: the input on air stops at its next join point and the cut waits until
+    /// the target delivers that point.
+    Lag,
+}
+
+/// The content join of the pending switch to input `target`.
+#[derive(Debug, Clone, Copy)]
+struct Join {
+    target: usize,
+    phase: JoinPhase,
+    /// Since when the join is in this phase (it is given up after the join window).
+    since: Instant,
+}
+
+/// `a - b` for join keys of `kind` (PTS or PCR), the short way around the wrap.
+fn key_diff(kind: JoinKind, a: u64, b: u64) -> i64 {
+    match kind {
+        JoinKind::Keyframe => crate::stream::splice::pts_diff(a, b),
+        JoinKind::Packet => crate::stream::splice::pcr_diff(a, b),
+    }
+}
+
+/// The join window in the ticks of the keys of `kind`.
+fn join_ticks(kind: JoinKind, window: Duration) -> i64 {
+    let ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX / 27_000);
+    match kind {
+        JoinKind::Keyframe => ms * 90,
+        JoinKind::Packet => ms * 27_000,
+    }
+}
+
 /// A switch that was made and waits for the first packet of the new input in the output.
 struct Measure {
     from: Option<usize>,
@@ -631,6 +711,8 @@ struct Measure {
     /// The cut was made then.
     cut_at: Instant,
     aligned: bool,
+    /// The content of the two inputs was joined exactly.
+    join: Option<JoinKind>,
     wait: Duration,
     /// Every input had failed: the switch is one more try, not news.
     quiet: bool,
@@ -654,6 +736,8 @@ struct Failover {
     feed: Feed,
     /// The input being warmed up for a switch.
     preroll: Option<Preroll>,
+    /// The content join of the pending switch (aligned streams).
+    join: Option<Join>,
     /// The elementary streams of the input on air, as last known.
     on_air_plan: Option<EsPlan>,
     /// The pipeline has been fed from an input before (a later activation is a switch).
@@ -677,6 +761,15 @@ struct Failover {
     preparing: bool,
     /// Cancels the input monitors when the stream task ends.
     cancel: CancellationToken,
+}
+
+/// The log label of a content join.
+fn join_label(join: Option<JoinKind>) -> &'static str {
+    match join {
+        Some(JoinKind::Keyframe) => "keyframe",
+        Some(JoinKind::Packet) => "packet",
+        None => "none",
+    }
 }
 
 /// The cause label of a switch reason (metrics, events).
@@ -727,6 +820,7 @@ impl Failover {
             sub: None,
             feed: Feed::default(),
             preroll: None,
+            join: None,
             on_air_plan: None,
             had_input: false,
             pending: None,
@@ -1092,6 +1186,7 @@ impl Failover {
             if self.pending.take().is_some() {
                 tracing::debug!(stream = %self.id, "switch cancelled: the input on air is chosen again");
             }
+            self.end_join();
             if self.sub.is_none()
                 && let Some(i) = self.on_air
             {
@@ -1130,7 +1225,7 @@ impl Failover {
             // descrambling).
             core.set_first_input(t);
             self.on_air_plan = None;
-            self.go_on_air(core, t, sub, None, false, now, since);
+            self.go_on_air(core, t, sub, None, (false, None), now, since);
             return Ok(());
         }
         let timing = self.ctl.policy().switch;
@@ -1139,6 +1234,12 @@ impl Failover {
             || core
                 .last_input()
                 .is_none_or(|at| now.saturating_duration_since(at) >= OLD_DEAD_AFTER);
+        if self.preroll.as_ref().is_some_and(|p| p.input == t)
+            && core.join_window().is_some()
+            && self.join_step(core, now)?
+        {
+            return Ok(());
+        }
         if let Some(p) = self.preroll.as_mut().filter(|p| p.input == t) {
             // The old input stays on air until the target's next keyframe from now on (a
             // keyframe buffered before the decision is in the past).
@@ -1174,13 +1275,184 @@ impl Failover {
                 .analyzer
                 .psi()
                 .filter(|psi| health::program_known(psi, slot.pnr));
-            core.switch_input(t, psi, None, now);
+            core.switch_input(t, Some(&slot.id), psi, None, now);
             self.feed = Feed::default();
             // The plan of the new input comes with the next control step.
             self.on_air_plan = None;
-            self.go_on_air(core, t, sub, None, false, now, since);
+            self.go_on_air(core, t, sub, None, (false, None), now, since);
         }
         Ok(())
+    }
+
+    /// Gives up the content join of the pending switch: the input on air goes into the pipeline
+    /// again (unless the cut follows) and the target's buffer is trimmed as usual.
+    fn end_join(&mut self) {
+        self.join = None;
+        self.feed.join = None;
+        if let Some(p) = self.preroll.as_mut() {
+            p.buf.hold_from(None);
+        }
+    }
+
+    /// After a chunk of the input on air went in: when it stopped at its join point, the cut
+    /// follows as soon as the target has that point.
+    fn on_air_ingested(&mut self, core: &mut StreamCore, now: Instant) -> Result<(), StreamError> {
+        let stopped = self
+            .feed
+            .join
+            .as_ref()
+            .is_some_and(|w| w.stopped().is_some());
+        if stopped && self.pending.is_some() {
+            self.join_step(core, now)?;
+        }
+        Ok(())
+    }
+
+    /// The content join of the pending switch of an aligned stream. When the target carries the
+    /// same timeline as the input on air (the same keyframes with the same PTS, or the same
+    /// transport with the same PCR), the input on air is stopped right before a join point and
+    /// the target starts at the same point (see [`JoinWatch`]), so no content repeats and none
+    /// is skipped:
+    ///
+    /// - the target leads: the input on air plays on until it reaches a join point the target
+    ///   has buffered (the target keeps its data from there), then the cut replays the target
+    ///   from that point at once; the playout buffer places it by its content;
+    /// - the target lags (or is level): the input on air stops at its next join point and the
+    ///   cut waits until the target delivers that point; the playout buffer bridges the wait
+    ///   when it holds enough (see `cover_backups`).
+    ///
+    /// Inputs further apart than the join window (the buffer's maximum), or not on one
+    /// timeline, get the usual cut; so does a join that does not come about within the window.
+    /// Returns whether the join decides the switch (it waits, or the cut was made).
+    fn join_step(&mut self, core: &mut StreamCore, now: Instant) -> Result<bool, StreamError> {
+        let Some((t, since)) = self.pending else {
+            return Ok(false);
+        };
+        let Some(window) = core.join_window() else {
+            return Ok(false);
+        };
+        if self.join.is_none_or(|j| j.target != t) {
+            self.end_join();
+            self.join = Some(Join {
+                target: t,
+                phase: JoinPhase::Undecided,
+                since: now,
+            });
+        }
+        let Some(join) = self.join else {
+            return Ok(false);
+        };
+        let old_dead = self.sub.is_none()
+            || core
+                .last_input()
+                .is_none_or(|at| now.saturating_duration_since(at) >= OLD_DEAD_AFTER);
+        let timing = self.ctl.policy().switch;
+        let expired = now.saturating_duration_since(join.since) > window;
+        let off = |this: &mut Option<Join>| {
+            if let Some(j) = this.as_mut() {
+                j.phase = JoinPhase::Off;
+            }
+            Ok(false)
+        };
+        let Some(p) = self.preroll.as_mut().filter(|p| p.input == t) else {
+            return Ok(false);
+        };
+        match join.phase {
+            JoinPhase::Off => Ok(false),
+            JoinPhase::Undecided => {
+                if old_dead || now.saturating_duration_since(join.since) >= timing.max_wait {
+                    self.feed.join = None;
+                    return off(&mut self.join);
+                }
+                let Some(kind) = p.buf.join_kind() else {
+                    return Ok(true);
+                };
+                let Some(plan) = self.on_air_plan.as_ref() else {
+                    self.feed.join = None;
+                    return off(&mut self.join);
+                };
+                if self.feed.join.as_ref().is_none_or(|w| w.kind() != kind) {
+                    self.feed.join = Some(JoinWatch::new(plan, kind));
+                }
+                let Some(w) = self.feed.join.as_mut() else {
+                    return Ok(true);
+                };
+                if !p.buf.ready_to_join(kind, now, timing.settle) {
+                    return Ok(true);
+                }
+                let Some(last) = w.last() else {
+                    return Ok(true);
+                };
+                let points = p.buf.join_points(kind);
+                let win = join_ticks(kind, window);
+                let ahead: Vec<(u64, u64)> = points
+                    .iter()
+                    .copied()
+                    .filter(|&(_, k)| key_diff(kind, k, last) > 0)
+                    .collect();
+                let phase = match (ahead.first(), points.last()) {
+                    (Some(&(_, key)), _) if key_diff(kind, key, last) <= win => {
+                        p.buf.hold_all();
+                        w.set_want(JoinWant::Keys(ahead.iter().map(|a| a.1).collect()));
+                        JoinPhase::Lead
+                    }
+                    (None, Some(&(_, newest))) if key_diff(kind, last, newest) <= win => {
+                        w.set_want(JoinWant::Next);
+                        JoinPhase::Lag
+                    }
+                    _ => {
+                        self.feed.join = None;
+                        return off(&mut self.join);
+                    }
+                };
+                tracing::debug!(stream = %self.id, input = %self.inputs[t].id, ?kind, ?phase, "switch joins the content of the inputs");
+                self.join = Some(Join {
+                    target: t,
+                    phase,
+                    since: now,
+                });
+                Ok(true)
+            }
+            JoinPhase::Lead | JoinPhase::Lag => {
+                let Some(w) = self.feed.join.as_mut() else {
+                    return off(&mut self.join);
+                };
+                let kind = w.kind();
+                let points = p.buf.join_points(kind);
+                if let Some(key) = w.stopped() {
+                    if let Some(&(index, _)) = points.iter().find(|&&(_, k)| k == key) {
+                        self.cut_join(core, kind, index, now, since)?;
+                        return Ok(true);
+                    }
+                    // The target passed the point without it, or the wait is over: the input
+                    // on air stays stopped and the usual cut follows.
+                    let passed = points.iter().any(|&(_, k)| key_diff(kind, k, key) > 0);
+                    if join.phase == JoinPhase::Lead || passed || expired {
+                        tracing::debug!(stream = %self.id, "content join given up: the usual cut follows");
+                        p.buf.hold_from(None);
+                        return off(&mut self.join);
+                    }
+                    return Ok(true);
+                }
+                if old_dead || expired {
+                    tracing::debug!(stream = %self.id, "content join given up: the usual cut follows");
+                    self.feed.join = None;
+                    p.buf.hold_from(None);
+                    return off(&mut self.join);
+                }
+                if join.phase == JoinPhase::Lead
+                    && let Some(last) = w.last()
+                {
+                    let keys = points
+                        .iter()
+                        .map(|p| p.1)
+                        .filter(|&k| key_diff(kind, k, last) > 0)
+                        .collect();
+                    w.set_want(JoinWant::Keys(keys));
+                }
+                Ok(true)
+            }
+        }
     }
 
     /// Takes the chunks the preroll has ready; cuts when an armed switch finds its keyframe.
@@ -1213,6 +1485,12 @@ impl Failover {
         let Some((t, since)) = self.pending else {
             return Ok(());
         };
+        if self.preroll.as_ref().is_some_and(|p| p.input == t)
+            && core.join_window().is_some()
+            && self.join_step(core, now)?
+        {
+            return Ok(());
+        }
         let settle = self.ctl.policy().switch.settle;
         let Some(p) = self.preroll.as_mut().filter(|p| p.input == t) else {
             return Ok(());
@@ -1239,8 +1517,67 @@ impl Failover {
         let Some(p) = self.preroll.take() else {
             return Ok(());
         };
-        let t = p.input;
         let (data, gate, info) = p.buf.splice(point, core.audio_lead());
+        let info = point.map(|_| info);
+        self.cut_over(core, p, data, Some(gate), info, now, since);
+        Ok(())
+    }
+
+    /// Cuts over to the preroll's input at its join point `index` of `kind`: the input on air
+    /// stopped right before the same point (see [`JoinWatch`]).
+    fn cut_join(
+        &mut self,
+        core: &mut StreamCore,
+        kind: JoinKind,
+        index: u64,
+        now: Instant,
+        since: Instant,
+    ) -> Result<(), StreamError> {
+        let Some(p) = self.preroll.take() else {
+            return Ok(());
+        };
+        let ends = self
+            .feed
+            .join
+            .as_ref()
+            .map(JoinWatch::audio_ends)
+            .unwrap_or_default();
+        let Some((data, gate, info)) = p.buf.splice_join(kind, index, core.audio_lead(), &ends)
+        else {
+            self.preroll = Some(p);
+            return Ok(());
+        };
+        if kind == JoinKind::Packet
+            && let Some(h) = self.feed.holdback.as_mut()
+        {
+            // The new input continues every PES the old one started: what is held goes out.
+            let held = h.release_all();
+            if !held.is_empty() {
+                core.ingest(
+                    &TsChunk::new_unchecked(bytes::Bytes::from(held), now.into_std()),
+                    now,
+                );
+            }
+        }
+        self.cut_over(core, p, data, gate, Some(info), now, since);
+        Ok(())
+    }
+
+    /// Puts the preroll's input on air: `data` (from the cut on) goes into the pipeline, the
+    /// live packets after it through `gate`; `info` is where it was spliced in (`None`: a hard
+    /// cut at the live edge).
+    #[allow(clippy::too_many_arguments)]
+    fn cut_over(
+        &mut self,
+        core: &mut StreamCore,
+        p: Preroll,
+        data: bytes::Bytes,
+        gate: Option<SpliceGate>,
+        info: Option<SpliceInfo>,
+        now: Instant,
+        since: Instant,
+    ) {
+        let t = p.input;
         self.on_air_plan = Some(p.buf.plan().clone());
         let slot = &self.inputs[t];
         let psi = slot
@@ -1250,16 +1587,16 @@ impl Failover {
         core.set_input_pnr(slot.pnr);
         let last_old = core.last_ingest();
         core.flush_pending();
-        core.switch_input(t, psi, point.map(|_| info), now);
+        core.switch_input(t, Some(&slot.id), psi, info, now);
         if !data.is_empty() {
             core.ingest(&TsChunk::new_unchecked(data, now.into_std()), now);
         }
-        self.feed.gate = (!gate.done()).then_some(gate);
+        self.feed.gate = gate.filter(|g| !g.done());
         // The held tail of the old input is incomplete: it never goes out.
         self.feed.holdback = self.holdback_for(p.buf.plan());
-        let aligned = info.aligned;
-        self.go_on_air(core, t, p.sub, last_old, aligned, now, since);
-        Ok(())
+        let aligned = info.is_some_and(|i| i.aligned);
+        let join = info.and_then(|i| i.join);
+        self.go_on_air(core, t, p.sub, last_old, (aligned, join), now, since);
     }
 
     /// Bookkeeping once input `t` feeds the pipeline from `sub`.
@@ -1270,11 +1607,12 @@ impl Failover {
         t: usize,
         sub: SourceSubscription,
         last_old: Option<Instant>,
-        aligned: bool,
+        (aligned, join): (bool, Option<JoinKind>),
         now: Instant,
         since: Instant,
     ) {
         let first = !self.had_input;
+        self.end_join();
         self.measure = Some(Measure {
             from: self.on_air,
             to: t,
@@ -1283,6 +1621,7 @@ impl Failover {
             last_old: if first { None } else { last_old },
             cut_at: now,
             aligned,
+            join,
             wait: now.saturating_duration_since(since),
             quiet: self.ctl.all_failed(),
         });
@@ -1338,6 +1677,10 @@ impl Failover {
             (Some(SwitchReason::Failover(_)), Some(gap)) => {
                 tracing::warn!(stream = %self.id, from = from_log, to = %to, reason = %reason, gap_ms = gap, keyframe_aligned = m.aligned, wait_ms = metrics.wait_ms, "input switch");
             }
+            (_, Some(gap)) if m.join.is_some() => {
+                let join = join_label(m.join);
+                tracing::info!(stream = %self.id, from = from_log, to = %to, reason = %reason, gap_ms = gap, keyframe_aligned = m.aligned, join, wait_ms = metrics.wait_ms, "input switch");
+            }
             (_, Some(gap)) => {
                 tracing::info!(stream = %self.id, from = from_log, to = %to, reason = %reason, gap_ms = gap, keyframe_aligned = m.aligned, wait_ms = metrics.wait_ms, "input switch");
             }
@@ -1346,6 +1689,12 @@ impl Failover {
             }
         }
         let text = match gap_ms {
+            Some(_) if m.join == Some(JoinKind::Keyframe) => {
+                format!("{reason}; content joined at a keyframe")
+            }
+            Some(_) if m.join == Some(JoinKind::Packet) => {
+                format!("{reason}; content joined at a PCR packet")
+            }
             Some(gap) if m.aligned => format!("{reason}; gap {gap} ms, at a keyframe"),
             Some(gap) => format!("{reason}; gap {gap} ms, not at a keyframe"),
             None => reason,
@@ -1717,6 +2066,9 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
                     let burst = core.drain_ready(sub.rx(), budget - 1, &mut failover.feed);
                     if burst.closed {
                         failover.sub = None;
+                    }
+                    if let Err(e) = failover.on_air_ingested(&mut core, Instant::now()) {
+                        break Err(e);
                     }
                     failover.finish_measure(&core);
                     if burst.exhausted {
@@ -2130,6 +2482,8 @@ mod tests {
         /// Clock of this input at step 0 (90 kHz).
         clock0: u64,
         cc: [u8; 3],
+        /// Radio: no video, the PCR on the audio PID (the ids still count three per step).
+        radio: bool,
     }
 
     const VIDEO: u16 = 0x100;
@@ -2143,7 +2497,14 @@ mod tests {
                 step: 0,
                 clock0,
                 cc: [0; 3],
+                radio: false,
             }
+        }
+
+        /// The same input as a radio channel.
+        fn radio(mut self) -> Self {
+            self.radio = true;
+            self
         }
 
         fn psi(&mut self) -> Vec<u8> {
@@ -2169,9 +2530,13 @@ mod tests {
                 current_next: true,
                 section_number: 0,
                 last_section_number: 0,
-                pcr_pid: VIDEO,
+                pcr_pid: if self.radio { AUDIO } else { VIDEO },
                 program_descriptors: Vec::new(),
-                streams: vec![stream(0x1B, VIDEO), stream(0x0F, AUDIO)],
+                streams: if self.radio {
+                    vec![stream(0x0F, AUDIO)]
+                } else {
+                    vec![stream(0x1B, VIDEO), stream(0x0F, AUDIO)]
+                },
             }
             .to_section()
             .expect("pmt");
@@ -2220,6 +2585,17 @@ mod tests {
                 data.extend(self.psi());
             }
             let clock = self.clock0 + self.step * 1800;
+            if self.radio {
+                let mut h = vec![0, 0, 1, 0xC0, 0, 0, 0x80, 0x80, 5];
+                h.extend_from_slice(&encode_timestamp(2, clock + 3600));
+                h.extend_from_slice(&[0xFF, 0xF1]);
+                let pcr = (clock + (1 << 33) - 45_000) % (1 << 33) * 300;
+                self.id += 2;
+                let p = self.packet(AUDIO, true, Some(pcr), &h);
+                data.extend_from_slice(&p);
+                self.step += 1;
+                return TsChunk::new_unchecked(bytes::Bytes::from(data), std::time::Instant::now());
+            }
             if self.step.is_multiple_of(2) {
                 let frame = self.step / 2;
                 let nal: &[u8] = if frame.is_multiple_of(25) {
@@ -2848,6 +3224,7 @@ mod tests {
             fed_from: std::collections::HashMap::new(),
             alone,
             budget: None,
+            covered: Vec::new(),
         })
     }
 
@@ -2865,6 +3242,7 @@ mod tests {
         stats: Arc<StreamStats>,
         a: mock::MockSourceFactory,
         b: mock::MockSourceFactory,
+        events: tokio::sync::broadcast::Receiver<StreamEvent>,
     }
 
     /// A stream with two inputs `a` and `b` (b second in priority), aligned with `handle`.
@@ -2877,6 +3255,7 @@ mod tests {
         let rx = out.subscribe();
         let cancel = CancellationToken::new();
         let backup = BackupHandle::default();
+        let events = backup.events().subscribe();
         let stats = Arc::new(StreamStats::default());
         let ctx = StreamTaskCtx {
             id: StreamId::new("aligned"),
@@ -2905,6 +3284,7 @@ mod tests {
             stats,
             a,
             b,
+            events,
         }
     }
 
@@ -2916,8 +3296,19 @@ mod tests {
         ms: u64,
         switches: &[(u64, &str)],
     ) -> Seen {
-        let mut sa = Synth::new(0, 900_000);
-        let mut sb = Synth::new(0, 900_000);
+        let sa = Synth::new(0, 900_000);
+        let sb = Synth::new(0, 900_000);
+        run_aligned_with(rig, (sa, sb), lag_ms, ms, switches).await
+    }
+
+    /// [`run_aligned`] with these two inputs.
+    async fn run_aligned_with(
+        rig: &mut AlignRig,
+        (mut sa, mut sb): (Synth, Synth),
+        lag_ms: u64,
+        ms: u64,
+        switches: &[(u64, &str)],
+    ) -> Seen {
         let mut seen = Seen::default();
         for step in 0..(ms / 20) {
             let t = step * 20;
@@ -2935,6 +3326,17 @@ mod tests {
     }
 
     impl AlignRig {
+        /// The texts of the `input_switch` events so far.
+        fn switch_texts(&mut self) -> Vec<String> {
+            let mut out = Vec::new();
+            while let Ok(e) = self.events.try_recv() {
+                if e.kind == StreamEventKind::InputSwitch {
+                    out.push(e.reason);
+                }
+            }
+            out
+        }
+
         async fn stop(self) {
             self.cancel.cancel();
             assert_eq!(self.task.await.expect("join"), Ok(()));
@@ -3124,16 +3526,32 @@ mod tests {
         registry.shutdown().await;
     }
 
+    /// Audio went out in content order without a gap or a repeat: one frame (20 ms of content,
+    /// 1800 ticks) after the other.
+    fn check_audio_joined(seen: &Seen) {
+        for w in seen.audio.windows(2) {
+            let (a, b) = (content_ms(w[0].1), content_ms(w[1].1));
+            assert_eq!(b, a + 20, "audio content {a} ms then {b} ms");
+            assert_eq!(
+                crate::stream::splice::pts_diff(w[1].2, w[0].2),
+                1800,
+                "audio PTS step between {w:?}"
+            );
+        }
+    }
+
     /// A switch to an input of the same content that lags 1.3 s (not a whole GOP, so a wrong
-    /// timeline offset would show): the output stays on the plan, nothing repeats, and the
-    /// content skipped is at most one GOP.
+    /// timeline offset would show): the output stays on the plan, and the content is joined at
+    /// a keyframe: nothing repeats and nothing is skipped, video or audio (the plan's 3.5 s
+    /// cover the 1.3 s the cut waits for the lagging input).
     async fn switch_to_a_lagging_input_stays_on_schedule(pipeline: Pipeline) {
         let handle = align_handle(2000);
         handle.set_schedule(Some(synth_plan(Instant::now(), 3_500)));
         let mut rig = align_rig(&handle, pipeline);
         let seen = run_aligned(&mut rig, 1_300, 16_000, &[(6_000, "b")]).await;
         let longest = check_on_schedule(&seen, 3_500);
-        assert!(longest <= 1_020, "{longest} ms of content skipped");
+        assert!(longest <= 20, "{longest} ms of content skipped");
+        check_audio_joined(&seen);
         assert!(seen.video.iter().any(|v| content_ms(v.1) > 9_000));
         let status = handle.status();
         assert_eq!(status.input.as_deref(), Some("b"));
@@ -3142,7 +3560,118 @@ mod tests {
             crate::align::AlignState::Aligned,
             "{status:?}"
         );
-        assert!(status.facts.counters.overlaps >= 1);
+        assert_eq!(status.facts.counters.overlaps, 0, "nothing repeated");
+        let switches = rig.switch_texts();
+        assert!(
+            switches
+                .iter()
+                .any(|t| t.contains("content joined at a keyframe")),
+            "{switches:?}"
+        );
+        rig.stop().await;
+    }
+
+    /// A handle that covers the lag of both inputs of the rig, alone (no plan).
+    fn covering_handle() -> crate::align::AlignHandle {
+        let handle = align_handle(2000);
+        let mut config = handle.config();
+        config.alone = true;
+        config.covered = vec!["a".to_owned(), "b".to_owned()];
+        handle.set_config(config);
+        handle
+    }
+
+    /// `cover_backups` with inputs that lag 0 and 5 s: a→b at 6 s (the lag of `b` is not known
+    /// yet: the output waits for it once), b→a at 18 s, a→b at 30 s. No switch repeats or
+    /// skips content, and after the first one the output plays on without a pause.
+    #[tokio::test(start_paused = true)]
+    async fn covered_backups_join_without_a_pause() {
+        let handle = covering_handle();
+        let mut rig = align_rig(&handle, processor());
+        let switches = [(6_000, "b"), (18_000, "a"), (30_000, "b")];
+        let seen = run_aligned(&mut rig, 5_000, 46_000, &switches).await;
+        let mut longest = 0;
+        for w in seen.video.windows(2) {
+            let (a, b) = (w[0].1 % B_BASE, w[1].1 % B_BASE);
+            assert!(b > a, "content {b} after {a}: out of order or repeated");
+            longest = longest.max(content_ms(b) - content_ms(a));
+        }
+        assert!(longest <= 20, "{longest} ms of content skipped");
+        check_audio_joined(&seen);
+        assert!(seen.video.iter().any(|v| content_ms(v.1) > 30_000));
+        // Out evenly once the lag is known: no pause after 15 s of output.
+        let pause = seen
+            .video
+            .windows(2)
+            .filter(|w| w[0].0 >= 15_000)
+            .map(|w| w[1].0 - w[0].0)
+            .max()
+            .unwrap_or(0);
+        assert!(pause <= 100, "output paused {pause} ms");
+        let switches = rig.switch_texts();
+        assert_eq!(
+            switches
+                .iter()
+                .filter(|t| t.contains("content joined at a keyframe"))
+                .count(),
+            3,
+            "{switches:?}"
+        );
+        let status = handle.status();
+        assert_eq!(status.facts.counters.steps_wait, 1, "{status:?}");
+        assert_eq!(status.facts.counters.steps_drop, 0, "{status:?}");
+        rig.stop().await;
+    }
+
+    /// A radio channel (the PCR on the audio): the switch joins the content at a packet of
+    /// the PCR grid, to the lagging input and back to the leading one, without a gap or a
+    /// repeat in the audio.
+    #[tokio::test(start_paused = true)]
+    async fn a_radio_channel_joins_at_the_pcr_grid() {
+        let handle = align_handle(2000);
+        handle.set_schedule(Some(synth_plan(Instant::now(), 3_500)));
+        let mut rig = align_rig(&handle, processor());
+        let inputs = (
+            Synth::new(0, 900_000).radio(),
+            Synth::new(0, 900_000).radio(),
+        );
+        let switches = [(6_000, "b"), (12_000, "a")];
+        let seen = run_aligned_with(&mut rig, inputs, 1_300, 20_000, &switches).await;
+        assert!(seen.video.is_empty());
+        assert!(seen.audio.iter().any(|a| content_ms(a.1) > 14_000));
+        check_audio_joined(&seen);
+        let switches = rig.switch_texts();
+        assert_eq!(
+            switches
+                .iter()
+                .filter(|t| t.contains("content joined at a PCR packet"))
+                .count(),
+            2,
+            "{switches:?}"
+        );
+        rig.stop().await;
+    }
+
+    /// Inputs further apart than the join window (the maximum) are not joined: the usual cut.
+    #[tokio::test(start_paused = true)]
+    async fn inputs_further_apart_than_the_window_get_the_usual_cut() {
+        let handle = align_handle(2000);
+        let mut config = handle.config();
+        config.max = Duration::from_secs(3);
+        handle.set_config(config);
+        let mut rig = align_rig(&handle, processor());
+        let seen = run_aligned(&mut rig, 4_000, 14_000, &[(8_000, "b")]).await;
+        assert!(
+            seen.video
+                .iter()
+                .any(|v| v.1 >= B_BASE || content_ms(v.1) > 5_000)
+        );
+        let switches = rig.switch_texts();
+        assert!(!switches.is_empty());
+        assert!(
+            switches.iter().all(|t| !t.contains("content joined")),
+            "{switches:?}"
+        );
         rig.stop().await;
     }
 
@@ -3196,9 +3725,12 @@ mod tests {
             let rel = pts - (900_000 + 7200);
             assert_eq!(rel % 90_000, 0, "sample PTS {pts} is not a source keyframe");
         }
-        // On the plan throughout (a switch to the faster input skips its lead).
+        // On the plan throughout, and nothing skipped at any of the switches: to the lagging
+        // input the cut waits for it, to the leading one the old input plays on until it
+        // reaches what the leading one buffered.
         let longest = check_on_schedule(&seen, 3_500);
-        assert!(longest <= 1_300 + 1_020, "{longest} ms of content skipped");
+        assert!(longest <= 20, "{longest} ms of content skipped");
+        check_audio_joined(&seen);
         rig.stop().await;
     }
 

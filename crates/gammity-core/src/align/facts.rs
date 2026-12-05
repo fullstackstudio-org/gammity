@@ -185,8 +185,10 @@ pub struct Facts {
     pub samples: Vec<Sample>,
     /// The live edge, once content arrived.
     pub edge: Option<LiveEdge>,
-    /// The smallest buffer of this server.
+    /// The smallest buffer of this server: its floor and the cover of its backup inputs.
     pub floor: Duration,
+    /// How much of the floor allows for the lag of backup inputs (`cover_backups`).
+    pub cover: Duration,
     /// The largest buffer of this server.
     pub max: Duration,
     /// How long content is held now, from the live edge to its moment of sending.

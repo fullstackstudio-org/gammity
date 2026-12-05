@@ -57,7 +57,7 @@
     if (!list && align) align.with = undefined;
   }
 
-  const MORE = ['retarget', 'raise_after_s', 'tolerance_ms', 'slew_ppm', 'max_bitrate_mbps', 'key'];
+  const MORE = ['retarget', 'raise_after_s', 'tolerance_ms', 'slew_ppm', 'max_bitrate_mbps', 'cover_backups', 'key'];
   const moreChanged = $derived(MORE.filter((k) => hasValue(align?.[k])).length);
   const moreProblems = $derived(MORE.reduce((n, k) => n + (s.ctx?.under(`align.${k}`) ?? 0), 0) + (s.ctx?.under('align.with') ?? 0));
 
@@ -109,6 +109,17 @@
       {/if}
       {#if nodes.max_bitrate_mbps}
         <div data-setting="align.max_bitrate_mbps"><Field node={nodes.max_bitrate_mbps} bind:value={align.max_bitrate_mbps} path="align.max_bitrate_mbps" label="Bit-rate cap of the buffer" /></div>
+      {/if}
+      {#if nodes.cover_backups}
+        <div data-setting="align.cover_backups">
+          <Field
+            node={nodes.cover_backups}
+            bind:value={align.cover_backups}
+            path="align.cover_backups"
+            label="Cover the delay of backup inputs"
+            help="Holds the channel as much longer as the slowest input of this stream lags, so switching to it neither pauses nor skips. Costs that much more delay."
+          />
+        </div>
       {/if}
       {#if nodes.key}
         <div data-setting="align.key">

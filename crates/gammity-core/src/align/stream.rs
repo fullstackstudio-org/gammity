@@ -57,6 +57,9 @@ pub struct AlignConfig {
     /// The memory budget all aligned streams of the server share (`settings.align.memory_mb`);
     /// `None`: no cap.
     pub budget: Option<AlignBudget>,
+    /// The inputs whose lag the buffer allows for, by id (`align.cover_backups`: every enabled
+    /// input); empty: none.
+    pub covered: Vec<String>,
 }
 
 /// What a stable input holds itself.
@@ -229,6 +232,7 @@ impl AlignHandle {
         };
         playout.set_settings(settings);
         playout.set_budget(config.budget.as_ref());
+        playout.set_covered(&config.covered);
         playout.set_schedule(schedule);
         // A new run starts its input anew.
         playout.input_switched();
@@ -303,6 +307,11 @@ impl AlignRun {
         })
     }
 
+    /// The largest delay of this server (`align.max_s`).
+    pub(crate) fn max(&self) -> Duration {
+        self.config.max
+    }
+
     /// Ledger entries of the timeline stage, in stream order: the PTS ledger and the PCR
     /// ledger.
     pub(crate) fn ledger(&mut self, entries: &mut Vec<(u64, i64)>, pcr: &mut Vec<(u64, i64)>) {
@@ -315,10 +324,15 @@ impl AlignRun {
         self.trim_ledger();
     }
 
-    /// Another input went on air: content that goes back after this is the overlap of an
-    /// input that lags, not a jump of the source timeline.
-    pub(crate) fn input_switched(&mut self) {
-        self.playout().input_switched();
+    /// Another input went on air (`input`: its id, `None`: the same one again): content that
+    /// goes back after this is the overlap of an input that lags, not a jump of the source
+    /// timeline.
+    pub(crate) fn input_switched(&mut self, input: Option<&str>) {
+        let playout = self.playout();
+        playout.input_switched();
+        if input.is_some() {
+            playout.set_input(input);
+        }
     }
 
     /// The pipeline was replaced: from the next keyframe on the offset is zero until the new
@@ -382,9 +396,12 @@ impl AlignRun {
             settings_changed = true;
             let budget = self.config.budget.clone();
             self.playout().set_budget(budget.as_ref());
+            let covered = self.config.covered.clone();
+            self.playout().set_covered(&covered);
         }
         if self.input.as_deref() != input {
             self.input = input.map(str::to_owned);
+            self.playout().set_input(input);
             settings_changed = true;
         }
         if settings_changed {
@@ -471,6 +488,7 @@ mod tests {
             fed_from: HashMap::new(),
             alone: true,
             budget: None,
+            covered: Vec::new(),
         })
     }
 

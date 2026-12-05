@@ -156,6 +156,8 @@ struct Feed {
     frames: Vec<(Instant, u64, usize)>,
     /// Moments of input switches (in order): the frames from then on come from another input.
     switches: Vec<Instant>,
+    /// The ids of the inputs the switches go to (if given).
+    names: Vec<&'static str>,
 }
 
 impl Feed {
@@ -163,6 +165,7 @@ impl Feed {
         Self {
             frames,
             switches: Vec::new(),
+            names: Vec::new(),
         }
     }
 
@@ -267,6 +270,9 @@ impl Sim {
                     .is_some_and(|&s| s <= at)
                 {
                     self.p.input_switched();
+                    if let Some(name) = self.feed.names.get(self.next_switch) {
+                        self.p.set_input(Some(name));
+                    }
                     self.next_switch += 1;
                 }
                 let content = (self.content)(n);
@@ -497,6 +503,7 @@ in_every_mode!(
     alignment_holds_across_the_pts_wrap,
     a_switch_to_an_input_that_lags_does_not_repeat_content,
     source_offsets_map_output_timestamps_back_to_the_source,
+    covered_backups_switch_without_a_wait,
 );
 
 impl Sim {
@@ -1102,6 +1109,103 @@ fn a_switch_to_an_input_that_lags_does_not_repeat_content(mode: Mode) {
     );
     assert!(s.p.counters().overlaps >= 3);
     assert_clean_output(&s);
+}
+
+/// Frames `0..count` of inputs `a` (lag 0) and `b` (lag 5 s) of one encoder, joined by
+/// content at every switch (the stream task drops the overlap): on `b` for frames 500..1000
+/// and from 1500 on. At the switch back to `a` (45 s) the target leads: the 5 s it buffered
+/// arrive at once when the cut is made.
+fn joined_feed(t0: Instant, count: u64) -> Feed {
+    let mut feed = Feed::new(
+        (0..count)
+            .map(|n| {
+                let at = t0 + FRAME * n as u32;
+                let at = if (500..1000).contains(&n) || n >= 1500 {
+                    at + secs(5)
+                } else if (1000..1125).contains(&n) {
+                    at.max(t0 + secs(45))
+                } else {
+                    at
+                };
+                (at, n, 0)
+            })
+            .collect(),
+    );
+    feed.frames.sort_by_key(|f| (f.0, f.1));
+    feed.switches = vec![t0 + secs(25), t0 + secs(45), t0 + secs(65)];
+    feed.names = vec!["b", "a", "b"];
+    feed
+}
+
+/// The joined feed through a buffer with floor 2 s that covers `covered`, for 90 s; with its
+/// facts at 60 s (on `a`).
+fn covered_switches(mode: Mode, covered: &[&str]) -> (Sim, Facts) {
+    let t0 = Instant::now();
+    let mut s = Sim::of(mode, settings(2.0, 30), t0, joined_feed(t0, 2250));
+    let covered: Vec<String> = covered.iter().map(|c| (*c).to_owned()).collect();
+    s.p.set_covered(&covered);
+    s.p.set_input(Some("a"));
+    s.run(t0 + secs(60));
+    let on_a = s.p.facts();
+    s.run(t0 + secs(90));
+    (s, on_a)
+}
+
+/// With `cover_backups` the buffer learns at the first switch that `b` lags 5 s and from then
+/// on holds that much more: the later switches neither wait nor skip, and no picture repeats.
+fn covered_backups_switch_without_a_wait(mode: Mode) {
+    let (s, on_a) = covered_switches(mode, &["a", "b"]);
+    let frames = s.frames();
+    assert_eq!(frames.first(), Some(&s.start_from(0)));
+    for w in frames.windows(2) {
+        assert_eq!(
+            w[1],
+            w[0] + 1,
+            "lost or repeated frames ({:?})",
+            s.p.counters()
+        );
+    }
+    // Only the first switch (the lag of `b` not known yet) made the output wait.
+    let c = s.p.counters();
+    assert_eq!((c.steps_wait, c.steps_drop), (1, 0), "{c:?}");
+    // On `a` the floor allows for the 5 s of `b`; on `b` itself nothing is left to cover.
+    assert!(on_a.cover.abs_diff(secs(5)) < ms(100), "{on_a:?}");
+    assert_eq!(on_a.floor, secs(2) + on_a.cover);
+    assert_eq!(s.p.facts().cover, Duration::ZERO);
+    // The output plays on evenly after the first switch.
+    let t: BTreeMap<u64, Instant> = s.out.iter().copied().collect();
+    let gap = (600..2000)
+        .map(|n| t[&(n + 1)].saturating_duration_since(t[&n]))
+        .max()
+        .unwrap_or_default();
+    assert!(gap < ms(120), "longest output gap {gap:?}");
+    assert_clean_output(&s);
+}
+
+/// Without the cover every switch to the lagging input waits for it.
+#[test]
+fn uncovered_backups_wait_at_every_switch_to_the_lagging_one() {
+    let (s, on_a) = covered_switches(Mode::Video, &[]);
+    let c = s.p.counters();
+    assert!(c.steps_wait >= 2, "{c:?}");
+    assert_eq!(on_a.cover, Duration::ZERO);
+}
+
+/// The lags are measured on one timeline: a jump of the source forgets them.
+#[test]
+fn a_timeline_jump_forgets_the_lags() {
+    let t0 = Instant::now();
+    let mut feed = joined_feed(t0, 2500).switch_encoder(1400);
+    feed.switches.truncate(2);
+    let restart = vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 3600)];
+    let mut s = Sim::with_encoders(settings(2.0, 30), t0, feed, restart);
+    s.p.set_covered(&["a".to_owned(), "b".to_owned()]);
+    s.p.set_input(Some("a"));
+    s.run(t0 + secs(54));
+    assert!(s.p.facts().cover > secs(4), "{:?}", s.p.facts());
+    s.run(t0 + secs(62));
+    assert!(s.p.counters().timeline_jumps >= 1);
+    assert_eq!(s.p.facts().cover, Duration::ZERO);
 }
 
 #[test]

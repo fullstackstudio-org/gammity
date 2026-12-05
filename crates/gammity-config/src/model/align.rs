@@ -86,6 +86,12 @@ pub struct AlignDefaults {
     #[schemars(transform = d::align_memory_mb::schema)]
     #[schemars(range(min = 64, max = 65536))]
     pub memory_mb: u32,
+    /// Whether the buffer allows for the lag of the stream's backup inputs: it grows by how
+    /// much later than the input on air the latest input delivers the same content (learnt
+    /// while each was on air), so a switch between inputs of this server neither repeats
+    /// nor skips content. Costs that much more delay and memory.
+    #[serde(skip_serializing_if = "d::is_false")]
+    pub cover_backups: bool,
 }
 
 impl Default for AlignDefaults {
@@ -99,6 +105,7 @@ impl Default for AlignDefaults {
             slew_ppm: d::align_slew_ppm::get(),
             raise_after_s: d::align_raise_after_s::get(),
             memory_mb: d::align_memory_mb::get(),
+            cover_backups: false,
         }
     }
 }
@@ -149,6 +156,10 @@ pub struct StreamAlign {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 10, max = 3600))]
     pub raise_after_s: Option<u32>,
+    /// Override of `settings.align.cover_backups`: whether the buffer allows for the lag of
+    /// the stream's backup inputs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_backups: Option<bool>,
 }
 
 /// The alignment of one stream in force: `settings.align` with the stream's overrides applied.
@@ -173,6 +184,8 @@ pub struct EffectiveAlign {
     pub slew_ppm: u32,
     /// How long a server must be behind before the target rises (seconds).
     pub raise_after_s: u32,
+    /// Whether the buffer allows for the lag of the backup inputs.
+    pub cover_backups: bool,
 }
 
 /// The alignment in force for `stream`, or `None` when it has no `align` section.
@@ -193,6 +206,7 @@ pub fn effective_align(stream: &Stream, settings: &Settings) -> Option<Effective
         tolerance_ms: a.tolerance_ms.unwrap_or(g.tolerance_ms),
         slew_ppm: a.slew_ppm.unwrap_or(g.slew_ppm),
         raise_after_s: a.raise_after_s.unwrap_or(g.raise_after_s),
+        cover_backups: a.cover_backups.unwrap_or(g.cover_backups),
     })
 }
 
@@ -298,6 +312,7 @@ mod tests {
                 tolerance_ms: 100,
                 slew_ppm: 200,
                 raise_after_s: 60,
+                cover_backups: false,
             }
         );
     }
@@ -315,6 +330,9 @@ mod tests {
         assert_eq!(e.with, vec!["a2".to_owned()]);
         assert_eq!((e.min_s, e.max_s, e.slew_ppm), (4, 45, 0));
         assert_eq!(e.retarget, AlignRetarget::Manual);
+        assert!(!e.cover_backups);
+        let s = stream(r#"{"id": "news", "align": {"cover_backups": true}}"#);
+        assert!(effective_align(&s, &settings).unwrap().cover_backups);
     }
 
     #[test]

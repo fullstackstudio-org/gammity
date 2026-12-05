@@ -41,6 +41,13 @@
 //! PCR of the new input, with the offset it settled on), for the streams an aligned buffer keys
 //! by their PCR (radio, channels passed on scrambled).
 //!
+//! **Joins** (aligned streams, [`SpliceInfo::join`]): a switch between two inputs on the same
+//! timeline that the stream task joined at the same keyframe keeps the offsets as they are
+//! (the new keyframe has the PTS the old input's next picture would have had) and trims the
+//! new audio to where the old audio ended, as above; a packet join (the same transport, joined
+//! at a PCR packet both carry) keeps the offsets and trims nothing, as every PES goes on where
+//! the old input left it.
+//!
 //! A source discontinuity inside one input (a looping file) is passed on unchanged: the
 //! offset stays, the source's own `discontinuity_indicator` tells receivers. With
 //! `processing.timestamps: passthrough` this stage is not in the pipeline and `cc_fix` flags
@@ -53,7 +60,7 @@ use gammity_ts::pes::{encode_timestamp, stream_id};
 use gammity_ts::{Pcr, Pmt, StreamKind, TsPacket};
 
 use crate::batch::TsBatch;
-use crate::stream::splice::{SpliceInfo, pcr_add, pcr_diff, pts_add, pts_diff};
+use crate::stream::splice::{JoinKind, SpliceInfo, pcr_add, pcr_diff, pts_add, pts_diff};
 use crate::stream::stages::plan;
 use crate::stream::{PacketStage, StageCtx};
 
@@ -516,6 +523,18 @@ impl PacketStage for Timeline {
         };
         self.ledger_due = true;
         self.pcr_ledger_due = true;
+        let join = ctx.splice.as_ref().and_then(|s| s.join);
+        if join == Some(JoinKind::Packet) {
+            // The new input continues the old one packet for packet: same clock, every PES
+            // goes on where the old input left it.
+            for a in &mut self.audio {
+                a.trim_until = None;
+                a.dropping = false;
+            }
+            self.pending = Pending::None;
+            tracing::debug!(?self.offsets, "timeline kept: the new input continues the old one");
+            return;
+        }
         for a in &mut self.audio {
             // Audio sent before the old input's timeline jumped back (a loop) is on the old
             // timeline: trimming up to it would drop seconds of the new input's audio.
@@ -524,6 +543,13 @@ impl PacketStage for Timeline {
                 .filter(|_| a.epoch == self.clock_epoch)
                 .map(|p| pts_add(p, a.step as i64));
             a.dropping = false;
+        }
+        if join == Some(JoinKind::Keyframe) {
+            // Same timeline, joined at the keyframe the old input stopped before: the offsets
+            // stay, the audio is trimmed to where the old audio ended.
+            self.pending = Pending::None;
+            tracing::debug!(?self.offsets, "timeline kept: the new input joins the old one at a keyframe");
+            return;
         }
         match ctx.splice.as_ref().and_then(|s| splice_offsets(&old, s)) {
             Some(offsets) => {
@@ -677,6 +703,7 @@ mod tests {
             dts: Some(46_400),
             pcr: Some(46_400 * 300 - 300 * 27_000),
             aligned: true,
+            join: None,
         };
         let off = splice_offsets(&old, &new).expect("offsets");
         // DTS' = 903_600; PTS' = 907_200 would repeat the last shown picture: one more frame.
@@ -700,6 +727,7 @@ mod tests {
             dts: Some(100_000),
             pcr: Some(100_000 * 300 - 700 * 27_000),
             aligned: true,
+            join: None,
         };
         let off = splice_offsets(&old, &new).expect("offsets");
         // 500 ms more delay: the DTS moves on by 45_000 ticks beyond one frame.
@@ -726,6 +754,7 @@ mod tests {
             dts: Some(100_000),
             pcr: Some(100_000 * 300 - 680 * 27_000),
             aligned: true,
+            join: None,
         };
         let off = splice_offsets(&old, &new).expect("offsets");
         assert_eq!(pts_add(100_000, off.pts), 903_600, "one frame on");
@@ -750,6 +779,7 @@ mod tests {
             dts: Some(PTS_WRAP - 10),
             pcr: None,
             aligned: true,
+            join: None,
         };
         let off = splice_offsets(&old, &new).expect("offsets");
         assert_eq!(pts_add(PTS_WRAP - 10, off.pts), 1800);
@@ -782,6 +812,7 @@ mod tests {
             dts: Some(kf_dts),
             pcr: Some(kf_dts * 300 - 13_500_000),
             aligned: true,
+            join: None,
         });
         s.on_input_switch(&mut c);
         c.splice = None;
@@ -840,6 +871,7 @@ mod tests {
             dts: Some(kf_dts),
             pcr: Some(kf_dts * 300 - 13_500_000),
             aligned: true,
+            join: None,
         });
         s.on_input_switch(&mut c);
         c.splice = None;
@@ -894,6 +926,7 @@ mod tests {
             dts: Some(kf_dts),
             pcr: Some(pcr_in),
             aligned: true,
+            join: None,
         });
         s.on_input_switch(&mut c);
         c.splice = None;
@@ -964,6 +997,7 @@ mod tests {
             dts: Some(500_000),
             pcr: None,
             aligned: true,
+            join: None,
         });
         s.on_input_switch(&mut c);
         c.splice = None;
@@ -1008,6 +1042,7 @@ mod tests {
             dts: None,
             pcr: None,
             aligned: true,
+            join: None,
         });
         s.on_input_switch(&mut c);
         c.splice = None;
@@ -1044,6 +1079,7 @@ mod tests {
             dts: Some(100_000),
             pcr: None,
             aligned: true,
+            join: None,
         });
         s.on_input_switch(&mut c);
         c.splice = None;

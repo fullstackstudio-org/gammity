@@ -100,6 +100,9 @@ The switch is "make before break":
    picture for H.264, an IRAP picture for HEVC, an I picture for MPEG-2). A stream without video
    uses the PES starts of its first audio track instead.
 3. **Cut.**
+   - On a stream with `align`, when both inputs carry the same timeline, the content is joined instead: the old
+     input stops right before a keyframe and the new one starts at exactly that keyframe, so nothing repeats and
+     nothing is skipped (see [alignment.md](alignment.md#switching-inputs-without-a-jump)).
    - If the old input still delivers anything, the cut waits for the new input's next keyframe and
      happens the moment it arrives: the last packet of the old input is followed directly by the
      keyframe of the new one.

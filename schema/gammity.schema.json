@@ -452,6 +452,10 @@
       "additionalProperties": false,
       "description": "Alignment defaults for every aligned stream (`settings.align`); `streams[].align` overrides\nany of them per stream. Changes apply live.",
       "properties": {
+        "cover_backups": {
+          "description": "Whether the buffer allows for the lag of the stream's backup inputs: it grows by how\nmuch later than the input on air the latest input delivers the same content (learnt\nwhile each was on air), so a switch between inputs of this server neither repeats\nnor skips content. Costs that much more delay and memory.",
+          "type": "boolean"
+        },
         "max_bitrate_mbps": {
           "default": 20,
           "description": "Bit-rate cap (Mbit/s) that bounds the memory of the alignment buffer: it never holds\nmore than `max_s` times this rate. 1 to 200.",
@@ -19181,6 +19185,13 @@
       "additionalProperties": false,
       "description": "Alignment of one stream (`streams[].align`). Its presence turns alignment on; the empty\nsection `{}` aligns with every server that runs the channel with `align`, with the\ndefaults of `settings.align`. Every value left out comes from `settings.align`.",
       "properties": {
+        "cover_backups": {
+          "description": "Override of `settings.align.cover_backups`: whether the buffer allows for the lag of\nthe stream's backup inputs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "key": {
           "description": "Channels with the same key are the same channel on every server. Default: the stream\nid.",
           "type": [

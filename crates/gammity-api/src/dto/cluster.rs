@@ -1162,8 +1162,12 @@ pub struct StreamAlign {
     /// Against the plan, milliseconds (positive: later).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_ms: Option<i64>,
-    /// The smallest buffer of this server, milliseconds.
+    /// The smallest buffer of this server, milliseconds (with `cover_ms`).
     pub floor_ms: u64,
+    /// How much of the floor allows for the lag of the backup inputs (`cover_backups`),
+    /// milliseconds; absent when nothing is covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_ms: Option<u64>,
     /// The largest buffer of this server, milliseconds.
     pub max_ms: u64,
     /// How much later than the earliest member of the set this server receives the content,

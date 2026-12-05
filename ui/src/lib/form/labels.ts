@@ -56,6 +56,7 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${a}.tolerance_ms`, 'Counts as aligned within'],
       [`${a}.slew_ppm`, 'Largest clock correction'],
       [`${a}.max_bitrate_mbps`, 'Bit-rate cap of the buffer'],
+      [`${a}.cover_backups`, 'Cover the delay of backup inputs'],
     ]),
   ),
   'settings.align.memory_mb': 'Memory for all alignment buffers (MB)',

@@ -430,6 +430,13 @@ pub struct Playout {
     /// The GOP being received was dropped: its other pieces go too.
     dropping: bool,
     env: Envelope,
+    /// The input on air ([`Playout::set_input`]).
+    input: Option<String>,
+    /// The inputs whose lag the window allows for ([`Playout::set_covered`]).
+    covered: Vec<String>,
+    /// Per covered input: the low envelope of `arrival - content` while it was on air (its
+    /// live edge, on the content timeline of the stream).
+    lags: Vec<(String, Envelope)>,
     /// Since when GOPs arrive after their moment (while following a plan).
     late_since: Option<i128>,
     /// Since when (arrival) GOP starts fall on content that was queued already.
@@ -500,6 +507,9 @@ impl Playout {
             tail: None,
             dropping: false,
             env: Envelope::default(),
+            input: None,
+            covered: Vec::new(),
+            lags: Vec::new(),
             late_since: None,
             overlap_since: None,
             jump_seen: false,
@@ -603,6 +613,65 @@ impl Playout {
         self.switch_from = Some(self.cutter.next_index());
     }
 
+    /// The input on air from now on (its id): what arrives is measured as that input's live
+    /// edge, for the inputs whose lag is covered.
+    pub fn set_input(&mut self, input: Option<&str>) {
+        if self.input.as_deref() != input {
+            self.input = input.map(str::to_owned);
+        }
+    }
+
+    /// The inputs whose lag the window allows for (`cover_backups`; empty: none): the floor
+    /// grows by how much the latest of them lags behind the live edge, so a switch to it can
+    /// join the content without a gap. An input's lag is known once it was on air.
+    pub fn set_covered(&mut self, inputs: &[String]) {
+        if self.covered != inputs {
+            self.covered = inputs.to_vec();
+            self.lags.retain(|(i, _)| inputs.contains(i));
+        }
+    }
+
+    /// How much later than the live edge the latest covered input delivers the content
+    /// (never more than the window allows).
+    fn cover_ns(&self) -> i128 {
+        let Some(edge) = self.env.min() else {
+            return 0;
+        };
+        let lag = self
+            .lags
+            .iter()
+            .filter_map(|(_, e)| e.min())
+            .map(|l| l - edge)
+            .max()
+            .unwrap_or(0);
+        let room = (self.settings.max_ns() - CUTTER_SLACK_NS - self.settings.floor_ns()).max(0);
+        lag.clamp(0, room)
+    }
+
+    /// Notes the live edge `o` of the input on air at `arrival` (`reset`: it moved).
+    fn note_lag(&mut self, arrival: i128, o: i128, reset: bool) {
+        let Some(input) = self
+            .input
+            .as_deref()
+            .filter(|i| self.covered.iter().any(|c| c == i))
+        else {
+            return;
+        };
+        let k = match self.lags.iter().position(|(i, _)| i == input) {
+            Some(k) => k,
+            None => {
+                self.lags.push((input.to_owned(), Envelope::default()));
+                self.lags.len() - 1
+            }
+        };
+        let env = &mut self.lags[k].1;
+        if reset {
+            env.reset(arrival, o);
+        } else {
+            env.push(arrival, o);
+        }
+    }
+
     /// Counts the bytes this buffer holds against `budget` (`None`: no cap). A buffer that
     /// cannot grow within the budget plays with its floor ([`AlignState::NoMemory`]).
     pub fn set_budget(&mut self, budget: Option<&AlignBudget>) {
@@ -639,7 +708,8 @@ impl Playout {
     /// What the buffer needs to hold to play with its floor (the floor, half again for the
     /// GOP being played and one more second): that much is always granted.
     fn floor_bytes(&self) -> usize {
-        let floor_ms = self.settings.floor.as_millis();
+        let floor_ms = self.settings.floor.as_millis()
+            + u128::try_from(self.cover_ns() / 1_000_000).unwrap_or(0);
         let ms = floor_ms * 3 / 2 + 1000;
         let bytes = match self.byte_rate {
             Some(rate) => u128::from(rate) * ms / 1000,
@@ -857,8 +927,10 @@ impl Playout {
                 .is_some_and(|edge| edge - o > self.settings.max_ns().max(30 * NS_PER_S));
         if far || back || forward || kind_changed {
             self.timeline_jump(arrival, o, content, first, previous);
+            self.note_lag(arrival, o, true);
         } else {
             self.env.push(arrival, o);
+            self.note_lag(arrival, o, false);
         }
         let edge = ticks_ns(content) + self.env.min().unwrap_or(o);
         self.start_sample(&unit, kind, src, edge);
@@ -926,6 +998,8 @@ impl Playout {
     ) {
         self.counters.timeline_jumps += 1;
         self.env.reset(arrival, o);
+        // The lags of the inputs were measured on the timeline left.
+        self.lags.clear();
         self.late_since = None;
         self.overlap_since = None;
         if self.schedule.is_some() && self.off_plan.is_none() {
@@ -1076,7 +1150,7 @@ impl Playout {
         let max = (self.settings.max_ns() - CUTTER_SLACK_NS).max(floor);
         let cap = self.cap_ns().filter(|&c| c < max);
         let hi = base + cap.unwrap_or(max);
-        let lo = (base + floor).min(hi);
+        let lo = (base + floor + self.cover_ns()).min(hi);
         (lo, hi, cap)
     }
 
@@ -1266,6 +1340,7 @@ impl Playout {
             self.late_since = None;
             let o = arrival - ticks_ns(content);
             self.env.reset(arrival, o);
+            self.note_lag(arrival, o, true);
             target = self.target(content, src);
             let old = due;
             self.map = Some(Mapping {
@@ -1593,7 +1668,8 @@ impl Playout {
                 pts: e.src,
                 at: self.instant(e.edge),
             }),
-            floor: self.settings.floor,
+            floor: self.settings.floor + dur(self.cover_ns()),
+            cover: dur(self.cover_ns()),
             max: self.settings.max,
             delay: eval.map(|e| dur(e.delay_ns)),
             target_delay: eval.map(|e| dur(e.target_ns)),

@@ -2556,6 +2556,7 @@ mod align_tests {
             target_delay_ms: Some(11_000),
             error_ms: Some(-40),
             floor_ms: 2000,
+            cover_ms: None,
             max_ms: 30_000,
             lag_ms: Some(4000),
             buffer_bytes: 1_000_000,

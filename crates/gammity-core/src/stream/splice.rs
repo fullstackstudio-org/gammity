@@ -28,7 +28,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::pcr::PCR_WRAP;
-use gammity_ts::{KeyframeScanner, PesHeader, StreamKind, TsPacket, VideoCodec};
+use gammity_ts::{FrameInfo, KeyframeScanner, PesHeader, StreamKind, TsPacket, VideoCodec};
 use tokio::time::Instant;
 
 use crate::analyzer::PsiSnapshot;
@@ -63,6 +63,11 @@ const MAX_BUFFER_BYTES: usize = 24 << 20;
 const MAX_POINTS: usize = 64;
 /// PCR samples kept per buffer (for the PCR at the cut).
 const MAX_PCR_SAMPLES: usize = 64;
+/// Grid packets kept per buffer (two a second: a minute).
+const MAX_GRID_POINTS: usize = 120;
+/// The grid of a [`JoinKind::Packet`] join: the first PCR packet at or after every half second
+/// of PCR time (27 MHz).
+const GRID_TICKS: u64 = 13_500_000;
 /// The target counts as flowing while its last chunk is at most this old.
 const FLOWING: Duration = Duration::from_secs(1);
 /// After this many packets past the cut the gate passes everything, also streams that never
@@ -180,9 +185,22 @@ pub(crate) struct CutPoint {
     pub at: Instant,
 }
 
+/// How a switch between two inputs on the same timeline joins their content (aligned streams,
+/// see [`JoinWatch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinKind {
+    /// The old input ended right before a keyframe and the new one starts at the same keyframe
+    /// (same PTS): the timestamps go on unchanged; the new audio is trimmed to where the old
+    /// audio ended.
+    Keyframe,
+    /// The new input continues the old one packet for packet from a PCR packet both carry
+    /// (the same transport): nothing is changed, trimmed or gated.
+    Packet,
+}
+
 /// What the timestamp stage needs to know about a keyframe splice (see
 /// [`crate::StageCtx::splice`]). Values are in the time base of the new input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SpliceInfo {
     /// PTS of the first picture (or audio frame) of the new input.
     pub pts: Option<u64>,
@@ -192,6 +210,9 @@ pub struct SpliceInfo {
     pub pcr: Option<u64>,
     /// The cut is at a random access point.
     pub aligned: bool,
+    /// The new input joins the content of the old one exactly (same timeline): the offsets
+    /// stay as they are.
+    pub join: Option<JoinKind>,
 }
 
 /// The data of a target input that arrived before the cut; see the module docs.
@@ -211,8 +232,27 @@ pub(crate) struct SpliceBuffer {
     points: VecDeque<CutPoint>,
     /// `(index, pcr)` of the latest PCRs on the PCR PID.
     pcrs: VecDeque<(u64, u64)>,
+    /// `(index, pcr)` of the grid packets (see [`is_grid_packet`]).
+    grid: VecDeque<(u64, u64)>,
+    /// The last PCR on the PCR PID.
+    last_pcr: Option<u64>,
+    /// Data from this packet on is kept (up to [`MAX_BUFFER_BYTES`]): the target of a join
+    /// that leads the input on air, until the old input reaches the join point.
+    hold_from: Option<u64>,
     first_data: Option<Instant>,
     last_data: Option<Instant>,
+}
+
+/// Clear video without a keyframe in this much buffered PCR grid (10 s, 27 MHz) is joined at
+/// the grid instead: its keyframes are not found (scrambled, or a stream the scanner does not
+/// understand).
+const NO_KEYFRAME_TICKS: i64 = 10 * 27_000_000;
+
+/// Whether a PCR packet with `pcr` is a grid packet, `last` being the PCR before it on its PID:
+/// the first PCR at or after a multiple of half a second. Two inputs that carry the same
+/// transport have the same grid.
+pub(crate) fn is_grid_packet(last: Option<u64>, pcr: u64) -> bool {
+    last.is_some_and(|l| l / GRID_TICKS != pcr / GRID_TICKS)
 }
 
 impl SpliceBuffer {
@@ -229,6 +269,9 @@ impl SpliceBuffer {
             pes: None,
             points: VecDeque::new(),
             pcrs: VecDeque::new(),
+            grid: VecDeque::new(),
+            last_pcr: None,
+            hold_from: None,
             first_data: None,
             last_data: None,
         }
@@ -265,7 +308,14 @@ impl SpliceBuffer {
                 if self.pcrs.len() == MAX_PCR_SAMPLES {
                     self.pcrs.pop_front();
                 }
-                self.pcrs.push_back((index, pcr.to_27mhz()));
+                let pcr = pcr.to_27mhz();
+                self.pcrs.push_back((index, pcr));
+                if is_grid_packet(self.last_pcr.replace(pcr), pcr) {
+                    if self.grid.len() == MAX_GRID_POINTS {
+                        self.grid.pop_front();
+                    }
+                    self.grid.push_back((index, pcr));
+                }
             }
             if Some(pid) != clock {
                 continue;
@@ -321,8 +371,9 @@ impl SpliceBuffer {
         while self.chunks.len() > 1 {
             let (front, at) = &self.chunks[0];
             let front_end = self.base + front.packet_count() as u64;
-            let stale =
-                newest.is_some_and(|kf| front_end <= kf.index && *at + AUDIO_MARGIN < kf.at);
+            let held = self.hold_from.is_some_and(|h| front_end > h);
+            let stale = !held
+                && newest.is_some_and(|kf| front_end <= kf.index && *at + AUDIO_MARGIN < kf.at);
             if !stale && self.bytes <= MAX_BUFFER_BYTES {
                 break;
             }
@@ -335,6 +386,108 @@ impl SpliceBuffer {
         }
         while self.pcrs.front().is_some_and(|&(i, _)| i < self.base) {
             self.pcrs.pop_front();
+        }
+        while self.grid.front().is_some_and(|&(i, _)| i < self.base) {
+            self.grid.pop_front();
+        }
+    }
+
+    /// The kind of join this target allows: at a keyframe when its video has keyframes the
+    /// scanner finds (clear video), else at a grid packet when it has a PCR (radio, video that
+    /// is scrambled or that the scanner does not understand: no keyframe in
+    /// [`NO_KEYFRAME_TICKS`] of buffered PCR grid). `None`: not known yet.
+    pub(crate) fn join_kind(&self) -> Option<JoinKind> {
+        if self.plan.needs_keyframe() && self.points.iter().any(|p| p.keyframe) {
+            return Some(JoinKind::Keyframe);
+        }
+        self.plan.pcr_pid?;
+        let span = match (self.grid.front(), self.grid.back()) {
+            (Some(a), Some(b)) => pcr_diff(b.1, a.1),
+            _ => return None,
+        };
+        (!self.plan.needs_keyframe() || span >= NO_KEYFRAME_TICKS).then_some(JoinKind::Packet)
+    }
+
+    /// The join points buffered for `kind`, oldest first: `(index, key)` where the key is the
+    /// keyframe's PTS (90 kHz) or the grid packet's PCR (27 MHz).
+    pub(crate) fn join_points(&self, kind: JoinKind) -> Vec<(u64, u64)> {
+        match kind {
+            JoinKind::Keyframe => self
+                .points
+                .iter()
+                .filter(|p| p.keyframe)
+                .filter_map(|p| Some((p.index, p.pts?)))
+                .collect(),
+            JoinKind::Packet => self.grid.iter().copied().collect(),
+        }
+    }
+
+    /// Whether the target can be joined at `now`: data flows since at least `settle` and it
+    /// delivered a join point of `kind`.
+    pub(crate) fn ready_to_join(&self, kind: JoinKind, now: Instant, settle: Duration) -> bool {
+        let settled = self
+            .first_data
+            .is_some_and(|t| now.saturating_duration_since(t) >= settle);
+        let flowing = self
+            .last_data
+            .is_some_and(|t| now.saturating_duration_since(t) < FLOWING);
+        settled && flowing && !self.join_points(kind).is_empty()
+    }
+
+    /// Keeps the data from packet `index` on (`None`: trim as usual).
+    pub(crate) fn hold_from(&mut self, index: Option<u64>) {
+        self.hold_from = index;
+    }
+
+    /// Keeps everything buffered now and what comes after it (the audio in front of a
+    /// keyframe stays too).
+    pub(crate) fn hold_all(&mut self) {
+        self.hold_from = Some(self.base);
+    }
+
+    /// Joins the target at its join point `index` of `kind`. A keyframe join is a splice at
+    /// that keyframe (marked as a join: the timestamps stay); a packet join hands out every
+    /// packet from the grid packet on, with no gate. Audio may start `audio_lead` before a
+    /// keyframe (see [`Self::splice`]).
+    pub(crate) fn splice_join(
+        &self,
+        kind: JoinKind,
+        index: u64,
+        audio_lead: u64,
+        audio_ends: &[(u16, u64)],
+    ) -> Option<(Bytes, Option<SpliceGate>, SpliceInfo)> {
+        match kind {
+            JoinKind::Keyframe => {
+                let point = self
+                    .points
+                    .iter()
+                    .find(|p| p.index == index && p.keyframe)
+                    .copied()?;
+                let (data, gate, mut info) = self.splice_with(Some(point), audio_lead, audio_ends);
+                info.join = Some(JoinKind::Keyframe);
+                Some((data, Some(gate), info))
+            }
+            JoinKind::Packet => {
+                let pcr = self.grid.iter().find(|g| g.0 == index)?.1;
+                let mut out = BytesMut::new();
+                let mut at = self.base;
+                for (chunk, _) in &self.chunks {
+                    for raw in chunk.packets() {
+                        if at >= index {
+                            out.extend_from_slice(raw);
+                        }
+                        at += 1;
+                    }
+                }
+                let info = SpliceInfo {
+                    pts: None,
+                    dts: None,
+                    pcr: Some(pcr),
+                    aligned: true,
+                    join: Some(JoinKind::Packet),
+                };
+                Some((out.freeze(), None, info))
+            }
         }
     }
 
@@ -410,6 +563,17 @@ impl SpliceBuffer {
         point: Option<CutPoint>,
         audio_lead: u64,
     ) -> (Bytes, SpliceGate, SpliceInfo) {
+        self.splice_with(point, audio_lead, &[])
+    }
+
+    /// [`Self::splice`] for a keyframe join: the audio of the PIDs in `audio_ends` starts right
+    /// after the PTS given there (where the old input's audio ended).
+    fn splice_with(
+        &self,
+        point: Option<CutPoint>,
+        audio_lead: u64,
+        audio_ends: &[(u16, u64)],
+    ) -> (Bytes, SpliceGate, SpliceInfo) {
         let mut gate = match point {
             Some(p) => SpliceGate::new(&self.plan, self.base, p.index, p.pts),
             None => SpliceGate::new(&self.plan, self.base, self.end, None),
@@ -417,6 +581,7 @@ impl SpliceBuffer {
         gate.audio_from = gate
             .cut_pts
             .map(|c| pts_add(c, -i64::try_from(audio_lead).unwrap_or(0)));
+        gate.audio_after = audio_ends.to_vec();
         let mut out = BytesMut::new();
         for (chunk, _) in &self.chunks {
             gate.filter_into(chunk.data(), &mut out);
@@ -426,6 +591,7 @@ impl SpliceBuffer {
             dts: point.and_then(|p| p.dts),
             pcr: point.and_then(|p| self.pcr_at(p.index)),
             aligned: point.is_some_and(|p| p.keyframe),
+            join: None,
         };
         (out.freeze(), gate, info)
     }
@@ -453,6 +619,9 @@ pub(crate) struct SpliceGate {
     cut_pts: Option<u64>,
     /// Audio starts at the first PES at or after this PTS (the cut's PTS, or earlier).
     audio_from: Option<u64>,
+    /// Per audio PID: the PTS of the last audio frame the old input sent, on the same timeline
+    /// (a keyframe join): that audio starts at the first PES after it instead.
+    audio_after: Vec<(u16, u64)>,
     video: Option<u16>,
     video_state: VideoState,
     /// The current video PES is a leading picture being dropped.
@@ -476,6 +645,7 @@ impl SpliceGate {
             cut,
             cut_pts,
             audio_from: cut_pts,
+            audio_after: Vec::new(),
             video: plan.video,
             video_state: VideoState::Waiting,
             dropping: false,
@@ -545,19 +715,33 @@ impl SpliceGate {
             if !pusi {
                 return false;
             }
-            let start = match (self.audio_from, pes_pts()) {
-                // Audio may come before the keyframe in the mux: start at the first frame
-                // at or after the cut, wherever it is. A frame before the cut in the mux that
-                // is much later than the cut's picture is on another timeline (the last audio
-                // of a looping file's previous pass); from the cut on every frame counts.
-                (Some(from), Some(pts)) => {
-                    pts_at_or_after(pts, from)
+            let after = self.audio_after.iter().find(|a| a.0 == pid).map(|a| a.1);
+            let start = match (after, self.audio_from, pes_pts()) {
+                // A keyframe join: the old input's audio ended at `last` on the same timeline;
+                // the new audio goes on right after it (wherever it is in the mux), so it
+                // neither repeats nor leaves out a frame, with or without a timestamp stage.
+                (Some(last), _, Some(pts)) => {
+                    pts_diff(pts, last) > 0
                         && (at_cut
                             || self
                                 .cut_pts
                                 .is_none_or(|c| pts_diff(pts, c) <= AUDIO_START_LIMIT))
                 }
-                _ => at_cut,
+                (Some(_), _, None) => at_cut,
+                (None, from, pts) => match (from, pts) {
+                    // Audio may come before the keyframe in the mux: start at the first frame
+                    // at or after the cut, wherever it is. A frame before the cut in the mux that
+                    // is much later than the cut's picture is on another timeline (the last audio
+                    // of a looping file's previous pass); from the cut on every frame counts.
+                    (Some(from), Some(pts)) => {
+                        pts_at_or_after(pts, from)
+                            && (at_cut
+                                || self
+                                    .cut_pts
+                                    .is_none_or(|c| pts_diff(pts, c) <= AUDIO_START_LIMIT))
+                    }
+                    _ => at_cut,
+                },
             };
             if start {
                 self.audio[k].1 = true;
@@ -737,6 +921,186 @@ impl Holdback {
             self.held[k].push(*raw);
         }
         (!out.is_empty()).then(|| TsChunk::new_unchecked(out.freeze(), chunk.recv()))
+    }
+}
+
+impl Holdback {
+    /// Hands out everything held, PID by PID (a [`JoinKind::Packet`] join: the new input
+    /// continues every PES the old one started).
+    pub(crate) fn release_all(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for held in &mut self.held {
+            for packet in held.drain(..) {
+                out.extend_from_slice(&packet);
+            }
+        }
+        self.held_pts = None;
+        out
+    }
+}
+
+/// What the input on air of a joining switch stops at (see [`JoinWatch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JoinWant {
+    /// Only follow where the input is (its newest key).
+    Follow,
+    /// Stop at the first join point whose key is one of these: the target leads and has them
+    /// buffered.
+    Keys(Vec<u64>),
+    /// Stop at the next join point: the target lags and delivers that point later.
+    Next,
+}
+
+/// Watches the input on air of an aligned stream while a switch to an input on the same
+/// timeline is pending, and stops it exactly at a join point so the new input can start at
+/// the same point (no content repeated, none skipped):
+///
+/// - [`JoinKind::Keyframe`]: the join point is the PES start of a video keyframe, its key the
+///   PTS. The input goes into the pipeline up to and including that PES start packet: the
+///   [`Holdback`] holds that picture (it never goes out) and releases the pictures before it,
+///   which are complete. Audio after it in the mux may go out; the timeline stage trims the
+///   new input's audio to where the old audio ended.
+/// - [`JoinKind::Packet`]: the join point is a grid packet (see [`is_grid_packet`]), its key the
+///   PCR. The input goes into the pipeline up to the packet before it; what the holdback holds
+///   is released, as the new input continues every PES from the grid packet on.
+#[derive(Debug)]
+pub(crate) struct JoinWatch {
+    kind: JoinKind,
+    video: Option<u16>,
+    pcr_pid: Option<u16>,
+    scanner: Option<KeyframeScanner>,
+    want: JoinWant,
+    /// The newest key seen: the highest video PTS of a PES start, or the last PCR.
+    last: Option<u64>,
+    last_pcr: Option<u64>,
+    /// The key of the join point the input stopped at.
+    stopped: Option<u64>,
+    /// Per audio PID: the PTS of the last two PES starts that went in (the newer one is held
+    /// by the [`Holdback`] and never goes out; the older one is the last audio that does).
+    audio: Vec<(u16, Option<u64>, Option<u64>)>,
+}
+
+impl JoinWatch {
+    /// A watch of the input on air with elementary streams `plan`, for joins of `kind`.
+    pub(crate) fn new(plan: &EsPlan, kind: JoinKind) -> Self {
+        let scanner = match kind {
+            JoinKind::Keyframe => plan.video.and(plan.codec).map(KeyframeScanner::new),
+            JoinKind::Packet => None,
+        };
+        Self {
+            kind,
+            video: plan.video,
+            pcr_pid: plan.pcr_pid,
+            scanner,
+            want: JoinWant::Follow,
+            last: None,
+            last_pcr: None,
+            stopped: None,
+            audio: plan.audio.iter().map(|&pid| (pid, None, None)).collect(),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> JoinKind {
+        self.kind
+    }
+
+    /// The newest key of the input on air.
+    pub(crate) fn last(&self) -> Option<u64> {
+        self.last
+    }
+
+    /// The key of the join point the input stopped at.
+    pub(crate) fn stopped(&self) -> Option<u64> {
+        self.stopped
+    }
+
+    pub(crate) fn set_want(&mut self, want: JoinWant) {
+        self.want = want;
+    }
+
+    /// Per audio PID: the PTS of the last audio frame of the input on air that goes out (the
+    /// frame after it is held back and dropped at the cut).
+    pub(crate) fn audio_ends(&self) -> Vec<(u16, u64)> {
+        self.audio
+            .iter()
+            .filter_map(|&(pid, _, released)| Some((pid, released?)))
+            .collect()
+    }
+
+    /// Scans a chunk of the input on air: how many of its packets go into the pipeline (all of
+    /// them unless the input stops inside it; none once it stopped).
+    pub(crate) fn scan(&mut self, chunk: &TsChunk) -> usize {
+        if self.stopped.is_some() {
+            return 0;
+        }
+        for (k, raw) in chunk.packets().enumerate() {
+            let p = TsPacket::new(raw);
+            let pid = p.pid();
+            if p.pusi()
+                && let Some(a) = self.audio.iter_mut().find(|a| a.0 == pid)
+                && let Some(pts) = p
+                    .payload()
+                    .and_then(|pl| PesHeader::parse(pl).ok())
+                    .and_then(|h| h.pts)
+            {
+                a.2 = a.1.replace(pts);
+            }
+            match self.kind {
+                JoinKind::Keyframe if Some(pid) == self.video => {
+                    if p.pusi()
+                        && let Some(pts) = p
+                            .payload()
+                            .and_then(|pl| PesHeader::parse(pl).ok())
+                            .and_then(|h| h.pts)
+                    {
+                        self.follow(pts, HOLD_REORDER_MAX as i64);
+                        if matches!(&self.want, JoinWant::Keys(keys) if keys.contains(&pts)) {
+                            self.stopped = Some(pts);
+                            return k + 1;
+                        }
+                    }
+                    let frame = self.scanner.as_mut().and_then(|s| s.push(&p));
+                    if self.want == JoinWant::Next
+                        && let Some(f) = frame.filter(FrameInfo::is_random_access_point)
+                        && let Some(pts) = f.pts
+                    {
+                        self.stopped = Some(pts);
+                        return k + 1;
+                    }
+                }
+                JoinKind::Packet if Some(pid) == self.pcr_pid => {
+                    let Some(pcr) = p.pcr().map(|c| c.to_27mhz()) else {
+                        continue;
+                    };
+                    let grid = is_grid_packet(self.last_pcr.replace(pcr), pcr);
+                    self.last = Some(pcr);
+                    let stop = grid
+                        && match &self.want {
+                            JoinWant::Follow => false,
+                            JoinWant::Keys(keys) => keys.contains(&pcr),
+                            JoinWant::Next => true,
+                        };
+                    if stop {
+                        self.stopped = Some(pcr);
+                        return k;
+                    }
+                }
+                _ => {}
+            }
+        }
+        chunk.packet_count()
+    }
+
+    /// Follows the newest video PTS: a PTS further back than `back` (90 kHz) is the timeline
+    /// going back (a loop), not reordering.
+    fn follow(&mut self, pts: u64, back: i64) {
+        let newer = self.last.is_none_or(|l| {
+            let d = pts_diff(pts, l);
+            d > 0 || d < -back
+        });
+        if newer {
+            self.last = Some(pts);
+        }
     }
 }
 

@@ -454,6 +454,9 @@ export interface AlignStreamView {
   buffer_bytes: number;
   /** The bound of the error of this server's clock against the decider's, milliseconds. */
   clock_uncertain_ms?: number | null;
+  /** How much of the floor allows for the lag of the backup inputs (`cover_backups`),
+   * milliseconds; absent when nothing is covered. */
+  cover_ms?: number | null;
   /** The node that runs the decider this server follows (this server's own id on the
    * decider). */
   decider?: string | null;
@@ -461,7 +464,7 @@ export interface AlignStreamView {
   delay_ms?: number | null;
   /** Against the plan, milliseconds (positive: later). */
   error_ms?: number | null;
-  /** The smallest buffer of this server, milliseconds. */
+  /** The smallest buffer of this server, milliseconds (with `cover_ms`). */
   floor_ms: number;
   /** Gaps of missing content. */
   gaps: number;
@@ -7725,6 +7728,9 @@ export interface StreamAlign {
   buffer_bytes: number;
   /** The bound of the error of this server's clock against the decider's, milliseconds. */
   clock_uncertain_ms?: number | null;
+  /** How much of the floor allows for the lag of the backup inputs (`cover_backups`),
+   * milliseconds; absent when nothing is covered. */
+  cover_ms?: number | null;
   /** The node that runs the decider this server follows (this server's own id on the
    * decider). */
   decider?: string | null;
@@ -7732,7 +7738,7 @@ export interface StreamAlign {
   delay_ms?: number | null;
   /** Against the plan, milliseconds (positive: later). */
   error_ms?: number | null;
-  /** The smallest buffer of this server, milliseconds. */
+  /** The smallest buffer of this server, milliseconds (with `cover_ms`). */
   floor_ms: number;
   /** Gaps of missing content. */
   gaps: number;

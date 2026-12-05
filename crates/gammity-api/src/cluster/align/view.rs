@@ -122,6 +122,7 @@ pub fn stream_align(l: &LocalStream, svc: Option<&ClusterService>) -> StreamAlig
         target_delay_ms: f.target_delay.map(ms),
         error_ms: f.error_ns.map(|ns| ns / 1_000_000),
         floor_ms: ms(f.floor),
+        cover_ms: (!f.cover.is_zero()).then(|| ms(f.cover)),
         max_ms: ms(f.max),
         lag_ms: None,
         buffer_bytes: u64::try_from(f.buffer_bytes).unwrap_or(u64::MAX),

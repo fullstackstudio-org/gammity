@@ -504,3 +504,261 @@ async fn twenty_switches_are_seamless() {
         "HLS video DTS steps beyond one frame: {bad:?}"
     );
 }
+
+// --- Content-continuous switches between inputs that lag (cluster-align task 12) ------------
+
+/// How far behind input `a` input `b` receives the channel.
+const BACKUP_LAG: Duration = Duration::from_secs(5);
+/// PID of the video the ffmpeg muxer writes.
+const SOURCE_VIDEO_PID: u16 = 0x100;
+
+/// FNV-1a over the elementary stream of one PES (its header left out, so a rewritten PTS does
+/// not change it).
+fn es_digest(pes: &[u8]) -> Option<u64> {
+    if pes.len() < 9 || pes[..3] != [0, 0, 1] {
+        return None;
+    }
+    let es = pes.get(9 + usize::from(pes[8])..)?;
+    Some(es.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| {
+        (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3)
+    }))
+}
+
+/// The digests of the pictures (video PES) pushed, in order (the last, possibly incomplete
+/// one left out).
+#[derive(Default)]
+struct Pictures {
+    pes: Vec<u8>,
+    digests: Vec<u64>,
+}
+
+impl Pictures {
+    fn push(&mut self, packet: &[u8; TS_PACKET_SIZE]) {
+        let p = TsPacket::new(packet);
+        if p.pid() != SOURCE_VIDEO_PID {
+            return;
+        }
+        if p.pusi() {
+            if let Some(d) = es_digest(&self.pes) {
+                self.digests.push(d);
+            }
+            self.pes.clear();
+        }
+        if let Some(payload) = p.payload() {
+            self.pes.extend_from_slice(payload);
+        }
+    }
+}
+
+/// The ffmpeg encoder that is the one source of the channel: live 25 fps H.264 with B-frames
+/// and a keyframe every second, AAC, at a constant mux rate.
+fn start_live_encoder(port: u16) -> gammity_e2e::process::ChildGuard {
+    let child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-re"])
+        .args(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-g", "25"])
+        .args(["-keyint_min", "25", "-sc_threshold", "0", "-bf", "2"])
+        .args(["-b:v", "400k", "-maxrate", "400k", "-bufsize", "400k"])
+        .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k"])
+        .args(["-muxrate", "700k", "-pes_payload_size", "0", "-f", "mpegts"])
+        .arg(format!("udp://127.0.0.1:{port}?pkt_size=1316"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ffmpeg");
+    gammity_e2e::process::ChildGuard(child)
+}
+
+/// Receives the encoder's datagrams, records the pictures of the source and sends every
+/// datagram on to input `a` at once and to input `b` [`BACKUP_LAG`] later (two paths of
+/// different length to one source).
+struct LagRelay {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+    source: std::sync::Arc<std::sync::Mutex<Pictures>>,
+}
+
+impl LagRelay {
+    fn start(listen: u16, a: u16, b: u16) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex, mpsc};
+        let socket = std::net::UdpSocket::bind(("127.0.0.1", listen)).expect("bind relay");
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("timeout");
+        let stop = Arc::new(AtomicBool::new(false));
+        let source = Arc::new(Mutex::new(Pictures::default()));
+        let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
+        let mut handles = Vec::new();
+        let flag = Arc::clone(&stop);
+        handles.push(std::thread::spawn(move || {
+            let out = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+            while !flag.load(Ordering::Relaxed) {
+                let Ok((at, data)) = rx.recv_timeout(Duration::from_millis(100)) else {
+                    continue;
+                };
+                std::thread::sleep((at + BACKUP_LAG).saturating_duration_since(Instant::now()));
+                let _ = out.send_to(&data, ("127.0.0.1", b));
+            }
+        }));
+        let (flag, pictures) = (Arc::clone(&stop), Arc::clone(&source));
+        handles.push(std::thread::spawn(move || {
+            let out = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+            let mut buf = vec![0u8; 4096];
+            while !flag.load(Ordering::Relaxed) {
+                let Ok(n) = socket.recv(&mut buf) else {
+                    continue;
+                };
+                let at = Instant::now();
+                let _ = out.send_to(&buf[..n], ("127.0.0.1", a));
+                let _ = tx.send((at, buf[..n].to_vec()));
+                let mut pictures = pictures.lock().expect("pictures");
+                for packet in buf[..n].as_chunks::<TS_PACKET_SIZE>().0 {
+                    pictures.push(packet);
+                }
+            }
+        }));
+        Self {
+            stop,
+            handles,
+            source,
+        }
+    }
+
+    /// The pictures of the source so far.
+    fn source(&self) -> Vec<u64> {
+        self.source.lock().expect("pictures").digests.clone()
+    }
+}
+
+impl Drop for LagRelay {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+/// `GET /api/v1/streams/s1/align`, its `align` block (`Null` on any error).
+async fn align_block(g: &Gammity) -> Value {
+    match http_get(
+        g.http_port,
+        "/api/v1/streams/s1/align",
+        1 << 20,
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(r) if r.status == 200 => serde_json::from_slice::<Value>(&r.body)
+            .map(|v| v["data"]["align"].clone())
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+/// An aligned stream (alone: no cluster) with `cover_backups` and two inputs of one live
+/// source, `b` 5 s behind `a`, switched by hand a→b→a→b→a. The first switch to `b` waits
+/// for it (its lag is not known yet); from then on the buffer holds the 5 s more. Every
+/// switch joins the content at a keyframe: the pictures of the UDP output are exactly the
+/// pictures of the source, in order, none repeated and none missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switches_between_inputs_lagging_0_and_5_s_neither_repeat_nor_skip() {
+    require_tool!("ffmpeg");
+    let (encoder_port, a_port, b_port) = (
+        gammity_e2e::process::udp_port(),
+        gammity_e2e::process::udp_port(),
+        gammity_e2e::process::udp_port(),
+    );
+    let relay = LagRelay::start(encoder_port, a_port, b_port);
+    let _encoder = start_live_encoder(encoder_port);
+    let rx = UdpCapture::start().await;
+    let mut g = Gammity::start(json!([{
+        "id": "s1",
+        "inputs": [
+            { "type": "udp", "id": "a", "address": "127.0.0.1", "port": a_port, "priority": 1 },
+            { "type": "udp", "id": "b", "address": "127.0.0.1", "port": b_port, "priority": 2 }
+        ],
+        "align": { "min_s": 2, "max_s": 15, "cover_backups": true },
+        "outputs": [udp_output(rx.port)]
+    }]));
+    let mut hls = HlsRecorder::default();
+    wait_on_air(&mut g, &mut hls, "a", Duration::from_secs(30)).await;
+    // Wait until b delivers too (it starts 5 s later).
+    tokio::time::sleep(BACKUP_LAG + Duration::from_secs(4)).await;
+    for to in ["b", "a", "b", "a"] {
+        assert_eq!(
+            post(
+                g.http_port,
+                "/api/v1/streams/s1/input",
+                &json!({ "input": to })
+            )
+            .await,
+            200
+        );
+        wait_on_air(&mut g, &mut hls, to, Duration::from_secs(20)).await;
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        g.assert_alive();
+        if to == "a" {
+            let align = align_block(&g).await;
+            let cover = align["cover_ms"].as_u64().unwrap_or(0);
+            eprintln!("on a: cover {cover} ms, floor {} ms", align["floor_ms"]);
+            assert!(
+                cover.abs_diff(5000) <= 500,
+                "on a the buffer covers the 5 s of b: {align}"
+            );
+        }
+    }
+    let log = g.log();
+    let cap = rx.collect(1, &mut g).await;
+    let source = relay.source();
+    drop(relay);
+
+    let joins = log
+        .lines()
+        .filter(|l| {
+            l.contains("input switch")
+                && (l.contains("join=keyframe") || l.contains("join=\"keyframe\""))
+        })
+        .count();
+    assert_eq!(
+        joins, 4,
+        "every switch joins the content at a keyframe\n{log}"
+    );
+
+    let mut out = Pictures::default();
+    for packet in cap.data.as_chunks::<TS_PACKET_SIZE>().0 {
+        out.push(packet);
+    }
+    let index: std::collections::HashMap<u64, usize> =
+        source.iter().enumerate().map(|(k, &d)| (d, k)).collect();
+    let at: Vec<usize> = out
+        .digests
+        .iter()
+        .map(|d| {
+            *index
+                .get(d)
+                .expect("every output picture is a source picture")
+        })
+        .collect();
+    eprintln!(
+        "{} source pictures, {} output pictures (source {}..{})",
+        source.len(),
+        at.len(),
+        at.first().copied().unwrap_or(0),
+        at.last().copied().unwrap_or(0)
+    );
+    assert!(at.len() > 25 * 40, "{} pictures out", at.len());
+    let breaks: Vec<(usize, usize)> = at
+        .windows(2)
+        .filter(|w| w[1] != w[0] + 1)
+        .map(|w| (w[0], w[1]))
+        .collect();
+    assert!(
+        breaks.is_empty(),
+        "pictures repeated or missing (source index before, after): {breaks:?}"
+    );
+    let a = analyze(&cap.data);
+    assert!(a.cc_errors.is_empty(), "CC errors {:?}", a.cc_errors);
+}

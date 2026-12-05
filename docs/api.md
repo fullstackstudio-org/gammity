@@ -1808,7 +1808,9 @@ every align key); no request waits for another server. Answers only gain fields.
 (`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`, `unsupported`, `fed_by_member`,
 `off`, `no_memory`), `reason` (`too_far_behind`, `max_reached`, `byte_cap`, `no_pcr`, `timeline_jump`; `no_video` from an older server) with `reason_ms`,
 `generation` of the plan applied, `delay_ms` (the buffer now), `target_delay_ms` (what the plan asks), `error_ms`
-(when it sends against the plan, positive: later), `floor_ms`, `max_ms`, `lag_ms` (how much later than the earliest
+(when it sends against the plan, positive: later), `floor_ms` (including `cover_ms`), `cover_ms` (the part of the floor
+that allows for the lag of the backup inputs with `cover_backups`; absent when nothing is covered), `max_ms`, `lag_ms`
+(how much later than the earliest
 member of the set this server receives the content), `buffer_bytes`, `clock_uncertain_ms` (bound of the error of this
 server's clock against the decider's), `decider` (the node whose plans it follows), `plan_age_ms`, the counters
 `steps_wait`, `steps_drop`, `gaps` and `retargets` (moves of the group target it was told of since it started) and

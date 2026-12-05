@@ -159,6 +159,11 @@ export type AlertSeverity = "info" | "warning" | "critical";
 /** Alignment defaults for every aligned stream (`settings.align`); `streams[].align` overrides
  * any of them per stream. Changes apply live. */
 export interface AlignDefaults {
+  /** Whether the buffer allows for the lag of the stream's backup inputs: it grows by how
+   * much later than the input on air the latest input delivers the same content (learnt
+   * while each was on air), so a switch between inputs of this server neither repeats
+   * nor skips content. Costs that much more delay and memory. */
+  cover_backups?: boolean;
   /** Bit-rate cap (Mbit/s) that bounds the memory of the alignment buffer: it never holds
    * more than `max_s` times this rate. 1 to 200. */
   max_bitrate_mbps?: number;
@@ -6466,6 +6471,9 @@ export interface Stream {
  * section `{}` aligns with every server that runs the channel with `align`, with the
  * defaults of `settings.align`. Every value left out comes from `settings.align`. */
 export interface StreamAlign {
+  /** Override of `settings.align.cover_backups`: whether the buffer allows for the lag of
+   * the stream's backup inputs. */
+  cover_backups?: boolean | null;
   /** Channels with the same key are the same channel on every server. Default: the stream
    * id. */
   key?: string | null;

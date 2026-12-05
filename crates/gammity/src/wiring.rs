@@ -448,6 +448,16 @@ fn align_config(
         fed_from,
         alone,
         budget: budget.cloned(),
+        covered: if align.cover_backups {
+            stream
+                .inputs
+                .iter()
+                .filter(|i| i.enabled())
+                .map(|i| i.id().to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 

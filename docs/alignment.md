@@ -225,14 +225,49 @@ rate`, bounded by `max_s x max_bitrate_mbps`. The fastest server of a set holds 
   `align.min_s` or `align.max_s` can therefore restart a stable input, as a change of its own delay does. See
   [inputs.md](inputs.md#stable-mode).
 - **Failover** between the inputs of one stream (see [failover.md](failover.md)) happens in front of the playout
-  buffer. A switch to an input that lags the first one is absorbed as a wait or a skip at the next keyframe, and the
-  server returns to the group schedule by itself. Making a failover invisible in the content itself is a later stage.
+  buffer. On an aligned stream a switch between two inputs of the same content **joins the content**: see
+  [Switching inputs without a jump](#switching-inputs-without-a-jump).
 - An **inline transcoder** is aligned on its input side: the stream in front of it carries `align`, and `align` on a
   rendition stream is a validation error pointing at the source. Renditions of different servers then differ by the
   difference in encoder latency, which is not corrected.
 - An `hls` input without `stable` on an aligned stream with `min_s` below 10 gets a warning, because HLS arrives in
   bursts and the buffer can run dry between segments.
 - `align` on an on-demand stream is allowed, with a warning: its first byte comes one delay after the start.
+
+## Switching inputs without a jump
+
+The inputs of one stream often carry the same channel over different paths (a DVB receiver and a CDN pull of the same
+encode), each at its own delay. On an aligned stream a switch between two such inputs neither repeats nor skips
+content, as long as both carry the same timeline (the same keyframes with the same PTS, or for radio and scrambled
+channels the same transport with the same PCR) and the input on air still delivers:
+
+- **The content is joined at a keyframe.** The input on air stops right before a keyframe and the new input starts at
+  exactly that keyframe: what the new input delivers before it (the overlap) is dropped. The audio is trimmed with it:
+  the new input's audio starts with the first frame after the last one of the old input, whatever the timestamps
+  setting (`continuous` or `passthrough`), so no audio frame repeats or goes missing either. The timestamp stage keeps
+  its offsets at such a join, since the timeline does not change; its own audio trim then has nothing left to do.
+- **Radio and scrambled channels** are joined at a packet of the PCR grid (see [Radio and scrambled
+  channels](#radio-and-scrambled-channels)): the old input stops before that packet and the new one starts with it.
+- **The new input lags** (or is level): the old input stops at its next keyframe and the cut waits until the new input
+  delivers that keyframe. The playout buffer bridges the wait when it holds enough: with `cover_backups` (below) it
+  does; without it the output pauses for the lag and the stream returns to the group schedule by itself.
+- **The new input leads**: the old input plays on until it reaches a keyframe the new input has buffered, then the cut
+  replays the new input from there at once and the buffer places it by its content. Nothing waits.
+- The switch event and log line say `content joined at a keyframe` (or `at a PCR packet`; the log field `join`).
+
+The usual cut (at the new input's next keyframe, see [failover.md](failover.md)) stays for inputs further apart than
+`max_s`, for inputs that are not on one timeline, for a join that does not come about within `max_s`, and for a
+failover after the input on air **stopped**: then there is nothing left to join to, and the switch can skip up to the
+rest of a GOP (or, at a pause, up to the time it took to notice the outage).
+
+**`cover_backups`.** A switch to an input that lags can only be seamless when the buffer already holds at least that
+lag. With `cover_backups: true` the playout buffer learns the lag of every input of the stream while that input is on
+air (the low envelope of its arrival against its content, like the live edge) and raises its floor by how much later
+than the input on air the latest of them delivers. A switch to that input then joins the content without a pause. The
+cost is the delay and memory of that lag on top of the minimum, and only the server's own floor grows: the decider sees
+the higher floor (`floor_ms`, with `cover_ms` the part for the backups) and plans the group with it, so all servers of
+the set hold the extra delay. The first switch to an input whose lag is not known yet pauses once. A jump of the source
+timeline forgets the lags; an input that is removed is forgotten too. The cover never exceeds `max_s`.
 
 ## Clocks
 
@@ -281,6 +316,7 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
 | `slew_ppm` | 200 (0 to 20000) | Limit of the correction that holds a server on the plan. |
 | `raise_after_s` | 60 (10 to 3600) | How long a server must be behind before the target rises. |
 | `memory_mb` | 1024 (64 to 65536) | Memory all alignment buffers of this server may hold together (`settings.align` only). Beyond it a stream plays with its minimum: `no_memory`. |
+| `cover_backups` | `false` | The buffer allows for the lag of the stream's backup inputs, so a switch to a lagging input joins the content without a pause. See [Switching inputs without a jump](#switching-inputs-without-a-jump). |
 
 Validation errors: ranges, `with` naming something that is no node or group (or a link upstream), `align` on a
 rendition stream, `max_s` not above `min_s`, a stable delay at or above `max_s`. Warnings: `with` that names no other
@@ -341,14 +377,16 @@ timeline by a run of keyframes with the same PTS and the same digest of their pi
 
 - **Radio and scrambled channels** are identified by their PCR (see [Radio and scrambled
   channels](#radio-and-scrambled-channels)), so the servers must receive the same transport stream with the same PCR;
-  a server that restamps the PCR is `different_source`. Their steps and a failover to a lagging input move content in
-  half-second units of the PCR grid instead of whole GOPs; the part of a unit around a switch can be lost.
+  a server that restamps the PCR is `different_source`. Their steps move content in half-second units of the PCR grid
+  instead of whole GOPs.
 - **One program** per stream.
 - **Same encode.** A server that restamps or remuxes the stream on the way (another gammity with continuous
   timestamps, a provider's remux), or another encoding of the same programme, is `different_source` until a later stage
   matches by content digest alone or by an operator offset.
 - **The hot-standby pair** (`cluster.standby`) has no controller and no alignment yet.
-- **Failover between inputs** of one stream is a wait or a skip at the next keyframe, not seamless in content.
+- **Failover between inputs** of one stream joins the content only while the input on air still delivers (a manual
+  switch, a return, a switch for low bit rate or a stalling source); after an input stopped the switch can skip up to
+  the rest of a GOP. A switch to a lagging input pauses for its lag unless `cover_backups` holds it.
 - **HLS and DASH segments** are not interchangeable between servers; only the moment of the content is aligned.
 - **The link** does not use alignment yet: a viewer that is moved between servers lands at the same moment of the
   content, but a link pull does not choose its source by alignment state. The [balancer](#the-balancer) does.

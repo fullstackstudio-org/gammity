@@ -157,9 +157,11 @@ impl PacketStage for CcFix {
         }
     }
 
-    fn on_input_switch(&mut self, _ctx: &mut StageCtx) {
+    fn on_input_switch(&mut self, ctx: &mut StageCtx) {
         self.resync.fill();
-        self.pending_discontinuity = self.switch_discontinuity;
+        // A join of two inputs on the same timeline continues the timestamps: nothing to flag.
+        let joined = ctx.splice.as_ref().is_some_and(|s| s.join.is_some());
+        self.pending_discontinuity = self.switch_discontinuity && !joined;
     }
 
     fn resume(&mut self, carry: &CarryState, _ctx: &mut StageCtx) {
