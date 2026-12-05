@@ -501,6 +501,73 @@ async fn a_stream_restart_keeps_continuity_counters_and_flags_the_discontinuity(
     assert_eq!(tracker.len(), 0);
 }
 
+/// A lock loss on a stream without a backup: when the input comes back with counters of its
+/// own, the output continues its counters and flags the discontinuity on the PCR PID.
+#[tokio::test(start_paused = true)]
+async fn an_input_that_resumes_after_an_outage_keeps_the_counters_and_flags_the_discontinuity() {
+    let (tracker, registry, mut sup) = setup();
+    let source = MockSourceFactory::new("mock://cc-outage");
+    let pipeline: Arc<dyn PipelineFactory> =
+        Arc::new(crate::ProcessorFactory::new(crate::ProcessingSpec {
+            // The time base is not rewritten, so the flag is what tells receivers.
+            timestamps: crate::Timestamps::Passthrough,
+            ..crate::ProcessingSpec::default()
+        }));
+    let base = spec(
+        "s",
+        &source,
+        pipeline,
+        Vec::new(),
+        StreamSettings::default(),
+    );
+    sup.apply(ApplyPlan::Add(base)).await;
+    let info = sup.view().stream(&StreamId::new("s")).expect("s");
+    let mut rx = info.bus.subscribe();
+
+    assert!(mock::wait_until(WAIT, || source.is_running()).await);
+    for round in 0..20u64 {
+        assert!(source.feed(program_chunk((round & 0x0F) as u8, round * 5)));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    // The outage: nothing arrives for longer than the no-data window.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    // The input returns with unrelated counters.
+    for round in 0..20u64 {
+        assert!(source.feed(program_chunk(((round + 9) & 0x0F) as u8, 7777 + round * 5)));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        packets.extend(c.packets().copied());
+    }
+    let pid_of = |p: &[u8; 188]| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+    for pid in [0u16, 0x1000, PID] {
+        let mut last: Option<u8> = None;
+        for p in packets.iter().filter(|p| pid_of(p) == pid) {
+            let cc = p[3] & 0x0F;
+            let has_payload = p[3] & 0x10 != 0;
+            if let Some(prev) = last {
+                let want = if has_payload { (prev + 1) & 0x0F } else { prev };
+                assert_eq!(cc, want, "CC break on PID {pid:#x}");
+            }
+            last = Some(cc);
+        }
+    }
+    let flagged = packets
+        .iter()
+        .filter(|p| pid_of(p) == PID && p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x80 != 0)
+        .count();
+    assert_eq!(
+        flagged, 1,
+        "one discontinuity on the PCR PID after the outage"
+    );
+
+    sup.shutdown().await;
+    registry.shutdown().await;
+    assert_eq!(tracker.len(), 0);
+}
+
 /// Task 15.7: removing many streams at once (the tuner jobs of a node whose fence ended)
 /// takes about one stop timeout in all, even when every output ignores its cancellation and
 /// has to be aborted.

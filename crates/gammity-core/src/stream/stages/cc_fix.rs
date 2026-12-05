@@ -16,7 +16,8 @@
 
 use std::fmt;
 
-use gammity_ts::packet::{TS_PACKET_SIZE, discontinuity_packet};
+use gammity_ts::TsPacket;
+use gammity_ts::packet::{TS_PACKET_SIZE, discontinuity_packet, set_discontinuity};
 
 use crate::analyzer::psi::PidSet;
 use crate::batch::TsBatch;
@@ -32,6 +33,9 @@ pub struct CcFix {
     offset: Box<[u8; 0x2000]>,
     resync: PidSet,
     pending_discontinuity: bool,
+    /// The next PCR packet of the output PCR PID gets the `discontinuity_indicator` itself (the
+    /// adaptation-only packet tells receivers, this one is what TR 101 290 2.3.b looks at).
+    flag_next_pcr: bool,
     /// Flag an input switch with a discontinuity packet (passthrough timestamps).
     switch_discontinuity: bool,
 }
@@ -58,6 +62,7 @@ impl CcFix {
             offset: Box::new([0; 0x2000]),
             resync: PidSet::default(),
             pending_discontinuity: false,
+            flag_next_pcr: false,
             switch_discontinuity: true,
         }
     }
@@ -106,6 +111,16 @@ impl CcFix {
         self.resync.fill();
     }
 
+    /// Sets the `discontinuity_indicator` on the first PCR packet of `pcr_pid` after a switch.
+    fn flag_pcr(&mut self, p: &mut [u8; TS_PACKET_SIZE], pcr_pid: Option<u16>) {
+        if !self.flag_next_pcr || pcr_pid != Some((u16::from(p[1] & 0x1F) << 8) | u16::from(p[2])) {
+            return;
+        }
+        if TsPacket::new(p).pcr().is_some() && set_discontinuity(p, true).unwrap_or(false) {
+            self.flag_next_pcr = false;
+        }
+    }
+
     fn fix(&mut self, p: &mut [u8; TS_PACKET_SIZE]) {
         let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
         let idx = usize::from(pid);
@@ -137,8 +152,9 @@ impl CcFix {
 
 impl PacketStage for CcFix {
     fn process(&mut self, batch: &mut TsBatch, ctx: &mut StageCtx) {
+        let pcr_pid = plan(ctx).and_then(|p| p.pcr_pid);
         if self.pending_discontinuity
-            && let Some(pcr) = plan(ctx).and_then(|p| p.pcr_pid)
+            && let Some(pcr) = pcr_pid
         {
             let cc = self.last_cc(pcr).unwrap_or(0);
             if let Ok(pkt) = discontinuity_packet(pcr, cc) {
@@ -147,6 +163,7 @@ impl PacketStage for CcFix {
                     self.pending_discontinuity = false;
                     for p in batch.iter_mut().skip(1) {
                         self.fix(p);
+                        self.flag_pcr(p, pcr_pid);
                     }
                     return;
                 }
@@ -154,6 +171,7 @@ impl PacketStage for CcFix {
         }
         for p in batch.iter_mut() {
             self.fix(p);
+            self.flag_pcr(p, pcr_pid);
         }
     }
 
@@ -162,6 +180,7 @@ impl PacketStage for CcFix {
         // A join of two inputs on the same timeline continues the timestamps: nothing to flag.
         let joined = ctx.splice.as_ref().is_some_and(|s| s.join.is_some());
         self.pending_discontinuity = self.switch_discontinuity && !joined;
+        self.flag_next_pcr = self.pending_discontinuity;
     }
 
     fn resume(&mut self, carry: &CarryState, _ctx: &mut StageCtx) {
@@ -169,6 +188,7 @@ impl PacketStage for CcFix {
             self.last_out.copy_from_slice(&last[..]);
             self.resync.fill();
             self.pending_discontinuity = true;
+            self.flag_next_pcr = true;
         }
     }
 
@@ -266,5 +286,39 @@ mod tests {
         );
         // Afterwards the offset sticks.
         assert_eq!(run(&mut s, &mut c, &[(0x100, 0)]), vec![(0x100, 7, false)]);
+    }
+
+    fn pcr_pkt(pid: u16, cc: u8) -> [u8; TS_PACKET_SIZE] {
+        let mut p = pkt(pid, cc);
+        p[3] = 0x30 | cc;
+        p[4] = 7;
+        p[5] = 0x10;
+        p[6..12].copy_from_slice(&[0, 0, 0, 1, 0x7E, 0]);
+        p
+    }
+
+    #[test]
+    fn the_first_pcr_packet_after_a_switch_carries_the_indicator_itself() {
+        let mut s = CcFix::new();
+        let mut c = ctx();
+        s.on_input_switch(&mut c);
+        let mut b = TsBatch::new();
+        for p in [pkt(0x100, 1), pcr_pkt(0x100, 2), pcr_pkt(0x100, 3)] {
+            b.extend_from_packets(&p).expect("aligned");
+        }
+        s.process(&mut b, &mut c);
+        let flags: Vec<(bool, bool)> = b
+            .iter()
+            .map(|p| {
+                let t = TsPacket::new(p);
+                (t.pcr().is_some(), t.discontinuity())
+            })
+            .collect();
+        // The adaptation-only packet, the payload packet, the first PCR packet (flagged), the
+        // next PCR packet (not).
+        assert_eq!(
+            flags,
+            vec![(false, true), (false, false), (true, true), (true, false)]
+        );
     }
 }

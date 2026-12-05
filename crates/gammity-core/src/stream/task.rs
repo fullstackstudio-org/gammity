@@ -759,6 +759,10 @@ struct Failover {
     publish_in: u32,
     /// Standby inputs were being prepared at the last control step.
     preparing: bool,
+    /// The input on air that delivered no data (`no_data`) at the last control step: when data
+    /// comes back, the pipeline is told as for a switch to the same input, so the counters and
+    /// the time base continue instead of showing the outage as errors.
+    outage: Option<usize>,
     /// Cancels the input monitors when the stream task ends.
     cancel: CancellationToken,
 }
@@ -832,6 +836,7 @@ impl Failover {
             last_switch: None,
             publish_in: 0,
             preparing: false,
+            outage: None,
             cancel: cancel.child_token(),
         };
         failover.apply_external();
@@ -1015,6 +1020,27 @@ impl Failover {
             .map(|s| s.id.as_str())
     }
 
+    /// Data of the input on air arrived after it had delivered nothing for the `no_data` window
+    /// (a lost lock, a source that reconnected): the source continues with counters and a clock
+    /// of its own, so the pipeline treats it like a switch to the same input. The counters
+    /// continue, and the PCR PID carries a `discontinuity_indicator` (TR 101 290 1.4 and 2.3.b
+    /// stay quiet and receivers resync). Without a backup there is no switch that would do it.
+    fn resume_after_outage(&mut self, core: &mut StreamCore, now: Instant) {
+        let Some(i) = self.outage.take() else {
+            return;
+        };
+        if self.on_air != Some(i) {
+            return;
+        }
+        let slot = &self.inputs[i];
+        let psi = slot
+            .analyzer
+            .psi()
+            .filter(|psi| health::program_known(psi, slot.pnr));
+        core.switch_input(i, None, psi, None, now);
+        tracing::info!(stream = %self.id, input = %slot.id, "input resumed after an outage: counters and time base marked");
+    }
+
     fn set_manual(&mut self, manual: Option<String>) {
         let index = manual.and_then(|m| self.inputs.iter().position(|s| s.id == m));
         self.ctl.set_manual(index);
@@ -1042,6 +1068,9 @@ impl Failover {
                 probe.set_low_bitrate(low_bitrate);
                 probe.set_no_data_after(no_data_after.unwrap_or(slot.no_data_after));
                 let cond = probe.update(sample, wall);
+                if cond.no_data && self.on_air == Some(i) && core.last_input().is_some() {
+                    self.outage = Some(i);
+                }
                 let since = probe.no_data_since(wall).filter(|_| cond.no_data);
                 self.ctl.report_since(i, cond, since.unwrap_or(wall), wall);
                 self.ctl.report_stall(i, probe.stalled_since(wall));
@@ -2061,6 +2090,9 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
             }
             received = recv_on_air(&mut failover.sub) => match received {
                 Ok(chunk) => {
+                    if failover.outage.is_some() && !chunk.is_empty() {
+                        failover.resume_after_outage(&mut core, Instant::now());
+                    }
                     core.ingest_gated(&chunk, &mut failover.feed, Instant::now());
                     let Some(sub) = failover.sub.as_mut() else { continue };
                     let burst = core.drain_ready(sub.rx(), budget - 1, &mut failover.feed);
@@ -3191,7 +3223,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             drain_av(&mut rx, t + 20, &mut seen);
         }
-        assert_eq!(seen.discontinuities, 1, "the switch is flagged");
+        // The adaptation-only packet and the first PCR packet after it carry the indicator.
+        assert_eq!(seen.discontinuities, 2, "the switch is flagged");
         let first_b = seen
             .frames
             .iter()
