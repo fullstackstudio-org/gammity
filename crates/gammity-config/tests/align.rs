@@ -342,10 +342,19 @@ fn passthrough_timestamps_warn_that_alignment_folds_them() {
 }
 
 #[test]
-fn a_standby_pair_warns() {
-    let mut c = clustered(json!({}));
+fn a_standby_pair_aligns_without_a_warning() {
+    // The active node of the pair decides (Task 13): no warning that it has no effect.
+    let mut c = clustered(json!({ "with": ["n2"] }));
     c["cluster"]["standby"] = json!({ "peer": "n2" });
-    assert_warning(&c, "streams[0].align", "hot-standby");
+    c["cluster"]["nodes"][0]["roles"] = json!([]);
+    c["cluster"]["groups"] = json!([]);
+    assert!(errors(&c).is_empty(), "{:?}", errors(&c));
+    let align: Vec<String> = warnings(&c)
+        .into_iter()
+        .map(|w| w.to_string())
+        .filter(|w| w.contains("align"))
+        .collect();
+    assert!(align.is_empty(), "{align:?}");
 }
 
 #[test]

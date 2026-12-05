@@ -18,6 +18,14 @@
 //! The decider is made when this node becomes controller in a term and dropped when it stops
 //! being it. Its starting knowledge is what this node persisted as a member: the group target
 //! and the lags of every member of every set, absent ones included.
+//!
+//! **A hot-standby pair** (`cluster.standby`) has no controller: there the **active** node
+//! decides ([`Decider`] made anew for every stint of being active, [`Who`]) and exchanges with
+//! its peer while the pair hears it. A pair never looks at the controller and a cluster never
+//! at the standby role, so one stream never has two deciders. A role change hands the decider
+//! over the same way a change of controller does: the new active node starts from the plans it
+//! received as a member and adopts the plan the members apply (its own streams first: their
+//! clock is its own), so the target does not move and nothing is sent until it took over.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -105,23 +113,73 @@ pub fn hold_schedule(stream: &LocalStream) -> Option<Schedule> {
     })
 }
 
+/// Who decides alignment on this node now, and in which term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    /// The controller of a cluster, in its controller term.
+    Controller(u64),
+    /// The active node of a hot-standby pair, in its stint of being active
+    /// ([`crate::cluster::standby::Standby::active_stint`]).
+    PairActive(u64),
+}
+
+impl Who {
+    /// Who decides on this node: in a pair the active node (never the controller), elsewhere
+    /// the controller. `None`: this node does not decide.
+    #[must_use]
+    pub fn of(svc: &ClusterService) -> Option<Self> {
+        match svc.standby() {
+            Some(sb) => sb.active_stint().map(Self::PairActive),
+            None => svc.controller().controller_term().map(Self::Controller),
+        }
+    }
+
+    /// The term the decider runs in and the exchanges carry.
+    #[must_use]
+    pub fn term(self) -> u64 {
+        match self {
+            Self::Controller(t) | Self::PairActive(t) => t,
+        }
+    }
+}
+
 /// One run of the driver; see the module documentation. `enabled`: the config has aligned
 /// streams (nothing runs, and nothing is kept, without).
 pub async fn tick(svc: &ClusterService, enabled: bool) {
     let align = svc.align();
     align.hold_without_decider(Instant::now());
     align.persist(false);
-    let term = svc.controller().controller_term().filter(|_| enabled);
-    match term {
-        Some(term) => decide(svc, term).await,
+    match Who::of(svc).filter(|_| enabled) {
+        Some(who) => decide(svc, who).await,
         None => {
             align.decider().take();
         }
     }
 }
 
-/// The controller's part of a tick.
-async fn decide(svc: &ClusterService, term: u64) {
+/// The members this decider exchanges with over the network: in a pair the peer while it is
+/// heard, in a cluster every peer that is `up`.
+fn members(svc: &ClusterService, who: Who) -> Vec<String> {
+    match (who, svc.standby()) {
+        (Who::PairActive(_), Some(sb)) => {
+            if sb.peer_up() {
+                vec![sb.peer().to_owned()]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => svc.with_view(|v| {
+            v.peers()
+                .filter(|(_, p)| p.state == NodeState::Up)
+                .map(|(id, _)| id.clone())
+                .collect()
+        }),
+    }
+}
+
+/// The decider's part of a tick.
+async fn decide(svc: &ClusterService, who: Who) {
+    let term = who.term();
     let align = svc.align();
     let own = svc.id().to_owned();
     let peer_plans: HashMap<String, Vec<Plan>> = {
@@ -139,12 +197,7 @@ async fn decide(svc: &ClusterService, term: u64) {
     };
     // The streams of this node: no network, the identity clock.
     let mut facts = align.local_exchange(&own, peer_plans.get(&own).map_or(&[], Vec::as_slice));
-    let up: Vec<String> = svc.with_view(|v| {
-        v.peers()
-            .filter(|(_, p)| p.state == NodeState::Up)
-            .map(|(id, _)| id.clone())
-            .collect()
-    });
+    let up = members(svc, who);
     for peer in &up {
         let plans = peer_plans.get(peer).cloned().unwrap_or_default();
         let svc = svc.clone();
@@ -226,7 +279,7 @@ impl Align {
     }
 
     /// An operator's request for `keys`: carried out by the decider of this node, or forwarded
-    /// to the controller.
+    /// to the node that decides (the controller, or the active node of a pair).
     pub async fn retarget(
         &self,
         svc: &ClusterService,
@@ -237,8 +290,12 @@ impl Align {
         if self.queue_retarget(keys, request, actor) {
             return Ok(());
         }
-        let info = svc.controller().info();
-        let Some(controller) = info.id.filter(|id| id != svc.id()) else {
+        // The decider: in a pair the active peer, in a cluster the controller.
+        let decider = match svc.standby() {
+            Some(sb) => sb.active_peer().map(str::to_owned),
+            None => svc.controller().info().id,
+        };
+        let Some(controller) = decider.filter(|id| id != svc.id()) else {
             return Err(RetargetError::NoDecider);
         };
         let Some(node) = svc.current().node(&controller).cloned() else {

@@ -100,11 +100,6 @@ impl Validator {
                     &format!("{base}.align"),
                     "there is no cluster section: the stream plays with a fixed delay of align.min_s and has nothing to align with",
                 );
-            } else if c.cluster.as_ref().is_some_and(|k| k.standby.is_some()) {
-                self.warn(
-                    &format!("{base}.align"),
-                    "alignment has no effect yet on a hot-standby pair (cluster.standby)",
-                );
             }
             if s.enabled {
                 aligned += 1;

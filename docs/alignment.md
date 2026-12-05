@@ -290,6 +290,7 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
 ## What the cluster remembers
 
 - **Plans are fenced by the controller's term.** A member answers only the controller it believes in, in that term.
+  In a hot-standby pair by the roles: only the active peer (see [The hot-standby pair](#the-hot-standby-pair)).
 - **A member that hears no decider keeps its plan.** Every server plays at the rate of the same source, so alignment
   holds for hours. After ten minutes without a plan for a stream, it holds the delay it has.
 - **A new controller moves nothing.** It adopts the plan that most aligned members apply and rebuilds the targets from
@@ -303,6 +304,31 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
   field of their own; see [mixed cluster](#radio-and-scrambled-channels).
 - **Enabling or disabling `align` restarts the stream** (inserting a buffer is a pause anyway). Changing its values
   (`min_s`, `max_s`, `with`, `key`, `retarget` and the advanced ones) applies live.
+
+## The hot-standby pair
+
+A [hot-standby pair](cluster.md#the-hot-standby-pair) (`cluster.standby`) has no controller. There the **active**
+node is the decider: it exchanges with its peer while the pair hears it, and the passive node takes plans only from its
+peer while that peer says it is active and the node is not active itself (the roles are the fence; an exchange that was
+under way during a switch is refused with `409 not_decider`). A pair never asks a controller and a cluster member never
+takes plans from a standby peer, so one stream never has two deciders.
+
+Align a channel on both nodes the same way as in a cluster (`align` on the stream, both nodes in the set). When the two
+nodes receive the channel at different moments (two receivers, two CDN paths), both send it at the moment of the later
+one plus its `min_s`.
+
+**A switch moves nothing.** At a switch (by hand, a failure or a preemption) the new active node starts its decider from
+the plans it received as the passive node and adopts the plan the members apply, its own streams first (their clock is
+its own, so the takeover needs no wait for the clocks): the target and the generation stay, nobody pauses or skips.
+Until it has taken over it sends nothing, and both nodes keep what they apply. The output of the new active node then
+continues at the content position of the old one: in the integration test within 2.5 ms of it, against the 3 s the
+two nodes received the channel apart; see [What viewers see at a switch](cluster.md#what-viewers-see-at-a-switch). Retarget requests go to the active node
+(forwarded by the passive one).
+
+**Mixed versions.** A peer of an older version does not know the exchange route: an active node of the new version
+counts it `unsupported` and asks again every 30 seconds; a passive node of the new version under an older active one
+hears no decider and plays with its floor (`no_plan`). Nothing breaks; the channel is aligned once both nodes run a
+version with the route.
 
 ## Settings
 
@@ -325,8 +351,7 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
 
 Validation errors: ranges, `with` naming something that is no node or group (or a link upstream), `align` on a
 rendition stream, `max_s` not above `min_s`, a stable delay at or above `max_s`. Warnings: `with` that names no other
-server, no `cluster` section, on-demand, a bursty `hls` input, passthrough timestamps, a hot-standby pair (alignment
-has no effect there yet) and the memory estimate.
+server, no `cluster` section, on-demand, a bursty `hls` input, passthrough timestamps and the memory estimate.
 
 ## In the dashboard
 
@@ -388,7 +413,6 @@ timeline by a run of keyframes with the same PTS and the same digest of their pi
 - **Same encode.** A server that restamps or remuxes the stream on the way (another gammity with continuous
   timestamps, a provider's remux), or another encoding of the same programme, is `different_source` until a later stage
   matches by content digest alone or by an operator offset.
-- **The hot-standby pair** (`cluster.standby`) has no controller and no alignment yet.
 - **Failover between inputs** of one stream joins the content only while the input on air still delivers (a manual
   switch, a return, a switch for low bit rate or a stalling source); after an input stopped the switch can skip up to
   the rest of a GOP. A switch to a lagging input pauses for its lag unless `cover_backups` holds it.

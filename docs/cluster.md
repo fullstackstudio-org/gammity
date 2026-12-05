@@ -1717,6 +1717,16 @@ does not matter.
   The two nodes run their streams independently, so the continuity counters, the PCR and the PTS jump once at the
   switch, as after a restart of the output; decoders resynchronise on the next keyframe (typically within one GOP).
   A connection-based destination sees the old session end and a new one start.
+- **Aligned streams** ([alignment](alignment.md#the-hot-standby-pair), `align` on the stream on both nodes): the new
+  node continues at the content position of the old one, so viewers neither see a stretch again nor miss one, even when
+  the two nodes receive the channel seconds apart. Only the packets pause for the hand-over. Measured by the
+  integration test `a_standby_pair_hands_over_the_decider_and_the_output_continues_in_step` (two processes on one
+  macOS machine, the nodes receiving the same content 3 s apart, a manual switch and one back, `tolerance_ms` 100):
+  the content position of the new node's output was 0.6 ms and 1.6 ms off the old node's (median over the
+  keyframes; the first keyframe after the switch 1.1 ms and 2.5 ms), with 412 ms and 403 ms without datagrams at the
+  receiver (the settle time of a manual switch). Without alignment the new node would have been 3 s off. The
+  continuity counters, PCR and PTS still jump once as described above; separate machines and a failure (instead of a
+  switch by hand) were not measured.
 - **Simulcrypt**: the new active node connects to the ECMG and asks for ECMs; until the first ECM of the new crypto
   period arrives the stream is scrambled with control words the receivers cannot know yet (a short black picture on
   CAS receivers, usually below one crypto period). Keep the crypto period short (`cas[].ecmg.cp_s`) where switches

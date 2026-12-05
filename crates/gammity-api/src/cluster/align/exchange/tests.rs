@@ -796,3 +796,110 @@ fn a_schedule_round_trips_through_the_wire() {
     assert_eq!(wire.anchor.unwrap().at_us, now.us + 1_500_000);
     assert_eq!(schedule_of(&now, &wire), Some(s));
 }
+
+/// The config of node `own` of a hot-standby pair of n0 and n1 (no controller).
+fn pair_config(dir: &std::path::Path, own: &str) -> ConfigStore {
+    let peer = if own == "n0" { "n1" } else { "n0" };
+    let path = dir.join(format!("pair-{own}.json"));
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{ "version": 1, "settings": {{ "data_dir": "{}" }},
+                "http": {{ "listeners": [ {{ "bind": "127.0.0.1:8000" }},
+                                          {{ "bind": "127.0.0.1:9000", "roles": ["cluster"] }} ] }},
+                "cluster": {{ "id": "{own}", "secret": "{SECRET}", "allow_plaintext": true,
+                    "standby": {{ "peer": "{peer}" }},
+                    "nodes": [ {{ "id": "n0", "url": "http://127.0.0.1:7", "roles": ["ingest"] }},
+                               {{ "id": "n1", "url": "http://127.0.0.1:19", "roles": ["ingest"] }} ] }} }}"#,
+            dir.join(format!("pair-data-{own}")).display()
+        ),
+    )
+    .unwrap();
+    ConfigStore::open(&path).unwrap()
+}
+
+/// An API state of node `own` of the pair with its cluster service.
+fn pair_node(dir: &std::path::Path, own: &str) -> (ApiState, ClusterService) {
+    let store = pair_config(dir, own);
+    let cluster = store.config().cluster.clone().unwrap();
+    let svc = ClusterService::new(&store, &cluster).unwrap();
+    let sup = Supervisor::new(
+        SourceRegistry::new(TaskTracker::new()),
+        SupervisorConfig::default(),
+    );
+    let runtime = RuntimeRegistry::new(sup.view(), SessionRegistry::new());
+    let (api, _commands) = ApiState::new(
+        runtime,
+        store,
+        LogBuffer::new(100),
+        CancellationToken::new(),
+    );
+    api.set_cluster(svc.clone());
+    (api, svc)
+}
+
+/// A heartbeat report of n0 with `role` (sequence `seq` of one incarnation); a passive n0
+/// handed the role over by hand (a switch).
+fn n0_report(role: StandbyRole, seq: u64) -> StandbyReport {
+    StandbyReport {
+        id: "n0".to_owned(),
+        role,
+        priority: 100,
+        yielded: role == StandbyRole::Passive,
+        wants_preempt: false,
+        incarnation: 1,
+        seq,
+        settled: true,
+    }
+}
+
+use crate::cluster::align::runtime::Who;
+use crate::cluster::standby_machine::{Report as StandbyReport, Role as StandbyRole};
+
+#[tokio::test]
+async fn a_standby_pair_hears_only_its_active_peer_while_passive_itself() {
+    let tmp = TempDir::new("align-exchange-pair");
+    let (api, svc) = pair_node(tmp.path(), "n1");
+    let (_, n0) = pair_node(tmp.path(), "n0");
+    let fake = Arc::new(FakeStreams::default());
+    let now = Now::take();
+    *fake.streams.lock().unwrap() = vec![stream("news", &now)];
+    svc.align().set_streams(Some(fake.clone()));
+    let sb = svc.standby().unwrap().clone();
+    let at_us = Now::take().us;
+    let body = request(1, 0, vec![plan_for("news", at_us)]);
+
+    // Not heard yet: the peer is not known to be active.
+    let r = run(&api, signed(&n0, "n0", &body)).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(json(r).await["error"]["code"], "not_decider");
+    assert_eq!(Who::of(&svc), None, "a starting node does not decide");
+
+    // n0 says it is active: n1 becomes passive and takes n0's plans (a pair has no
+    // controller to ask).
+    sb.on_heartbeat(n0_report(StandbyRole::Active, 1), None);
+    assert_eq!(sb.role(), StandbyRole::Passive);
+    assert_eq!(Who::of(&svc), None, "a passive node does not decide");
+    let r = run(&api, signed(&n0, "n0", &body)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(fake.applied.lock().unwrap().len(), 1);
+    assert_eq!(svc.align().heard().unwrap().from, "n0");
+
+    // n0 is passive now (a switch): n1 takes the role and decides, and refuses n0's plans
+    // (an exchange that was under way during the switch).
+    sb.on_heartbeat(n0_report(StandbyRole::Passive, 2), None);
+    assert_eq!(sb.role(), StandbyRole::Active);
+    let Some(Who::PairActive(stint)) = Who::of(&svc) else {
+        panic!("the active node of a pair decides");
+    };
+    let r = run(&api, signed(&n0, "n0", &body)).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(json(r).await["error"]["code"], "not_decider");
+    assert_eq!(
+        fake.applied.lock().unwrap().len(),
+        1,
+        "nothing more applied"
+    );
+    // The stint names this time of being active: the same until the role changes.
+    assert_eq!(Who::of(&svc), Some(Who::PairActive(stint)));
+}

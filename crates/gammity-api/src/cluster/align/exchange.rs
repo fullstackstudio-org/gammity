@@ -23,7 +23,9 @@
 //! # Member side
 //!
 //! A member accepts plans only from the node it holds for controller, in that node's current
-//! or a newer term (`409` otherwise, unsigned bodies never get here). It converts plan moments
+//! or a newer term (`409` otherwise, unsigned bodies never get here). In a hot-standby pair
+//! it accepts them only from its peer while the peer is heard and active and this node is
+//! not (`409 not_decider` otherwise). It converts plan moments
 //! to its own `Instant`s at hand-over and gives them to the streams by align key; a key it
 //! does not run is ignored. A plan whose wire form did not change keeps the schedule it gave
 //! before, so the conversion does not nudge a running buffer every second.
@@ -648,6 +650,34 @@ fn conflict(code: &str, message: &str) -> Response {
     refuse(StatusCode::CONFLICT, code, message)
 }
 
+/// Why this node does not take plans from `sender` in `term` (`None`: it takes them): in a cluster only from the node it
+/// holds for controller, in that term or a newer one; in a hot-standby pair only from the
+/// peer while the pair hears it and it says it is active, and never while this node is active
+/// itself (the term of a pair names the stint of the active node and is not compared: the
+/// roles are the fence). A pair never takes plans from a controller, nor a cluster member
+/// from a standby peer.
+fn refusal(svc: &ClusterService, sender: &str, term: u64) -> Option<Response> {
+    if let Some(sb) = svc.standby() {
+        return (sb.active_peer() != Some(sender)).then(|| {
+            conflict(
+                "not_decider",
+                "the sender is not the active node of this hot-standby pair",
+            )
+        });
+    }
+    let controller = svc.controller();
+    if controller.info().id.as_deref() != Some(sender) {
+        return Some(conflict(
+            "not_controller",
+            "the sender is not the controller this node knows",
+        ));
+    }
+    if let Err(stale) = controller.check_term(term) {
+        return Some(conflict("stale_term", &stale.to_string()));
+    }
+    None
+}
+
 /// Handles an exchange of `sender` on the member side; see the module documentation.
 pub async fn serve(svc: &ClusterService, sender: &str, body: &[u8]) -> Response {
     // The stamp the decider fits our clock with: as early as possible.
@@ -659,15 +689,8 @@ pub async fn serve(svc: &ClusterService, sender: &str, body: &[u8]) -> Response 
             "invalid alignment exchange",
         );
     };
-    let controller = svc.controller();
-    if controller.info().id.as_deref() != Some(sender) {
-        return conflict(
-            "not_controller",
-            "the sender is not the controller this node knows",
-        );
-    }
-    if let Err(stale) = controller.check_term(request.term) {
-        return conflict("stale_term", &stale.to_string());
+    if let Some(refused) = refusal(svc, sender, request.term) {
+        return refused;
     }
     let align = svc.align();
     align.member_heard(&request, sender, now.instant);

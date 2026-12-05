@@ -205,6 +205,33 @@ impl Standby {
         self.inner.transitions.load(Ordering::Relaxed)
     }
 
+    /// While this node is active: a number that names this stint of being active (the role
+    /// changes so far, read under the lock of the machine, so it cannot move between the role
+    /// and the count). The alignment decider of the pair runs on the active node and is made
+    /// anew for every stint (cluster alignment, Task 13).
+    #[must_use]
+    pub fn active_stint(&self) -> Option<u64> {
+        let machine = self.machine();
+        (machine.role() == Role::Active).then(|| self.transitions())
+    }
+
+    /// Whether the peer was heard within `dead_after_ms`.
+    #[must_use]
+    pub fn peer_up(&self) -> bool {
+        self.machine().peer_alive(clock::now_ms())
+    }
+
+    /// The peer, when it is heard and says it is active while this node is not: the node
+    /// that decides alignment for the pair.
+    #[must_use]
+    pub fn active_peer(&self) -> Option<&str> {
+        let machine = self.machine();
+        let active = machine.role() != Role::Active
+            && machine.peer_alive(clock::now_ms())
+            && machine.peer().is_some_and(|p| p.role == Role::Active);
+        active.then_some(self.inner.peer.as_str())
+    }
+
     fn witness(&self) -> Witness {
         self.inner
             .witness
