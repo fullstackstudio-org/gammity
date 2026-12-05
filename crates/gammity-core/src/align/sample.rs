@@ -3,6 +3,10 @@
 //! - [`Digest`]: FNV-1a over the first [`DIGEST_BYTES`] elementary stream bytes of a keyframe
 //!   access unit. TS headers, adaptation fields and the PES header are skipped, so the digest
 //!   is the same however a hop packed the stream into TS and PES packets.
+//! - [`packet_digest`]: FNV-1a over the payload of one packet of the PCR grid (radio, a channel
+//!   passed on scrambled). The TS header (continuity counter), the adaptation field (PCR) and
+//!   a clear PES header (PTS) are skipped, so a hop that renumbers or restamps the transport
+//!   does not change it; it does change when a hop repacks the packets.
 //! - [`Envelope`]: the low envelope (sliding minimum over [`ENVELOPE_WINDOW_NS`]) of arrival
 //!   minus source time. Its value says when this server receives content on its live edge;
 //!   bursts and late chunks of the input lie above it and do not move it.
@@ -99,6 +103,28 @@ impl Digest {
             self.done = true;
         }
     }
+}
+
+/// FNV-1a digest of one packet of the PCR grid; see the module documentation. A packet
+/// without payload (a PCR in an adaptation field only) digests as empty: its PCR alone then
+/// identifies it.
+#[must_use]
+pub fn packet_digest(packet: &[u8]) -> u64 {
+    let mut hash = FNV_OFFSET;
+    let Some(p) = TsPacket::from_slice(packet) else {
+        return hash;
+    };
+    let payload = p.payload().unwrap_or(&[]);
+    let bytes = if p.pusi() && !p.is_scrambled() {
+        es_after_pes_header(payload)
+    } else {
+        payload
+    };
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
 }
 
 /// The elementary stream bytes of a PES payload that starts a PES packet (empty when the

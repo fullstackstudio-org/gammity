@@ -14,7 +14,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use gammity_config::ConfigStore;
 use gammity_core::align::{
-    AlignState, AlignStatus, Anchor as CoreAnchor, Facts, LiveEdge, Sample as CoreSample, Schedule,
+    AlignState, AlignStatus, Anchor as CoreAnchor, Facts, LiveEdge, Sample as CoreSample,
+    SampleKind, Schedule,
 };
 use gammity_core::{
     RuntimeRegistry, SessionRegistry, SourceRegistry, Supervisor, SupervisorConfig, TaskTracker,
@@ -83,6 +84,7 @@ fn stream(key: &str, now: &Now) -> LocalStream {
         state: AlignState::Aligned,
         samples: (0..8u64)
             .map(|i| CoreSample {
+                kind: SampleKind::Keyframe,
                 pts: 90_000 * i,
                 digest: 0xfeed_0000 + i,
                 arrival: t + Duration::from_secs(i),
@@ -488,6 +490,11 @@ fn plans_and_facts_convert_between_the_clocks() {
             digest: 2,
             arrival_us: a.at_us,
         }],
+        pcr_samples: vec![WireSample {
+            pts: 3,
+            digest: 4,
+            arrival_us: a.at_us - 500_000,
+        }],
         edge: None,
         floor_us: 1,
         max_us: 2,
@@ -511,7 +518,14 @@ fn plans_and_facts_convert_between_the_clocks() {
     let back = m.applied.unwrap().anchor;
     assert!((back.at_us - 1_010_000_000).abs() <= 1, "{back:?}");
     assert!((back.rate_ppb + 50_000).abs() <= 1, "{back:?}");
-    assert!((m.samples[0].arrival_us - 1_010_000_000).abs() <= 1);
+    // The two lists become one, oldest first, each sample with its kind.
+    assert_eq!(m.samples.len(), 2);
+    assert_eq!((m.samples[0].kind, m.samples[0].pts), (SampleKind::Pcr, 3));
+    assert_eq!(
+        (m.samples[1].kind, m.samples[1].pts),
+        (SampleKind::Keyframe, 1)
+    );
+    assert!((m.samples[1].arrival_us - 1_010_000_000).abs() <= 1);
     assert!(m.fed());
     assert!(!m.policy.auto);
     assert_eq!(m.clock_bound_us, 200);
@@ -535,6 +549,49 @@ fn unknown_fields_are_ignored_both_ways() {
     .unwrap();
     assert!(!a.more);
     assert_eq!(a.facts[0].policy.raise_after_s, 60);
+    // Facts of stage 1 have no PCR samples.
+    assert!(a.facts[0].pcr_samples.is_empty());
+}
+
+#[test]
+fn pcr_samples_travel_apart_from_keyframes() {
+    // A channel sampled on its PCR grid: its samples never land in `samples`, the list a
+    // decider of stage 1 reads as keyframes.
+    let now = Now::take();
+    let mut s = stream("radio", &now);
+    let mut status = (*s.status).clone();
+    for (i, sample) in status.facts.samples.iter_mut().enumerate() {
+        if i >= 3 {
+            sample.kind = SampleKind::Pcr;
+        }
+    }
+    s.status = Arc::new(status);
+    let wire = wire_facts(&now, &s);
+    assert_eq!(
+        wire.samples.iter().map(|w| w.pts).collect::<Vec<_>>(),
+        vec![0, 90_000, 180_000]
+    );
+    // At most six of each kind, the newest.
+    assert_eq!(wire.pcr_samples.len(), 5);
+    assert_eq!(wire.pcr_samples[0].pts, 270_000);
+    let json = serde_json::to_value(&wire).unwrap();
+    assert_eq!(json["pcr_samples"].as_array().unwrap().len(), 5);
+    // A stage 1 decider reads the same JSON: it sees the keyframes only.
+    #[derive(serde::Deserialize)]
+    struct Stage1 {
+        samples: Vec<WireSample>,
+    }
+    let old: Stage1 = serde_json::from_value(json).unwrap();
+    assert_eq!(old.samples.len(), 3);
+    // Keyframes only: no `pcr_samples` field at all.
+    let video = wire_facts(&now, &stream("video", &now));
+    assert!(video.pcr_samples.is_empty());
+    assert!(
+        serde_json::to_value(&video)
+            .unwrap()
+            .get("pcr_samples")
+            .is_none()
+    );
 }
 
 /// A decider over a real loopback connection: the first page carries no plans (no clock

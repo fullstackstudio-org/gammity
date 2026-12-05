@@ -1547,7 +1547,7 @@
           ]
         },
         "reason": {
-          "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or\n`timeline_jump`.",
+          "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_pcr` (no clock\nto sample), `timeline_jump`, or `no_video` (from a server of stage 1).",
           "type": [
             "string",
             "null"
@@ -24542,7 +24542,7 @@
           ]
         },
         "reason": {
-          "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or\n`timeline_jump`.",
+          "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_pcr` (no clock\nto sample), `timeline_jump`, or `no_video` (from a server of stage 1).",
           "type": [
             "string",
             "null"

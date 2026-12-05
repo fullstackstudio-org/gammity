@@ -3,8 +3,10 @@
 //!
 //! Moments are microseconds of the decider's cluster clock; the exchange converts them from
 //! and to each member's clock with the fitted offset. PTS values are 33-bit source PTS
-//! (90 kHz).
+//! (90 kHz), or for a channel sampled on its PCR grid the 33-bit source PCR base (PCR / 300,
+//! also 90 kHz): one channel's plan is in the space of the samples it was made from.
 
+pub use gammity_core::align::SampleKind;
 use gammity_core::align::schedule::{pts_add, pts_diff};
 use gammity_core::align::{AlignReason, AlignState};
 
@@ -91,12 +93,14 @@ impl Anchor {
     }
 }
 
-/// One keyframe as a member received it (on its live edge).
+/// One keyframe (or packet of the PCR grid) as a member received it (on its live edge).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
-    /// Source PTS of the keyframe.
+    /// What it was taken at; samples of different kinds never match.
+    pub kind: SampleKind,
+    /// Source PTS of the keyframe, or source PCR base of the grid packet.
     pub pts: u64,
-    /// Digest of its first elementary stream bytes.
+    /// Digest of its first elementary stream bytes (of the grid packet).
     pub digest: u64,
     /// Its arrival, decider clock.
     pub arrival_us: i64,
@@ -279,6 +283,7 @@ pub fn parse_reason(name: &str) -> Option<AlignReason> {
         "max_reached" => AlignReason::MaxReached,
         "byte_cap" => AlignReason::ByteCap,
         "no_video" => AlignReason::NoVideo,
+        "no_pcr" => AlignReason::NoPcr,
         "timeline_jump" => AlignReason::TimelineJump,
         _ => return None,
     })
@@ -325,6 +330,7 @@ mod tests {
             AlignReason::MaxReached,
             AlignReason::ByteCap,
             AlignReason::NoVideo,
+            AlignReason::NoPcr,
             AlignReason::TimelineJump,
         ] {
             assert_eq!(parse_reason(r.as_str()), Some(r));

@@ -10,6 +10,11 @@
 //! with the same digest and one lag (within [`MATCH_SPREAD_US`]). The matched members form
 //! components; the largest carries the plan, the others are `different_source`.
 //!
+//! A channel without clear video (radio, passed on scrambled) is sampled on its PCR grid
+//! instead of at keyframes. Samples match only samples of their kind, and a plan is in the
+//! space of one kind: a member whose latest sample is of another kind is not on it, so a
+//! channel that changes kind (scrambling ends) is laid on a new timeline like a jump.
+//!
 //! # The base and the target
 //!
 //! A plan is a **base** mapping (content to a moment: the arrival of the content at a member
@@ -51,7 +56,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use gammity_core::align::schedule::pts_diff;
-use gammity_core::align::{AlignReason, AlignState};
+use gammity_core::align::{AlignReason, AlignState, SampleKind};
 
 use super::plan::{Anchor, MemberFacts, MemberRow, Plan, Sample, US_PER_S, ticks_us};
 
@@ -173,6 +178,8 @@ struct GroupPlan {
     target: i64,
     /// A coordinated change: from this PTS on, the target is the second value.
     next: Option<(u64, i64)>,
+    /// The kind of sample its timeline is in.
+    kind: SampleKind,
 }
 
 impl GroupPlan {
@@ -236,7 +243,7 @@ impl Member {
                 .iter()
                 .rev()
                 .take(64)
-                .any(|h| h.pts == s.pts && h.digest == s.digest)
+                .any(|h| h.kind == s.kind && h.pts == s.pts && h.digest == s.digest)
             {
                 continue;
             }
@@ -369,12 +376,13 @@ fn median(mut v: Vec<i64>) -> Option<i64> {
 
 /// The lag of `x` behind `y` when a run of [`MATCH_RUN`] consecutive recent keyframes of `x`
 /// is in `y`'s history with the same digests and one lag.
-fn match_lag(x: &Member, y: &HashMap<u64, (u64, i64)>) -> Option<i64> {
+/// Samples match only samples of their kind.
+fn match_lag(x: &Member, y: &HashMap<(SampleKind, u64), (u64, i64)>) -> Option<i64> {
     let skip = x.history.len().saturating_sub(MATCH_RECENT);
     let mut run: VecDeque<i64> = VecDeque::new();
     let mut found = None;
     for s in x.history.iter().skip(skip) {
-        match y.get(&s.pts) {
+        match y.get(&(s.kind, s.pts)) {
             Some(&(digest, arrival)) if digest == s.digest => {
                 run.push_back(s.arrival_us - arrival);
                 while run.len() > 1
@@ -582,6 +590,8 @@ impl Decider {
         if facts.clock_drift_err_ppb > ADOPT_DRIFT_PPB && !waited {
             return true;
         }
+        // The plan is in the space of the samples that member takes.
+        let kind = facts.samples.last().map(|s| s.kind).unwrap_or_default();
         let (base, next) = match applied.next {
             Some((from, next)) => {
                 let shift = next.time_of(from) - applied.anchor.time_of(from);
@@ -600,6 +610,7 @@ impl Decider {
             phased_at: now,
             target: 0,
             next,
+            kind,
         });
         key.last_move = Some(now);
         for m in key.members.values_mut() {
@@ -622,6 +633,9 @@ impl Decider {
             let Some(s) = m.latest() else {
                 return false;
             };
+            if s.kind != plan.kind {
+                return false;
+            }
             let d = plan.target_for(s.pts) - (s.arrival_us - plan.base.time_of(s.pts));
             m.floor - m.max <= d && d <= 2 * m.max
         };
@@ -713,10 +727,9 @@ impl Decider {
     /// The first plan of a key: base on the earliest arrival, the smallest target inside the
     /// most intervals.
     fn first_plan(&mut self, key: &mut Key, component: &[String], now: i64) {
-        let members: Vec<&Member> = component
-            .iter()
-            .filter_map(|id| key.members.get(id))
-            .collect();
+        let Some((kind, members)) = of_latest_kind(key, component) else {
+            return;
+        };
         let Some(p) = members
             .iter()
             .filter_map(|m| m.latest())
@@ -752,10 +765,15 @@ impl Decider {
         if let Some(r) = key.restored.as_ref()
             && let Some(old) = r.target_us
         {
-            let fresh: Vec<(&str, i64)> = members
+            let fresh: Vec<(&str, i64)> = component
                 .iter()
-                .zip(component)
-                .filter_map(|(m, id)| Some((id.as_str(), m.arrival_of(p)? - earliest)))
+                .filter_map(|id| {
+                    let m = key.members.get(id)?;
+                    if m.latest()?.kind != kind {
+                        return None;
+                    }
+                    Some((id.as_str(), m.arrival_of(p)? - earliest))
+                })
                 .collect();
             if let Some(delta) = restored_delta(r, &fresh) {
                 let hint = old - delta;
@@ -777,6 +795,7 @@ impl Decider {
             phased_at: now,
             target,
             next: None,
+            kind,
         });
         key.last_move = Some(now);
     }
@@ -784,10 +803,9 @@ impl Decider {
     /// The source jumped to another timeline: the base is laid on it so every known member
     /// keeps its offset (and its delay).
     fn new_timeline(&mut self, key: &mut Key, component: &[String], now: i64) {
-        let members: Vec<&Member> = component
-            .iter()
-            .filter_map(|id| key.members.get(id))
-            .collect();
+        let Some((kind, members)) = of_latest_kind(key, component) else {
+            return;
+        };
         let Some(p) = members
             .iter()
             .filter_map(|m| m.latest())
@@ -809,6 +827,7 @@ impl Decider {
             return;
         };
         plan.generation = generation;
+        plan.kind = kind;
         plan.base = Anchor {
             pts: p,
             at_us: at,
@@ -980,6 +999,25 @@ fn restore_absent(key: &mut Key, now: i64) {
     }
 }
 
+/// The kind of the most recent sample of a component, with its members whose latest sample is
+/// of that kind (a member that has not changed kind yet says nothing about the new timeline).
+fn of_latest_kind<'a>(key: &'a Key, component: &[String]) -> Option<(SampleKind, Vec<&'a Member>)> {
+    let members: Vec<&Member> = component
+        .iter()
+        .filter_map(|id| key.members.get(id))
+        .collect();
+    let kind = members
+        .iter()
+        .filter_map(|m| m.latest())
+        .max_by_key(|s| s.arrival_us)?
+        .kind;
+    let members = members
+        .into_iter()
+        .filter(|m| m.latest().is_some_and(|s| s.kind == kind))
+        .collect();
+    Some((kind, members))
+}
+
 /// The components of the present, eligible members with enough keyframes; every other
 /// present eligible member is a component of its own.
 fn components(key: &mut Key) -> Vec<Vec<String>> {
@@ -992,13 +1030,13 @@ fn components(key: &mut Key) -> Vec<Vec<String>> {
     for (id, m) in &mut key.members {
         m.matchable = ids.contains(id) && m.history.len() >= MATCH_RUN;
     }
-    let maps: Vec<HashMap<u64, (u64, i64)>> = ids
+    let maps: Vec<HashMap<(SampleKind, u64), (u64, i64)>> = ids
         .iter()
         .map(|id| {
             key.members[id]
                 .history
                 .iter()
-                .map(|s| (s.pts, (s.digest, s.arrival_us)))
+                .map(|s| ((s.kind, s.pts), (s.digest, s.arrival_us)))
                 .collect()
         })
         .collect();

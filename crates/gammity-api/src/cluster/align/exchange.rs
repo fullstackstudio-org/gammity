@@ -14,6 +14,12 @@
 //! pages until it sent every plan and the member says no `more`. The cursor keeps the pages
 //! of facts apart even when the facts grow between two pages (a plan applied in between). Unknown fields are ignored in both directions, so later stages can add fields.
 //!
+//! Samples travel by kind: keyframe samples in `samples` (what stage 1 knows), samples of the
+//! PCR grid (radio, channels passed on scrambled) in `pcr_samples`, which a decider of stage 1
+//! ignores. Such a decider therefore never matches a channel by its PCR samples (the channel
+//! stays `no_plan` on the members and plays with its floor) instead of taking PCR samples
+//! for keyframes.
+//!
 //! # Member side
 //!
 //! A member accepts plans only from the node it holds for controller, in that node's current
@@ -35,7 +41,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use gammity_core::align::{
-    AlignReason, AlignState, AlignStatus, Anchor as CoreAnchor, Facts, PlayoutCounters, Schedule,
+    AlignReason, AlignState, AlignStatus, Anchor as CoreAnchor, Facts, PlayoutCounters, SampleKind,
+    Schedule,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -61,7 +68,7 @@ pub const PAGE_TIMEOUT: Duration = Duration::from_millis(900);
 pub const UNSUPPORTED_RETRY: Duration = Duration::from_secs(30);
 /// Most rows of the member table a plan carries.
 pub const MAX_MEMBER_ROWS: usize = 64;
-/// Most samples a fact carries (the last six keyframes).
+/// Most samples a fact carries of each kind (the last six keyframes or grid packets).
 pub const MAX_SAMPLES: usize = 6;
 
 // ---- the wire -----------------------------------------------------------------------------
@@ -185,10 +192,10 @@ pub struct WirePlan {
     pub members: Vec<WireMember>,
 }
 
-/// One keyframe on the wire.
+/// One keyframe (or packet of the PCR grid) on the wire; its kind is the list it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireSample {
-    /// Source PTS.
+    /// Source PTS (keyframe) or source PCR base (grid packet).
     pub pts: u64,
     /// The digest, 16 hex digits.
     #[serde(with = "hex64")]
@@ -277,6 +284,10 @@ pub struct WireFacts {
     /// The last keyframes, oldest first.
     #[serde(default)]
     pub samples: Vec<WireSample>,
+    /// The last packets of the PCR grid, oldest first (a channel without clear video). Not
+    /// in `samples`, so a decider that does not know them does not take them for keyframes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pcr_samples: Vec<WireSample>,
     /// The live edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<WireEdge>,
@@ -423,7 +434,18 @@ fn us_of_duration(d: Duration) -> u64 {
 pub fn wire_facts(now: &Now, stream: &LocalStream) -> WireFacts {
     let status: &AlignStatus = &stream.status;
     let facts: &Facts = &status.facts;
-    let skip = facts.samples.len().saturating_sub(MAX_SAMPLES);
+    let samples = |kind: SampleKind| -> Vec<WireSample> {
+        let of_kind: Vec<_> = facts.samples.iter().filter(|s| s.kind == kind).collect();
+        let skip = of_kind.len().saturating_sub(MAX_SAMPLES);
+        of_kind[skip..]
+            .iter()
+            .map(|s| WireSample {
+                pts: s.pts,
+                digest: s.digest,
+                arrival_us: now.us_of(s.arrival),
+            })
+            .collect()
+    };
     let PlayoutCounters {
         steps_wait,
         steps_drop,
@@ -438,14 +460,8 @@ pub fn wire_facts(now: &Now, stream: &LocalStream) -> WireFacts {
         reason_ms: facts.reason_ms,
         input: status.input.clone(),
         fed_from: status.fed_from.clone(),
-        samples: facts.samples[skip..]
-            .iter()
-            .map(|s| WireSample {
-                pts: s.pts,
-                digest: s.digest,
-                arrival_us: now.us_of(s.arrival),
-            })
-            .collect(),
+        samples: samples(SampleKind::Keyframe),
+        pcr_samples: samples(SampleKind::Pcr),
         edge: facts.edge.map(|e| WireEdge {
             pts: e.pts,
             at_us: now.us_of(e.at),
@@ -555,16 +571,24 @@ pub fn member_facts(node: &str, clock: &Estimate, f: &WireFacts) -> MemberFacts 
         reason_ms: f.reason_ms,
         input: f.input.clone(),
         fed_from: f.fed_from.clone(),
-        samples: f
-            .samples
-            .iter()
-            .take(MAX_SAMPLES * 4)
-            .map(|s| Sample {
-                pts: s.pts,
-                digest: s.digest,
-                arrival_us: clock.from_peer(s.arrival_us),
-            })
-            .collect(),
+        samples: {
+            let of = |list: &[WireSample], kind| {
+                list.iter()
+                    .take(MAX_SAMPLES * 4)
+                    .map(move |s| Sample {
+                        kind,
+                        pts: s.pts,
+                        digest: s.digest,
+                        arrival_us: clock.from_peer(s.arrival_us),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut all = of(&f.samples, SampleKind::Keyframe);
+            all.extend(of(&f.pcr_samples, SampleKind::Pcr));
+            // Oldest first, as one list (the kinds mix only where a channel changed kind).
+            all.sort_by_key(|s| s.arrival_us);
+            all
+        },
         edge: f.edge.map(|e| (e.pts, clock.from_peer(e.at_us))),
         floor_us: us_i64(f.floor_us),
         max_us: us_i64(f.max_us),

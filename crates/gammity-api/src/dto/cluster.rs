@@ -1143,8 +1143,8 @@ pub struct StreamAlign {
     /// `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
     /// `unsupported`, `fed_by_member`, `off` or `no_memory`.
     pub state: String,
-    /// Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
-    /// `timeline_jump`.
+    /// Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_pcr` (no clock
+    /// to sample), `timeline_jump`, or `no_video` (from a server of stage 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The time behind or beyond, milliseconds.

@@ -354,10 +354,16 @@ impl StreamCore {
             stage.process(&mut self.batch, ctx);
         }
         self.batch.commit();
-        if !self.ctx.timeline_ledger.is_empty() {
+        if !self.ctx.timeline_ledger.is_empty() || !self.ctx.timeline_pcr_ledger.is_empty() {
             match &mut self.align {
-                Some(align) => align.ledger(&mut self.ctx.timeline_ledger),
-                None => self.ctx.timeline_ledger.clear(),
+                Some(align) => align.ledger(
+                    &mut self.ctx.timeline_ledger,
+                    &mut self.ctx.timeline_pcr_ledger,
+                ),
+                None => {
+                    self.ctx.timeline_ledger.clear();
+                    self.ctx.timeline_pcr_ledger.clear();
+                }
             }
         }
         if self.align.is_some() {

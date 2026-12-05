@@ -8,7 +8,9 @@
 //!
 //! Knobs for the awkward cases: where the PCR goes ([`PcrMode`]), a PCR only every n frames, a
 //! `discontinuity_indicator` on the next PCR, other PIDs (a changed PMT), and the timestamp
-//! base (wraps).
+//! base (wraps). [`SynthTs::audio_only`] makes a radio programme (no video, the PCR on the
+//! audio PID); [`SynthTs::scrambled`] marks every video and audio packet as scrambled and
+//! garbles its payload (the adaptation field with the PCR stays clear, as with DVB-CSA).
 
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::{Pat, PatEntry, Pmt, PmtStream, SectionPacketizer, TsPacket};
@@ -22,7 +24,7 @@ pub const PMT_PID: u16 = 0x1000;
 /// Frame duration in 90 kHz ticks (25 fps).
 pub const FRAME_90K: u64 = 3600;
 /// PCR runs this far (90 kHz ticks) ahead of the PTS of a frame.
-const PCR_LEAD_90K: u64 = 9000;
+pub const PCR_LEAD_90K: u64 = 9000;
 /// 33-bit mask.
 const MASK33: u64 = (1 << 33) - 1;
 
@@ -48,6 +50,8 @@ pub struct SynthTs {
     pcr_mode: PcrMode,
     pcr_every: u64,
     flag_next: bool,
+    audio_only: bool,
+    scrambled: bool,
     video_pid: u16,
     audio_pid: u16,
     pmt_pid: u16,
@@ -71,6 +75,8 @@ impl SynthTs {
             pcr_mode: PcrMode::Video,
             pcr_every: 1,
             flag_next: false,
+            audio_only: false,
+            scrambled: false,
             video_pid: VIDEO_PID,
             audio_pid: AUDIO_PID,
             pmt_pid: PMT_PID,
@@ -93,6 +99,23 @@ impl SynthTs {
     #[must_use]
     pub fn with_pcr(mut self, mode: PcrMode) -> Self {
         self.pcr_mode = mode;
+        self
+    }
+
+    /// A radio programme: no video, the PCR on the audio PID (unless [`PcrMode::None`]).
+    #[must_use]
+    pub fn audio_only(mut self) -> Self {
+        self.audio_only = true;
+        if self.pcr_mode == PcrMode::Video {
+            self.pcr_mode = PcrMode::Audio;
+        }
+        self
+    }
+
+    /// Every video and audio packet scrambled (see the module documentation).
+    #[must_use]
+    pub fn scrambled(mut self) -> Self {
+        self.scrambled = true;
         self
     }
 
@@ -167,6 +190,35 @@ impl SynthTs {
         } else {
             0
         };
+        if !self.audio_only {
+            self.video_into(out, n, key, pts, pcr, with_pcr, flag, fill);
+        }
+        // One audio packet.
+        let mut a = [fill; TS_PACKET_SIZE];
+        let mut at = header(&mut a, self.audio_pid, true, &mut self.cc_audio);
+        if with_pcr && self.pcr_mode == PcrMode::Audio {
+            at = adaptation(&mut a, Some(pcr), false, flag);
+        }
+        let pes = pes_header(0xC0, pts);
+        a[at..at + pes.len()].copy_from_slice(&pes);
+        if self.scrambled {
+            scramble(&mut a, n);
+        }
+        out.extend_from_slice(&a);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn video_into(
+        &mut self,
+        out: &mut Vec<u8>,
+        n: u64,
+        key: bool,
+        pts: u64,
+        pcr: u64,
+        with_pcr: bool,
+        flag: u8,
+        fill: u8,
+    ) {
         // First video packet: adaptation field (PCR), PES header, NAL units.
         let mut p = [0xFFu8; TS_PACKET_SIZE];
         let video_pcr = with_pcr && self.pcr_mode == PcrMode::Video;
@@ -192,21 +244,18 @@ impl SynthTs {
         p[at..at + es.len()].copy_from_slice(es);
         at += es.len();
         p[at..].fill(fill);
+        if self.scrambled {
+            scramble(&mut p, n);
+        }
         out.extend_from_slice(&p);
         for _ in 1..self.packets_per_frame {
             let mut q = [fill; TS_PACKET_SIZE];
             header(&mut q, self.video_pid, false, &mut self.cc_video);
+            if self.scrambled {
+                scramble(&mut q, n);
+            }
             out.extend_from_slice(&q);
         }
-        // One audio packet.
-        let mut a = [fill; TS_PACKET_SIZE];
-        let mut at = header(&mut a, self.audio_pid, true, &mut self.cc_audio);
-        if with_pcr && self.pcr_mode == PcrMode::Audio {
-            at = adaptation(&mut a, Some(pcr), false, flag);
-        }
-        let pes = pes_header(0xC0, pts);
-        a[at..at + pes.len()].copy_from_slice(&pes);
-        out.extend_from_slice(&a);
     }
 
     fn psi(&mut self, out: &mut Vec<u8>) {
@@ -221,26 +270,30 @@ impl SynthTs {
         if let (Ok(section), Ok(packetizer)) = (pat.to_section(), SectionPacketizer::new(0)) {
             self.cc_pat = packetizer.packetize(&section, self.cc_pat, out);
         }
+        let audio = PmtStream {
+            stream_type: 0x03,
+            pid: self.audio_pid,
+            descriptors: Vec::new(),
+        };
+        let (pcr_pid, streams) = if self.audio_only {
+            (self.audio_pid, vec![audio])
+        } else {
+            let video = PmtStream {
+                stream_type: 0x1B,
+                pid: self.video_pid,
+                descriptors: Vec::new(),
+            };
+            (self.video_pid, vec![video, audio])
+        };
         let pmt = Pmt {
             program_number: 1,
             version: self.pmt_version,
             current_next: true,
             section_number: 0,
             last_section_number: 0,
-            pcr_pid: self.video_pid,
+            pcr_pid,
             program_descriptors: Vec::new(),
-            streams: vec![
-                PmtStream {
-                    stream_type: 0x1B,
-                    pid: self.video_pid,
-                    descriptors: Vec::new(),
-                },
-                PmtStream {
-                    stream_type: 0x03,
-                    pid: self.audio_pid,
-                    descriptors: Vec::new(),
-                },
-            ],
+            streams,
         };
         if let (Ok(section), Ok(packetizer)) =
             (pmt.to_section(), SectionPacketizer::new(self.pmt_pid))
@@ -283,6 +336,22 @@ fn adaptation(p: &mut [u8; TS_PACKET_SIZE], pcr: Option<u64>, rai: bool, flags: 
             p[5] = f;
             6
         }
+    }
+}
+
+/// Marks a packet as scrambled (`transport_scrambling_control` 0b10) and garbles its payload
+/// with a key stream of frame `n`; the TS header and the adaptation field stay clear.
+fn scramble(p: &mut [u8; TS_PACKET_SIZE], n: u64) {
+    p[3] |= 0x80;
+    let start = if p[3] & 0x20 != 0 {
+        5 + usize::from(p[4])
+    } else {
+        4
+    };
+    let mut k = (n as u8).wrapping_mul(31) ^ 0xA5;
+    for b in p.iter_mut().skip(start) {
+        *b ^= k;
+        k = k.wrapping_mul(17).wrapping_add(29);
     }
 }
 

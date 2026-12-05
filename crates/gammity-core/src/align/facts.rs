@@ -25,7 +25,7 @@ pub enum AlignState {
     /// The content is not on the timeline of the plan (another encoder, a jump of the source):
     /// plays on without a step until a plan for the new timeline comes.
     DifferentSource,
-    /// The stream cannot be aligned in this stage (no video).
+    /// The stream cannot be aligned: it has neither a clear video stream nor a PCR.
     Unsupported,
     /// The input on air pulls the channel from another member.
     FedByMember,
@@ -66,8 +66,11 @@ pub enum AlignReason {
     MaxReached,
     /// The byte cap (`max_bitrate_mbps`) leaves less room than the maximum.
     ByteCap,
-    /// The stream has no video (stage 1 aligns video streams only).
+    /// The stream has no video (what stage 1 reported for radio; kept so the facts of older
+    /// servers are understood).
     NoVideo,
+    /// The stream has neither a clear video stream nor a PCR to sample.
+    NoPcr,
     /// The source timeline jumped (an encoder restart, another input) away from the plan.
     TimelineJump,
 }
@@ -81,18 +84,47 @@ impl AlignReason {
             Self::MaxReached => "max_reached",
             Self::ByteCap => "byte_cap",
             Self::NoVideo => "no_video",
+            Self::NoPcr => "no_pcr",
             Self::TimelineJump => "timeline_jump",
         }
     }
 }
 
-/// One keyframe as it arrived: what the decider matches the timelines of members with.
+/// What a [`Sample`] is taken at, and so how it is matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SampleKind {
+    /// A video keyframe: keyed by its PTS, the digest covers its first elementary stream
+    /// bytes. Matches across hops that repack TS and PES.
+    #[default]
+    Keyframe,
+    /// A packet of the PCR grid (radio, a channel passed on scrambled): keyed by its PCR / 300
+    /// (the 33-bit PCR base), the digest covers that packet. Matches the same transport only.
+    Pcr,
+}
+
+impl SampleKind {
+    /// Stable lowercase name, for the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyframe => "keyframe",
+            Self::Pcr => "pcr",
+        }
+    }
+}
+
+/// One sampling point as it arrived (a keyframe, or a packet of the PCR grid): what the
+/// decider matches the timelines of members with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
-    /// Source PTS (33-bit, 90 kHz) of the keyframe.
+    /// What it was taken at.
+    pub kind: SampleKind,
+    /// Source PTS (33-bit, 90 kHz) of the keyframe, or the source PCR base (PCR / 300) of the
+    /// grid packet.
     pub pts: u64,
     /// FNV-1a digest of the first elementary stream bytes of the keyframe (see
-    /// [`super::sample::DIGEST_BYTES`]); independent of TS and PES packing.
+    /// [`super::sample::DIGEST_BYTES`]; independent of TS and PES packing), or of the grid
+    /// packet (see [`super::sample::packet_digest`]).
     pub digest: u64,
     /// When it arrived, on the live edge (the low envelope of arrival minus source time, so
     /// bursts of the input do not show).

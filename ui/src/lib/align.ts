@@ -70,6 +70,8 @@ export function reasonText(reason: string | null | undefined, ms?: number | null
       return `It already holds the longest delay${by ? ` and would need ${secs(ms)} more` : ''}, so it plays ahead of the group.`;
     case 'byte_cap':
       return 'The bit-rate cap of the buffer keeps it shorter than the plan asks.';
+    case 'no_pcr':
+      return 'The stream has no clear video and no PCR to line up on.';
     case 'no_video':
       return 'The stream has no video to line up on.';
     case 'timeline_jump':

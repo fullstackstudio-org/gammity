@@ -36,6 +36,10 @@
 //! offset)`. From that picture on, source PTS = output PTS minus that offset. After a spliced
 //! switch the recorded picture is the keyframe the switch spliced at, so the offset changes
 //! exactly there; the playout buffer of an aligned stream reads the ledger in stream order.
+//! The **PCR ledger** ([`StageCtx::timeline_pcr_ledger`]) does the same for the PCR offset:
+//! `(output PCR, offset)` at the first PCR after a change (after a switch that is the first
+//! PCR of the new input, with the offset it settled on), for the streams an aligned buffer keys
+//! by their PCR (radio, channels passed on scrambled).
 //!
 //! A source discontinuity inside one input (a looping file) is passed on unchanged: the
 //! offset stays, the source's own `discontinuity_indicator` tells receivers. With
@@ -181,6 +185,11 @@ pub struct Timeline {
     ledger_due: bool,
     /// Ledger entries of the current batch, handed to the context at the end of it.
     ledger: Vec<(u64, i64)>,
+    /// The PCR offset may have changed since the last PCR: the next PCR goes into the PCR
+    /// ledger with the offset in force.
+    pcr_ledger_due: bool,
+    /// PCR ledger entries of the current batch.
+    pcr_ledger: Vec<(u64, i64)>,
 }
 
 impl fmt::Debug for Timeline {
@@ -219,6 +228,8 @@ impl Timeline {
             delay: None,
             ledger_due: true,
             ledger: Vec::new(),
+            pcr_ledger_due: true,
+            pcr_ledger: Vec::new(),
         }
     }
 
@@ -341,6 +352,10 @@ impl Timeline {
         }
         if self.offsets.pcr != 0 {
             let _ = set_pcr(p, Pcr::from_27mhz(out));
+        }
+        if std::mem::take(&mut self.pcr_ledger_due) {
+            // The offset is final here: a pending switch resolves at its first PCR.
+            self.pcr_ledger.push((out, self.offsets.pcr));
         }
         self.pcrs = [self.pcrs[1], Some((self.position, out))];
     }
@@ -481,6 +496,7 @@ impl PacketStage for Timeline {
             });
         }
         ctx.timeline_ledger.append(&mut self.ledger);
+        ctx.timeline_pcr_ledger.append(&mut self.pcr_ledger);
     }
 
     fn trims_audio_on_switch(&self) -> bool {
@@ -499,6 +515,7 @@ impl PacketStage for Timeline {
             delay: self.delay,
         };
         self.ledger_due = true;
+        self.pcr_ledger_due = true;
         for a in &mut self.audio {
             // Audio sent before the old input's timeline jumped back (a loop) is on the old
             // timeline: trimming up to it would drop seconds of the new input's audio.
@@ -851,6 +868,54 @@ mod tests {
         let out_pts = times(&out[0]).0.expect("pts");
         assert_eq!(c.timeline_ledger, vec![(out_pts, s.offsets().pts)]);
         assert_eq!(pts_add(out_pts, -s.offsets().pts), 42_000);
+    }
+
+    #[test]
+    fn the_pcr_ledger_records_the_pcr_offset_at_the_first_pcr_after_a_switch() {
+        let mut s = Timeline::new();
+        let mut c = ctx();
+        run(
+            &mut s,
+            &mut c,
+            &[
+                video(907_200, 900_000 - 3600, Some(800_000 * 300)),
+                video(910_800, 900_000, Some(803_600 * 300)),
+            ],
+        );
+        // The first PCR of a new stage, with offset zero.
+        assert_eq!(c.timeline_pcr_ledger, vec![(800_000 * 300, 0)]);
+        c.timeline_pcr_ledger.clear();
+        // A spliced switch whose new input needs a longer decoder delay: the PCR offset is not
+        // the PTS offset times 300, and the first PCR of the new input carries it.
+        let kf_dts = 5_000_000;
+        let pcr_in = kf_dts * 300 - 13_500_000 - 1234;
+        c.splice = Some(SpliceInfo {
+            pts: Some(kf_dts + 7200),
+            dts: Some(kf_dts),
+            pcr: Some(pcr_in),
+            aligned: true,
+        });
+        s.on_input_switch(&mut c);
+        c.splice = None;
+        let out = run(
+            &mut s,
+            &mut c,
+            &[
+                audio(kf_dts + 3600),
+                video(kf_dts + 7200, kf_dts, Some(pcr_in)),
+                video(kf_dts + 10_800, kf_dts + 3600, Some(pcr_in + 3600 * 300)),
+            ],
+        );
+        let pcr_out = times(&out[1]).2.expect("pcr");
+        let offset = s.offsets().pcr;
+        assert_ne!(offset, s.offsets().pts * 300);
+        assert_eq!(c.timeline_pcr_ledger, vec![(pcr_out, offset)]);
+        // Source PCR = output PCR - offset, for that PCR and the ones after it.
+        assert_eq!(pcr_add(pcr_out, -offset), pcr_in);
+        assert_eq!(
+            pcr_add(times(&out[2]).2.expect("pcr"), -offset),
+            pcr_in + 3600 * 300
+        );
     }
 
     #[test]

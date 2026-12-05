@@ -235,6 +235,11 @@ pub struct StageCtx {
     /// minus offset. Drained by the stream task after every run of the stages (an aligned
     /// stream reads it; see [`crate::align`]).
     pub timeline_ledger: Vec<(u64, i64)>,
+    /// `(output PCR, PCR offset)` (27 MHz) written by the timeline stage at the first PCR after
+    /// the offset it adds to PCR may have changed: from that PCR packet on, source PCR =
+    /// output PCR minus offset. Drained like `timeline_ledger`; it is what an aligned stream
+    /// without a clear video stream keys its PCR grid by.
+    pub timeline_pcr_ledger: Vec<(u64, i64)>,
 }
 
 impl StageCtx {
@@ -248,6 +253,7 @@ impl StageCtx {
             input_pnr: None,
             program: None,
             timeline_ledger: Vec::new(),
+            timeline_pcr_ledger: Vec::new(),
         }
     }
 }

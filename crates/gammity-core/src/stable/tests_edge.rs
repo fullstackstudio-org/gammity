@@ -277,3 +277,68 @@ async fn a_permanently_lagging_source_neither_delays_nor_fills_the_merge() {
     assert!(out.iter().all(|d| d.unit.source == 0));
     assert_eq!(merger.counters().gaps, 0);
 }
+
+/// Keys of the units that start a unit, with whether they are on the PCR grid.
+fn starts(units: &[Unit]) -> Vec<(u64, bool)> {
+    units
+        .iter()
+        .filter(|u| u.unit_start)
+        .filter_map(|u| Some((u.key?, u.clock_key)))
+        .collect()
+}
+
+#[test]
+fn radio_is_cut_on_a_grid_of_the_pcr_wherever_the_receiver_started() {
+    use super::cutter::GRID_90K;
+    let mut ts = SynthTs::new(GOP, 1).audio_only();
+    let data = ts.frames(400);
+    // One receiver from the start, one that joined 37 frames (and a few packets) in.
+    let mut a = Cutter::new(0).streaming();
+    let mut b = Cutter::new(0).streaming();
+    let (mut ua, mut ub) = (Vec::new(), Vec::new());
+    feed(&mut a, &data, &mut ua);
+    let late = (37 * 2 + 3) * TS_PACKET_SIZE;
+    feed(&mut b, &data[late..], &mut ub);
+    assert!(a.clock_keyed() && b.clock_keyed());
+    let (ka, kb) = (starts(&ua), starts(&ub));
+    assert!(ka.len() >= 30, "{}", ka.len());
+    assert!(ka.iter().all(|&(_, clock)| clock));
+    // Every key is the first PCR (one per frame) at or after a multiple of half a second.
+    for &(key, _) in &ka {
+        assert!(
+            key % GRID_90K < FRAME_90K,
+            "{key} is not the first PCR of its half second"
+        );
+    }
+    // The late receiver cuts at the same packets from its first cut on.
+    let first = kb[0].0;
+    let from = ka.iter().position(|k| k.0 == first).unwrap();
+    assert_eq!(ka[from..from + 20], kb[..20]);
+}
+
+#[test]
+fn scrambled_video_is_cut_on_the_pcr_grid_and_clear_video_on_keyframes() {
+    // Passed on scrambled for 200 frames, then in the clear.
+    let mut scrambled = SynthTs::new(GOP, 3).scrambled();
+    let mut clear = SynthTs::new(GOP, 3);
+    let mut cutter = Cutter::new(0).streaming();
+    let mut out = Vec::new();
+    feed(&mut cutter, &scrambled.frames(200), &mut out);
+    assert!(cutter.video_scrambled() && cutter.clock_keyed());
+    let grid = starts(&out);
+    assert!(grid.len() >= 14, "{grid:?}");
+    assert!(grid.iter().all(|&(_, clock)| clock));
+    out.clear();
+    clear.seek(200);
+    feed(&mut cutter, &clear.frames(200), &mut out);
+    assert!(!cutter.video_scrambled() && !cutter.clock_keyed());
+    // After the switch (32 clear video packets) the units start at keyframes again.
+    let keys = starts(&out);
+    let video: Vec<u64> = keys.iter().filter(|k| !k.1).map(|k| k.0).collect();
+    assert!(video.len() >= 6, "{keys:?}");
+    assert!(
+        video
+            .iter()
+            .all(|&k| (k - 900_000).is_multiple_of(GOP * FRAME_90K))
+    );
+}

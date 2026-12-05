@@ -20,6 +20,11 @@
 //! - killing the controller moves no target (a new decider adopts what the members apply and
 //!   still knows the lag of the node that is away), and the survivors' outputs stay together;
 //! - a full restart of the cluster lands on the same target.
+//!
+//! The same alignment, and a restart of the slowest node, are repeated for a radio programme
+//! (audio only, PCR on the audio PID) and for a channel passed on scrambled: those are
+//! identified by a grid of their PCR instead of keyframes. Their receivers know the frames by
+//! a tag the sources write into the payload of every audio and video packet.
 
 #![allow(
     clippy::unwrap_used,
@@ -36,7 +41,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use gammity_core::stable::synth::SynthTs;
+use gammity_core::stable::synth::{AUDIO_PID, SynthTs, VIDEO_PID};
+use gammity_ts::TsPacket;
+use gammity_ts::packet::TS_PACKET_SIZE;
 use serde_json::{Value, json};
 use support::cluster::{Options, TestCluster, free_port, get, send};
 
@@ -54,6 +61,30 @@ const FRAME_TICKS: u64 = 3600;
 const TOGETHER: Duration = Duration::from_millis(100);
 /// Targets are the same within this (they are measured, not given).
 const SAME_TARGET_MS: i64 = 150;
+/// Where the sources of radio and scrambled channels tag every packet with its frame.
+const TAG_AT: usize = 180;
+
+/// What the synthetic source carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Clear video and audio: keyed by keyframes.
+    Video,
+    /// A radio programme: keyed by the PCR grid.
+    Audio,
+    /// Video and audio passed on scrambled: keyed by the PCR grid.
+    Scrambled,
+}
+
+impl Mode {
+    fn synth(self) -> SynthTs {
+        let ts = SynthTs::new(GOP, 6);
+        match self {
+            Mode::Video => ts,
+            Mode::Audio => ts.audio_only(),
+            Mode::Scrambled => ts.scrambled(),
+        }
+    }
+}
 
 /// A synthetic source: the same frames on every node, `lag_s` later than the fastest.
 struct Source {
@@ -64,18 +95,26 @@ struct Source {
 impl Source {
     /// Sends frame `FIRST_FRAME + k` at `epoch + lag_s + k / FPS`.
     fn start(port: u16, lag_s: u64, epoch: Instant) -> Self {
+        Self::start_as(Mode::Video, port, lag_s, epoch)
+    }
+
+    /// Like [`Source::start`], carrying `mode`; radio and scrambled frames are tagged.
+    fn start_as(mode: Mode, port: u16, lag_s: u64, epoch: Instant) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-            let mut ts = SynthTs::new(GOP, 6);
+            let mut ts = mode.synth();
             ts.seek(FIRST_FRAME);
             let begin = epoch + Duration::from_secs(lag_s);
             let mut j = 0u64;
             while !flag.load(Ordering::Relaxed) {
                 let due = begin + Duration::from_millis(j * 1000 / FPS);
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                let bytes = ts.frames(1);
+                let mut bytes = ts.frames(1);
+                if mode != Mode::Video {
+                    tag_frame(&mut bytes, FIRST_FRAME + j);
+                }
                 for chunk in bytes.chunks(7 * 188) {
                     let _ = sock.send_to(chunk, ("127.0.0.1", port));
                 }
@@ -107,7 +146,13 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn start() -> Self {
+    /// A receiver of `mode`: it records the keyframes, or for radio and scrambled channels the
+    /// first packet of every frame a keyframe would be on (one a second).
+    fn start_as(mode: Mode) -> Self {
+        let frame_of = match mode {
+            Mode::Video => keyframe_of,
+            Mode::Audio | Mode::Scrambled => tagged_second_of,
+        };
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
@@ -123,7 +168,7 @@ impl Receiver {
                 };
                 let at = Instant::now();
                 for packet in buf[..n].as_chunks::<188>().0 {
-                    if let Some(frame) = keyframe_of(packet) {
+                    if let Some(frame) = frame_of(packet) {
                         seen.lock().unwrap().entry(frame).or_insert(at);
                     }
                 }
@@ -176,6 +221,29 @@ fn keyframe_of(packet: &[u8]) -> Option<u64> {
         | u64::from(b[4] >> 1);
     let frame = pts.checked_sub(PTS_BASE)? / FRAME_TICKS;
     frame.is_multiple_of(GOP).then_some(frame)
+}
+
+/// Writes frame number `frame` into every audio packet and every video packet that does not
+/// start a PES (the payload of a scrambled one is garbled anyway).
+fn tag_frame(bytes: &mut [u8], frame: u64) {
+    for p in bytes.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+        let t = TsPacket::new(p);
+        if (t.pid() == VIDEO_PID && !t.pusi()) || t.pid() == AUDIO_PID {
+            p[TAG_AT..TAG_AT + 4].copy_from_slice(&u32::try_from(frame).unwrap().to_be_bytes());
+        }
+    }
+}
+
+/// The frame of a tagged packet, when it is on a whole second of the source.
+fn tagged_second_of(packet: &[u8]) -> Option<u64> {
+    let t = TsPacket::from_slice(packet)?;
+    if !((t.pid() == VIDEO_PID && !t.pusi()) || t.pid() == AUDIO_PID) {
+        return None;
+    }
+    let frame = u64::from(u32::from_be_bytes(
+        packet[TAG_AT..TAG_AT + 4].try_into().ok()?,
+    ));
+    (frame >= FIRST_FRAME && frame.is_multiple_of(GOP)).then_some(frame)
 }
 
 /// The cluster of the test: three nodes with the same stream, one input port and one
@@ -400,7 +468,11 @@ fn stream(input: u16, output: u16) -> Value {
 }
 
 fn start_rig(tag: &str) -> Rig {
-    let receivers: Vec<Receiver> = (0..3).map(|_| Receiver::start()).collect();
+    start_rig_as(Mode::Video, tag)
+}
+
+fn start_rig_as(mode: Mode, tag: &str) -> Rig {
+    let receivers: Vec<Receiver> = (0..3).map(|_| Receiver::start_as(mode)).collect();
     let inputs: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let mut options = Options::default();
     for (i, offset_ms) in [0i64, 1500, -2500].into_iter().enumerate() {
@@ -736,4 +808,75 @@ fn three_servers_with_lags_of_0_4_and_9_seconds_align_and_stay_aligned() {
         );
     }
     assert_settled(&all, "after a full restart");
+}
+
+/// Three servers with lags of 0, 4 and 9 s align a channel of `mode` (keyed by its PCR grid)
+/// and hold 11, 7 and 2 s; the slowest is killed and comes back without moving a target.
+fn three_servers_align_by_the_pcr_grid(mode: Mode, tag: &str) {
+    let mut rig = start_rig_as(mode, tag);
+    let nodes = [0usize, 1, 2];
+    let controller = rig.cluster.stable_controller();
+    let slowest = (controller + 1) % 3;
+    let middle = (controller + 2) % 3;
+    let mut lags = [0u64; 3];
+    lags[middle] = 4;
+    lags[slowest] = 9;
+    let epoch = Instant::now();
+    let _sources: Vec<Source> = (0..3)
+        .map(|i| Source::start_as(mode, rig.inputs[i], lags[i], epoch))
+        .collect();
+    std::thread::sleep(Duration::from_secs(9));
+
+    let took = wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned",
+        Duration::from_secs(20),
+    );
+    eprintln!("{mode:?}: aligned after {took:?}");
+    let all: Vec<&Receiver> = rig.receivers.iter().collect();
+    assert_settled(&all, "after the first alignment");
+    let delays: Vec<i64> = nodes
+        .iter()
+        .map(|&i| target_delay(&rig.cluster, i))
+        .collect();
+    near(delays[controller], 11_000, "the fastest holds 11 s");
+    near(delays[middle], 7_000, "the middle one holds 7 s");
+    near(delays[slowest], 2_000, "the slowest holds 2 s");
+    let generation = set(&rig.cluster, controller)["generation"]
+        .as_u64()
+        .unwrap();
+    let target = set(&rig.cluster, controller)["target_ms"].as_i64().unwrap();
+    near(target, 11_000, "the group target");
+
+    rig.cluster.stop(slowest);
+    std::thread::sleep(Duration::from_secs(6));
+    rig.cluster.restart(slowest);
+    wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned again",
+        Duration::from_secs(60),
+    );
+    for &i in &nodes {
+        near(
+            target_delay(&rig.cluster, i),
+            delays[i],
+            &format!("target of n{i} after the slowest came back"),
+        );
+    }
+    let again = set(&rig.cluster, controller);
+    assert_eq!(again["generation"].as_u64().unwrap(), generation);
+    near(again["target_ms"].as_i64().unwrap(), target, "group target");
+    assert_settled(&all, "after the slowest came back");
+}
+
+#[test]
+fn three_servers_align_a_radio_programme_by_its_pcr() {
+    three_servers_align_by_the_pcr_grid(Mode::Audio, "align-radio");
+}
+
+#[test]
+fn three_servers_align_a_scrambled_channel_by_its_pcr() {
+    three_servers_align_by_the_pcr_grid(Mode::Scrambled, "align-scrambled");
 }

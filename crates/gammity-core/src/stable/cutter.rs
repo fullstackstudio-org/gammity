@@ -24,9 +24,18 @@
 //! [`KeyframeScanner`] on the first video stream of the PMT) and runs up to the next one. Its
 //! *key* is the PTS of that picture: two sources with the same encoder output cut at the same
 //! pictures and get the same keys, which is what [`super::merge`] lines them up by. PAT and PMT
-//! packets right before the keyframe belong to the unit of the keyframe. Without a video
-//! stream (radio), a unit is cut every half second at a PCR packet and keyed by the PCR. A
-//! unit that grows past ten seconds or the byte cap ([`Cutter::with_cap`]) is cut without a
+//! packets right before the keyframe belong to the unit of the keyframe.
+//!
+//! Without a clear video stream (radio, or a channel passed on scrambled, whose pictures cannot
+//! be read) the cutter is *clock keyed* ([`Cutter::clock_keyed`]): a unit starts at the first
+//! PCR packet at or after every half second of PCR time (a fixed grid on the PCR, so every
+//! server that receives the same transport cuts at the same packets, wherever it started) and
+//! is keyed by that PCR / 300. A jump of the PCR is no crossing: the first cut after one is
+//! the next crossing. The first payload packet of the video PID says whether it is scrambled
+//! (`transport_scrambling_control` set); a change after that takes [`SCRAMBLE_SWITCH`] payload
+//! packets in a row.
+//!
+//! A unit that grows past ten seconds or the byte cap ([`Cutter::with_cap`]) is cut without a
 //! key. A changed PMT (other PIDs after an encoder restart) is followed.
 //!
 //! A unit is *clean* when no packet in it showed a transport error, a lost chunk on the way in
@@ -56,8 +65,14 @@ pub const CLOCK_HZ: u64 = 27_000_000;
 const PTS_MASK: u64 = (1 << 33) - 1;
 /// A PCR step longer than this is a jump, not an interval.
 const MAX_PCR_STEP: u64 = CLOCK_HZ;
-/// Interval of the units of a source without video.
-const AUDIO_UNIT: u64 = CLOCK_HZ / 2;
+/// The grid of the units of a clock-keyed source: half a second of PCR (90 kHz ticks of the
+/// PCR base).
+pub const GRID_90K: u64 = 45_000;
+/// Payload packets in a row on the video PID that change whether it counts as scrambled.
+pub const SCRAMBLE_SWITCH: u32 = 32;
+/// Packets without a PCR of the followed PID after which the source counts as without PCR
+/// (about 1.9 MB: well over 100 ms at any bit rate, a few seconds of a radio programme).
+const NO_PCR_PACKETS: u64 = 10_000;
 /// A unit longer than this is cut without a key.
 const MAX_UNIT_TICKS: u64 = 10 * CLOCK_HZ;
 /// Default byte cap of a unit (and of the data a cutter holds).
@@ -103,6 +118,9 @@ pub struct Unit {
     /// source without video; `None` for the start of a source, forced cuts and pieces that do
     /// not start a unit.
     pub key: Option<u64>,
+    /// The key is the PCR / 300 of a grid packet (a clock-keyed source: the unit starts at that
+    /// packet), not the PTS of a keyframe.
+    pub clock_key: bool,
     /// Key of the unit that follows in the same source.
     pub next_key: Option<u64>,
     /// Aligned TS packets.
@@ -157,6 +175,8 @@ struct Cut {
     /// Global index of the packet that decided the cut (the keyframe's PES start).
     decided_at: u64,
     key: Option<u64>,
+    /// The key is a PCR of the grid.
+    clock: bool,
 }
 
 /// A continuity counter error: at packet `at`, against the earlier packet `prev` of the PID.
@@ -194,8 +214,14 @@ pub struct Cutter {
     pcr_override: Option<u16>,
     /// Packets since the last PCR of the followed PID.
     since_pcr: u64,
-    /// The PMT has been seen (a source without video cuts on the PCR from then on).
+    /// The PMT has been seen (a clock-keyed source cuts on the PCR grid from then on).
     psi_known: bool,
+    /// The video PID counts as scrambled (its pictures cannot be read).
+    video_scrambled: bool,
+    /// Payload packets in a row on the video PID that disagree with `video_scrambled`.
+    scramble_run: u32,
+    /// A payload packet of the video PID was seen (it decided `video_scrambled`).
+    scramble_known: bool,
     // Time
     last_pcr: Option<u64>,
     clock: u64,
@@ -204,8 +230,8 @@ pub struct Cutter {
     last_pcr_index: Option<u64>,
     /// The next PCR is a jump whatever its step (another clock, or a marked discontinuity).
     force_jump: bool,
-    /// Clock of the last cut of a source without video.
-    last_audio_cut: Option<u64>,
+    /// Grid cell (PCR base / [`GRID_90K`]) of the last PCR of the followed PID.
+    last_grid: Option<u64>,
     // Open data
     data: Vec<u8>,
     times: Vec<u64>,
@@ -216,6 +242,7 @@ pub struct Cutter {
     /// The data at `first` starts a unit, with this key.
     first_starts: bool,
     first_key: Option<u64>,
+    first_clock: bool,
     cuts: VecDeque<Cut>,
     /// Global indices of packets with a transport error or after a loss (sorted).
     dirty: VecDeque<u64>,
@@ -255,18 +282,22 @@ impl Cutter {
             pcr_override: None,
             since_pcr: 0,
             psi_known: false,
+            video_scrambled: false,
+            scramble_run: 0,
+            scramble_known: false,
             last_pcr: None,
             clock: 0,
             rate_bps: DEFAULT_RATE_BPS,
             last_pcr_index: None,
             force_jump: false,
-            last_audio_cut: None,
+            last_grid: None,
             data: Vec::new(),
             times: Vec::new(),
             timed: 0,
             first: 0,
             first_starts: false,
             first_key: None,
+            first_clock: false,
             cuts: VecDeque::new(),
             dirty: VecDeque::new(),
             cc_errs: VecDeque::new(),
@@ -329,6 +360,33 @@ impl Cutter {
     #[must_use]
     pub fn video_pid(&self) -> Option<u16> {
         self.video.as_ref().map(|(pid, _)| *pid)
+    }
+
+    /// The PID whose keyframes start the units: the video PID while it is clear; `None` when
+    /// the cutter is clock keyed (or the program is not known yet).
+    #[must_use]
+    pub fn keyframe_pid(&self) -> Option<u16> {
+        self.video_pid().filter(|_| !self.video_scrambled)
+    }
+
+    /// Whether the units start on the PCR grid (the program is known and has no clear video);
+    /// see the module documentation.
+    #[must_use]
+    pub fn clock_keyed(&self) -> bool {
+        self.psi_known && self.keyframe_pid().is_none()
+    }
+
+    /// Whether the video PID counts as scrambled.
+    #[must_use]
+    pub fn video_scrambled(&self) -> bool {
+        self.video_scrambled
+    }
+
+    /// Whether the source carries a PCR: false once [`NO_PCR_PACKETS`] packets went by
+    /// without one (from the start, or since the last one).
+    #[must_use]
+    pub fn has_pcr(&self) -> bool {
+        self.since_pcr <= NO_PCR_PACKETS
     }
 
     /// The PID of the program's PMT, once seen.
@@ -417,8 +475,15 @@ impl Cutter {
         } else if self.pmt_pids.contains_key(&pid) {
             self.psi_pmt(pid, &packet);
         }
+        if let Some((vpid, _)) = &self.video
+            && *vpid == pid
+            && packet.has_payload()
+        {
+            self.follow_scrambling(packet.is_scrambled());
+        }
         if let Some((vpid, scanner)) = &mut self.video
             && *vpid == pid
+            && !self.video_scrambled
         {
             if packet.pusi() {
                 self.video_starts.push_back((scanner.packets(), index));
@@ -434,7 +499,7 @@ impl Cutter {
                     .find(|(s, _)| *s == info.pes_start_packet)
             {
                 let start = self.psi_before(at);
-                self.cut(start, at, info.pts.map(|p| p & PTS_MASK));
+                self.cut(start, at, info.pts.map(|p| p & PTS_MASK), false);
             }
         }
         if let Some(pcr) = packet.pcr() {
@@ -466,14 +531,39 @@ impl Cutter {
             self.force_jump = true;
         }
         self.since_pcr = 0;
-        self.pcr(raw, flagged, index);
-        if self.psi_known && self.video.is_none() {
-            let due = self
-                .last_audio_cut
-                .is_none_or(|last| self.clock.saturating_sub(last) >= AUDIO_UNIT);
-            if due {
-                self.last_audio_cut = Some(self.clock);
-                self.cut(index, index, Some((raw / 300) & PTS_MASK));
+        let interval = self.pcr(raw, flagged, index);
+        // The grid: a unit starts at the first PCR packet of every new half second of PCR
+        // time. It depends on the PCR values only, so every receiver of the same transport
+        // cuts at the same packets. A jump of the PCR is no crossing: the first cut after it
+        // is the next crossing, a packet every receiver of the new timeline cuts at too.
+        let base = (raw / 300) & PTS_MASK;
+        let cell = base / GRID_90K;
+        let crossed = interval && self.last_grid.is_some_and(|last| last != cell);
+        self.last_grid = Some(cell);
+        if crossed && self.clock_keyed() {
+            self.cut(index, index, Some(base), true);
+        }
+    }
+
+    /// Follows whether the video PID is scrambled (a payload packet of it, `scrambled` when
+    /// its `transport_scrambling_control` is set). The first packet of a video PID decides at
+    /// once; a change after that needs [`SCRAMBLE_SWITCH`] packets in a row.
+    fn follow_scrambling(&mut self, scrambled: bool) {
+        if !std::mem::replace(&mut self.scramble_known, true) {
+            self.video_scrambled = scrambled;
+            return;
+        }
+        if scrambled == self.video_scrambled {
+            self.scramble_run = 0;
+            return;
+        }
+        self.scramble_run += 1;
+        if self.scramble_run >= SCRAMBLE_SWITCH {
+            self.scramble_run = 0;
+            self.video_scrambled = scrambled;
+            self.video_starts.clear();
+            if let Some((_, scanner)) = &mut self.video {
+                *scanner = KeyframeScanner::new(scanner.codec());
             }
         }
     }
@@ -581,14 +671,24 @@ impl Cutter {
                 if !same {
                     self.video = Some((vpid, KeyframeScanner::new(codec)));
                     self.video_starts.clear();
+                    self.video_scrambled = false;
+                    self.scramble_run = 0;
+                    self.scramble_known = false;
                 }
             }
-            None => self.video = None,
+            None => {
+                self.video = None;
+                self.video_scrambled = false;
+                self.scramble_run = 0;
+                self.scramble_known = false;
+            }
         }
     }
 
-    /// A PCR of the followed PID at packet `index`.
-    fn pcr(&mut self, raw: u64, flagged: bool, index: u64) {
+    /// A PCR of the followed PID at packet `index`. Returns whether it ended a real interval
+    /// (not the first PCR, nor a jump).
+    fn pcr(&mut self, raw: u64, flagged: bool, index: u64) -> bool {
+        let mut interval = false;
         let pending_from = self.first + self.timed as u64;
         let count = (index + 1).saturating_sub(pending_from);
         let force = std::mem::take(&mut self.force_jump);
@@ -611,6 +711,7 @@ impl Cutter {
                     let rate = bytes * 8 * CLOCK_HZ / delta;
                     // Smoothed; it only sizes the steps that are estimated.
                     self.rate_bps = ((self.rate_bps * 7 + rate) / 8).max(1);
+                    interval = true;
                     delta
                 }
             }
@@ -618,6 +719,7 @@ impl Cutter {
         self.last_pcr = Some(raw);
         self.last_pcr_index = Some(index);
         self.assign(count as usize, step);
+        interval
     }
 
     /// The step for `bytes` at the estimated bit rate (bounded like the step of a jump).
@@ -679,7 +781,7 @@ impl Cutter {
     }
 
     /// Decides a cut before packet `at` (global index), found at packet `decided_at`.
-    fn cut(&mut self, at: u64, decided_at: u64, key: Option<u64>) {
+    fn cut(&mut self, at: u64, decided_at: u64, key: Option<u64>, clock: bool) {
         if at < self.first {
             return;
         }
@@ -688,6 +790,7 @@ impl Cutter {
                 // The data being collected starts right here.
                 self.first_starts = true;
                 self.first_key = key;
+                self.first_clock = clock;
             }
             return;
         }
@@ -698,6 +801,7 @@ impl Cutter {
             at,
             decided_at,
             key,
+            clock,
         });
     }
 
@@ -712,7 +816,7 @@ impl Cutter {
         let bytes = (self.timed - local) * TS_PACKET_SIZE;
         if span > MAX_UNIT_TICKS || bytes > self.cap {
             let at = self.first + self.timed as u64 - 1;
-            self.cut(at, at, None);
+            self.cut(at, at, None, false);
         }
     }
 
@@ -732,6 +836,7 @@ impl Cutter {
                 self.cuts.pop_front();
                 self.first_starts = true;
                 self.first_key = c.key;
+                self.first_clock = c.clock;
                 continue;
             }
             let end = self.times[len];
@@ -771,20 +876,24 @@ impl Cutter {
                 .collect();
             let unit_start = self.first_starts;
             let key = if unit_start { self.first_key } else { None };
+            let clock_key = key.is_some() && self.first_clock;
             match cut {
                 Some(c) => {
                     self.cuts.pop_front();
                     self.first_starts = true;
                     self.first_key = c.key;
+                    self.first_clock = c.clock;
                 }
                 None => {
                     self.first_starts = false;
                     self.first_key = None;
+                    self.first_clock = false;
                 }
             }
             out.push(Unit {
                 source: self.source,
                 key,
+                clock_key,
                 next_key: cut.and_then(|c| c.key),
                 data,
                 times,

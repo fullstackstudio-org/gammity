@@ -122,6 +122,37 @@ rarely, and why every move happens on **all members at the same picture and the 
 - Segments of HLS and DASH outputs are cut from the delayed stream; their numbers and cut points are still per
   server, so only the moment of the content is aligned, not the segment names.
 
+## Radio and scrambled channels
+
+A channel without clear video has no keyframe to line up on: a radio programme, or a TV channel that is passed on
+scrambled (no descrambling on the server, so the picture data cannot be read). Such a channel is identified by its
+**PCR** instead:
+
+- The buffer takes a point on a fixed grid of the program clock: the first packet with a PCR at or after every half
+  second of PCR time (a multiple of 45 000 ticks of the 90 kHz base). Every server that receives the same transport
+  stream finds the same packets, wherever it started receiving. Each point is a sample of its PCR and a digest of that
+  packet's payload (of the scrambled bytes when it is scrambled; the adaptation field with the PCR is always clear).
+- The plan is in PCR time for such a channel, and the waits and skips happen at the grid points, so a step moves
+  content in half-second units instead of GOPs. Output timestamps stay continuous as for video.
+- A stream counts as scrambled when the transport scrambling bits of its video packets are set. The first packets
+  decide; after that a change needs 32 packets in a row, so a stray packet does not flip it.
+- When a channel changes between the two (scrambling ends, or video appears on a radio service), the samples change
+  kind. Samples only match samples of their kind, so that is a jump to another timeline: the server says
+  `different_source` (`timeline_jump`), plays on without a step, and the decider lays the plan on the new timeline
+  while every server keeps its delay.
+- Only a channel **without any PCR** is `unsupported` (`no_pcr`): it has nothing to sample. Such a stream does not play
+  through the buffer at all, as before. A source counts as without PCR after 10 000 packets without one; until then it
+  says `no_plan`.
+- Stable mode cuts such a channel on the same grid, so a merge of two inputs of a radio or scrambled channel also
+  happens at half-second units.
+
+**Mixed cluster.** Samples of the PCR grid travel in a separate list of the exchange (`pcr_samples`), next to the
+keyframes (`samples`). A decider of stage 1 does not know that list and ignores it, so it never takes a PCR sample for
+a keyframe: with such a controller, radio and scrambled channels stay `no_plan` on the upgraded servers and play with
+their minimum, and video channels align as before. A server of stage 1 under a newer controller reports radio as
+`unsupported` (`no_video`, shown as such) and is left out of the plan. Once every server runs the new version,
+including the controller, radio and scrambled channels align.
+
 ## States and reasons
 
 The state of a stream on one server (`align.state` in the API, the first word on the stream page):
@@ -135,7 +166,7 @@ The state of a stream on one server (`align.state` in the API, the first word on
 | `alone` | Alone in its set, or no cluster: plays with its minimum. |
 | `no_plan` | No plan yet (a first start, or no decider): plays with its minimum. |
 | `different_source` | The content is not on the timeline of the plan (another encoder, a jump of the source). Reason `timeline_jump`. The server plays on without a step until the decider has a plan for the new timeline. |
-| `unsupported` | Stage 1 aligns video streams; a stream without video says `no_video`. |
+| `unsupported` | The stream has no clear video and no PCR to sample: reason `no_pcr`. A server of stage 1 says `no_video` for every stream without video. |
 | `fed_by_member` | The input on air pulls the channel from another member of the set. |
 | `off` | `align` is off. |
 | `no_memory` | The memory budget of the server (`settings.align.memory_mb`) is spent: the stream plays with its minimum, whatever the plan asks, and shows it. See [Memory](#memory). |
@@ -224,7 +255,8 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
   the plan from the decider again.
 - **Mixed versions.** The exchange is one new signed route, `POST /cluster/v1/align/exchange`. A node that answers 404
   is `unsupported`, left out of every set and retried after 30 seconds; upgrading it brings it in without a restart of
-  the others. Nothing else in the cluster protocol changed.
+  the others. Nothing else in the cluster protocol changed. Samples of radio and scrambled channels came later in a
+  field of their own; see [mixed cluster](#radio-and-scrambled-channels).
 - **Enabling or disabling `align` restarts the stream** (inserting a buffer is a pause anyway). Changing its values
   (`min_s`, `max_s`, `with`, `key`, `retarget` and the advanced ones) applies live.
 
@@ -303,8 +335,10 @@ Stage 1 aligns channels that come from **the same source**: the servers must cut
 timestamps, as when one encoder feeds several receivers, or one CDN several servers. A server recognises a member's
 timeline by a run of keyframes with the same PTS and the same digest of their picture data, at one constant lag.
 
-- **Video only, in the clear.** A stream without video (radio) says `unsupported`, and so does a stream that is passed
-  on scrambled. They come in a later stage.
+- **Radio and scrambled channels** are identified by their PCR (see [Radio and scrambled
+  channels](#radio-and-scrambled-channels)), so the servers must receive the same transport stream with the same PCR;
+  a server that restamps the PCR is `different_source`. Their steps and a failover to a lagging input move content in
+  half-second units of the PCR grid instead of whole GOPs; the part of a unit around a switch can be lost.
 - **One program** per stream.
 - **Same encode.** A server that restamps or remuxes the stream on the way (another gammity with continuous
   timestamps, a provider's remux), or another encoding of the same programme, is `different_source` until a later stage

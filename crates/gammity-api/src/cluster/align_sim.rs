@@ -512,6 +512,7 @@ fn facts_of(n: &Node, manual: bool) -> WireFacts {
                 arrival_us,
             })
             .collect(),
+        pcr_samples: Vec::new(),
         edge: None,
         floor_us: u64::try_from(n.floor).unwrap(),
         max_us: u64::try_from(n.max).unwrap(),

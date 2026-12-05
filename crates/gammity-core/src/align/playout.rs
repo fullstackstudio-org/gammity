@@ -55,6 +55,17 @@
 //! Content time is the source PTS of the keyframe: the output PTS the cutter sees minus the
 //! offset the timeline stage added (the caller's `source_offset`). Within a GOP the packets
 //! keep the spacing of their PCR. PTS arithmetic is 33-bit, so the wrap is invisible.
+//!
+//! # Without a clear video stream
+//!
+//! Radio and channels passed on scrambled have no picture to key on: the cutter is then clock
+//! keyed and cuts on a grid of the PCR (the first PCR packet at or after every half second of
+//! PCR time). Everything above holds with "GOP" read as "grid unit": its content time is the
+//! source PCR base of its first packet (the output PCR minus the PCR offset of the timeline
+//! stage), steps happen at grid packets, and the samples are [`SampleKind::Pcr`] samples of
+//! those packets. A change between the two kinds (the scrambling of a channel turned on or
+//! off) is a jump of the timeline. Only a source with neither a clear video stream nor a PCR
+//! is `unsupported`.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -63,8 +74,8 @@ use gammity_ts::packet::TS_PACKET_SIZE;
 use tokio::time::Instant;
 
 use super::budget::{AlignBudget, Lease};
-use super::facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample};
-use super::sample::{Digest, Envelope};
+use super::facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample, SampleKind};
+use super::sample::{Digest, Envelope, packet_digest};
 use super::schedule::{NS_PER_S, PTS_WRAP, Schedule, pts_add, pts_diff, stretch};
 use crate::stable::buffer::Boundary;
 use crate::stable::continuity::Continuity;
@@ -113,6 +124,19 @@ const PSI_REPEAT_NS: i128 = 400_000_000;
 const PSI_PACKETS: usize = 8;
 /// Keyframes remembered to recognise the overlap of an input that lags.
 const RECENT_KEYS: usize = 512;
+
+/// Size of the PCR space (27 MHz ticks): 2^33 * 300.
+const PCR_WRAP: u64 = PTS_WRAP * 300;
+
+/// The output timestamp a GOP (or grid unit) starts at, for the `source_offset` of
+/// [`Playout::push`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutKey {
+    /// The output PTS (90 kHz) of a keyframe; the offset asked for is in 90 kHz ticks.
+    Pts(u64),
+    /// The output PCR (27 MHz) of a grid packet; the offset asked for is in 27 MHz ticks.
+    Pcr(u64),
+}
 
 /// Settings of a playout buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,6 +413,11 @@ pub struct Playout {
     /// them).
     recent_keys: VecDeque<u64>,
     digest: Option<(Digest, u64, i128)>,
+    /// The kind of the last GOP start (a change is a jump of the timeline).
+    kind: Option<SampleKind>,
+    /// The kind of content the planned timeline was left on (only that kind can be back on
+    /// it).
+    off_kind: Option<SampleKind>,
     /// A GOP start waiting for the piece with its keyframe packet.
     held: Option<(Unit, u64)>,
     samples: VecDeque<Sample>,
@@ -442,6 +471,8 @@ impl Playout {
             switch_from: None,
             recent_keys: VecDeque::with_capacity(RECENT_KEYS),
             digest: None,
+            kind: None,
+            off_kind: None,
             held: None,
             samples: VecDeque::with_capacity(SAMPLES),
             eval: None,
@@ -602,12 +633,13 @@ impl Playout {
 
     /// Feeds packets the stream published at `now`. `source_offset` gives the offset (90 kHz)
     /// the timeline stage added to the output PTS it is called with (the PTS of a keyframe);
-    /// it is called once per keyframe, in stream order.
+    /// it is called once per keyframe (or grid packet, with its output PCR; see [`OutKey`]),
+    /// in stream order.
     pub fn push(
         &mut self,
         packets: &[u8],
         now: Instant,
-        source_offset: &mut dyn FnMut(u64) -> i64,
+        source_offset: &mut dyn FnMut(OutKey) -> i64,
     ) {
         self.received += packets.len();
         let mut units = std::mem::take(&mut self.scratch);
@@ -626,14 +658,24 @@ impl Playout {
         self.account();
     }
 
+    /// Neither a clear video stream nor a PCR: nothing to sample.
     fn unsupported(&self) -> bool {
-        self.cutter.program_known() && self.cutter.video_pid().is_none()
+        self.cutter.clock_keyed() && !self.cutter.has_pcr()
+    }
+
+    /// Index of the packet a GOP start is timed by: the keyframe's PES start, or the grid
+    /// packet (the first packet of a clock-keyed unit).
+    fn key_index(&self, unit: &Unit) -> Option<usize> {
+        if unit.clock_key {
+            return Some(0);
+        }
+        first_pes_start(&unit.data, self.cutter.video_pid()?)
     }
 
     /// Takes a piece from the cutter. A GOP start is held until the piece with its keyframe
     /// packet came (the cutter may hand out the PAT and PMT in front of it one PCR interval
     /// earlier), so the keyframe packet is what gets its moment.
-    fn push_piece(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(u64) -> i64) {
+    fn push_piece(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(OutKey) -> i64) {
         if unit.data.is_empty() {
             return;
         }
@@ -654,10 +696,11 @@ impl Playout {
             self.push_continuation(unit);
             return;
         }
-        let has_keyframe = match self.cutter.video_pid() {
-            Some(pid) => first_pes_start(&unit.data, pid).is_some(),
-            None => true,
-        };
+        let has_keyframe = unit.clock_key
+            || match self.cutter.video_pid() {
+                Some(pid) => first_pes_start(&unit.data, pid).is_some(),
+                None => true,
+            };
         if has_keyframe || unit.packets() > MAX_HELD_PACKETS {
             self.push_start(unit, start, source_offset);
         } else {
@@ -666,7 +709,7 @@ impl Playout {
     }
 
     /// A GOP start; `start` is the cutter's index of its first packet.
-    fn push_start(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(u64) -> i64) {
+    fn push_start(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(OutKey) -> i64) {
         let arrival = self.ns(unit.received);
         let Some(out_key) = unit.key else {
             return;
@@ -676,18 +719,36 @@ impl Playout {
         }
         self.finish_sample();
         self.dropping = false;
-        let offset = source_offset(out_key);
-        let src = pts_add(out_key, -offset);
+        let kind = if unit.clock_key {
+            SampleKind::Pcr
+        } else {
+            SampleKind::Keyframe
+        };
+        let src = match kind {
+            SampleKind::Keyframe => pts_add(out_key, -source_offset(OutKey::Pts(out_key))),
+            SampleKind::Pcr => {
+                // The exact output PCR of the grid packet (the key is only its base).
+                let out = unit
+                    .data
+                    .get(..TS_PACKET_SIZE)
+                    .and_then(gammity_ts::TsPacket::from_slice)
+                    .and_then(|p| p.pcr())
+                    .map_or(out_key * 300, gammity_ts::Pcr::to_27mhz);
+                let offset = source_offset(OutKey::Pcr(out));
+                let src = (i128::from(out) - i128::from(offset)).rem_euclid(i128::from(PCR_WRAP));
+                (src as u64 / 300) & (PTS_WRAP - 1)
+            }
+        };
+        // Another kind of key is another timeline (the content times of the two kinds differ
+        // by the decoder delay of the source).
+        let previous = self.kind.replace(kind);
+        let kind_changed = previous.is_some_and(|k| k != kind);
         let content = self.unwrap(src);
         self.measure_rate(content);
         let o = arrival - ticks_ns(content);
         let first = content - self.lead(&unit);
         // The source jumped at or before the keyframe (and not because of an input switch).
-        let key_at = self
-            .cutter
-            .video_pid()
-            .and_then(|pid| first_pes_start(&unit.data, pid))
-            .unwrap_or(0);
+        let key_at = self.key_index(&unit).unwrap_or(0);
         let jumped = std::mem::take(&mut self.jump_seen) || unit.jumps.iter().any(|&j| j <= key_at);
         let switched = self.switch_from.is_some_and(|s| start + key_at as u64 >= s);
         if switched {
@@ -717,20 +778,19 @@ impl Playout {
                 .env
                 .min()
                 .is_some_and(|edge| edge - o > self.settings.max_ns().max(30 * NS_PER_S));
-        if far || back || forward {
-            self.timeline_jump(arrival, o, content, first);
+        if far || back || forward || kind_changed {
+            self.timeline_jump(arrival, o, content, first, previous);
         } else {
             self.env.push(arrival, o);
         }
         let edge = ticks_ns(content) + self.env.min().unwrap_or(o);
-        self.start_sample(&unit, src, edge);
+        self.start_sample(&unit, kind, src, edge);
         let mut unit = unit;
         // A jump after the keyframe (the source stopped inside this piece): the rest of the GOP
         // cannot be placed by its content.
-        let cut = self.cutter.video_pid().and_then(|pid| {
-            let first = first_pes_start(&unit.data, pid)?;
-            unit.jumps.iter().copied().find(|&j| j > first)
-        });
+        let cut = self
+            .key_index(&unit)
+            .and_then(|first| unit.jumps.iter().copied().find(|&j| j > first));
         if let Some(j) = cut {
             truncate(&mut unit, j);
         }
@@ -769,9 +829,7 @@ impl Playout {
 
     /// Source time from the first packet of a GOP start piece to its keyframe packet.
     fn lead(&self, unit: &Unit) -> i64 {
-        self.cutter
-            .video_pid()
-            .and_then(|pid| first_pes_start(&unit.data, pid))
+        self.key_index(unit)
             .and_then(|k| Some(unit.times.get(k)?.saturating_sub(*unit.times.first()?)))
             .unwrap_or(0)
             .min(CLOCK_HZ / 2) as i64
@@ -780,7 +838,15 @@ impl Playout {
     /// The source timeline jumped: lay the GOP with keyframe content `content` (its first
     /// packet at `first`) end to end after what is queued. The keyframe follows the queue:
     /// the packets in front of it are timed on the old clock by the cutter's estimate.
-    fn timeline_jump(&mut self, arrival: i128, o: i128, content: i64, first: i64) {
+    /// `left_kind`: the kind of the content before the jump.
+    fn timeline_jump(
+        &mut self,
+        arrival: i128,
+        o: i128,
+        content: i64,
+        first: i64,
+        left_kind: Option<SampleKind>,
+    ) {
         self.counters.timeline_jumps += 1;
         self.env.reset(arrival, o);
         self.late_since = None;
@@ -791,6 +857,7 @@ impl Playout {
                 .tail
                 .map(|t| t.content_end.div_euclid(300).rem_euclid(PTS_WRAP as i64) as u64);
             self.off_plan = Some(left);
+            self.off_kind = left_kind;
         }
         let floor = self.settings.floor_ns();
         let due = self
@@ -880,7 +947,18 @@ impl Playout {
         Some(self.settings.max_bytes as i128 * NS_PER_S / rate * 9 / 10)
     }
 
-    fn start_sample(&mut self, unit: &Unit, src: u64, edge: i128) {
+    fn start_sample(&mut self, unit: &Unit, kind: SampleKind, src: u64, edge: i128) {
+        if kind == SampleKind::Pcr {
+            self.digest = None;
+            let digest = packet_digest(unit.data.get(..TS_PACKET_SIZE).unwrap_or(&[]));
+            self.push_sample(Sample {
+                kind,
+                pts: src,
+                digest,
+                arrival: self.instant(edge),
+            });
+            return;
+        }
         let Some(pid) = self.cutter.video_pid() else {
             self.digest = None;
             return;
@@ -898,14 +976,19 @@ impl Playout {
             return;
         };
         let Some(digest) = d.value() else { return };
-        if self.samples.len() == SAMPLES {
-            self.samples.pop_front();
-        }
-        self.samples.push_back(Sample {
+        self.push_sample(Sample {
+            kind: SampleKind::Keyframe,
             pts,
             digest,
             arrival: self.instant(edge),
         });
+    }
+
+    fn push_sample(&mut self, sample: Sample) {
+        if self.samples.len() == SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample);
     }
 
     /// The window of the GOP with content `content`: earliest and latest moment, and the
@@ -935,7 +1018,10 @@ impl Playout {
         let Some(left) = self.off_plan else {
             return false;
         };
-        if left.is_some_and(|l| pts_diff(src, l) < 0) || self.unsupported() {
+        if left.is_some_and(|l| pts_diff(src, l) < 0)
+            || self.unsupported()
+            || (self.off_kind.is_some() && self.off_kind != self.kind)
+        {
             return false;
         }
         let Some(plan) = self.plan_time(src) else {
@@ -960,7 +1046,7 @@ impl Playout {
             hi,
         };
         if self.unsupported() {
-            return free(AlignState::Unsupported, Some(AlignReason::NoVideo));
+            return free(AlignState::Unsupported, Some(AlignReason::NoPcr));
         }
         if self.off_plan.is_some() {
             // End to end: keep the mapping, inside the window.
@@ -1060,7 +1146,13 @@ impl Playout {
                 self.dropping = true;
                 return;
             }
-            self.timeline_jump(arrival, arrival - ticks_ns(content), content, first);
+            self.timeline_jump(
+                arrival,
+                arrival - ticks_ns(content),
+                content,
+                first,
+                self.kind,
+            );
         }
         self.overlap_since = None;
         if self.tail.is_some_and(|t| first > t.content_end + tol) {
@@ -1367,18 +1459,20 @@ impl Playout {
         let eval = self.eval;
         let ms = |ns: i128| u64::try_from(ns.max(0) / 1_000_000).unwrap_or(u64::MAX);
         let dur = |ns: i128| Duration::from_nanos(u64::try_from(ns.max(0)).unwrap_or(u64::MAX));
+        let unsupported = self.unsupported();
         let state = match eval {
+            _ if unsupported => AlignState::Unsupported,
             _ if self.parked.is_some() => AlignState::NoMemory,
             Some(e) => e.state,
-            None if self.unsupported() => AlignState::Unsupported,
             None => AlignState::NoPlan,
         };
         Facts {
             state,
-            reason: eval
-                .filter(|_| self.parked.is_none())
-                .and_then(|e| e.reason)
-                .or_else(|| (state == AlignState::Unsupported).then_some(AlignReason::NoVideo)),
+            reason: if unsupported {
+                Some(AlignReason::NoPcr)
+            } else {
+                eval.filter(|_| self.parked.is_none()).and_then(|e| e.reason)
+            },
             reason_ms: eval.and_then(|e| e.reason_ns).map(ms),
             generation: self.schedule.as_ref().map(|s| s.generation),
             samples: self.samples.iter().copied().collect(),

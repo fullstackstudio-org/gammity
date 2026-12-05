@@ -481,8 +481,8 @@ export interface AlignStreamView {
   max_ms: number;
   /** How long ago the last plan came in, milliseconds (0 on the decider). */
   plan_age_ms?: number | null;
-  /** Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
-   * `timeline_jump`. */
+  /** Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_pcr` (no clock
+   * to sample), `timeline_jump`, or `no_video` (from a server of stage 1). */
   reason?: string | null;
   /** The time behind or beyond, milliseconds. */
   reason_ms?: number | null;
@@ -7750,8 +7750,8 @@ export interface StreamAlign {
   max_ms: number;
   /** How long ago the last plan came in, milliseconds (0 on the decider). */
   plan_age_ms?: number | null;
-  /** Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
-   * `timeline_jump`. */
+  /** Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_pcr` (no clock
+   * to sample), `timeline_jump`, or `no_video` (from a server of stage 1). */
   reason?: string | null;
   /** The time behind or beyond, milliseconds. */
   reason_ms?: number | null;

@@ -21,8 +21,8 @@ use tokio::time::Instant;
 
 use super::budget::AlignBudget;
 use super::facts::{AlignState, Facts};
-use super::playout::{MIN_FLOOR, Playout, PlayoutSettings};
-use super::schedule::{Schedule, pts_diff};
+use super::playout::{MIN_FLOOR, OutKey, Playout, PlayoutSettings};
+use super::schedule::{PTS_WRAP, Schedule, pts_diff};
 
 /// The task wakes at most once per this long to play what is due.
 pub const PACE_QUANTUM: Duration = Duration::from_millis(4);
@@ -231,6 +231,8 @@ impl AlignHandle {
             input: None,
             ledger: VecDeque::new(),
             offset: 0,
+            pcr_ledger: VecDeque::new(),
+            pcr_offset: 0,
             last_wake: now,
             published: None,
         }
@@ -252,6 +254,11 @@ pub(crate) struct AlignRun {
     ledger: VecDeque<(Option<u64>, i64)>,
     /// The offset in force for the keyframes read so far.
     offset: i64,
+    /// `(output PCR, PCR offset)` from the timeline stage, in stream order (27 MHz); `None`:
+    /// from the next grid packet on (a new pipeline).
+    pcr_ledger: VecDeque<(Option<u64>, i64)>,
+    /// The PCR offset in force for the grid packets read so far.
+    pcr_offset: i64,
     last_wake: Instant,
     published: Option<Instant>,
 }
@@ -286,10 +293,14 @@ impl AlignRun {
         })
     }
 
-    /// Ledger entries of the timeline stage, in stream order.
-    pub(crate) fn ledger(&mut self, entries: &mut Vec<(u64, i64)>) {
+    /// Ledger entries of the timeline stage, in stream order: the PTS ledger and the PCR
+    /// ledger.
+    pub(crate) fn ledger(&mut self, entries: &mut Vec<(u64, i64)>, pcr: &mut Vec<(u64, i64)>) {
         for (pts, offset) in entries.drain(..) {
             self.ledger.push_back((Some(pts), offset));
+        }
+        for (at, offset) in pcr.drain(..) {
+            self.pcr_ledger.push_back((Some(at), offset));
         }
         self.trim_ledger();
     }
@@ -304,6 +315,7 @@ impl AlignRun {
     /// timeline stage (if any) says otherwise.
     pub(crate) fn pipeline_replaced(&mut self) {
         self.ledger.push_back((None, 0));
+        self.pcr_ledger.push_back((None, 0));
         self.trim_ledger();
     }
 
@@ -311,6 +323,11 @@ impl AlignRun {
         while self.ledger.len() > MAX_LEDGER {
             if let Some((_, offset)) = self.ledger.pop_front() {
                 self.offset = offset;
+            }
+        }
+        while self.pcr_ledger.len() > MAX_LEDGER {
+            if let Some((_, offset)) = self.pcr_ledger.pop_front() {
+                self.pcr_offset = offset;
             }
         }
     }
@@ -321,22 +338,16 @@ impl AlignRun {
             playout,
             ledger,
             offset,
+            pcr_ledger,
+            pcr_offset,
             ..
         } = self;
         let Some(playout) = playout.as_mut() else {
             return;
         };
-        let mut source_offset = |pts: u64| {
-            while let Some(&(key, off)) = ledger.front() {
-                match key {
-                    Some(k) if pts_diff(pts, k) < 0 => break,
-                    _ => {
-                        *offset = off;
-                        ledger.pop_front();
-                    }
-                }
-            }
-            *offset
+        let mut source_offset = |key: OutKey| match key {
+            OutKey::Pts(pts) => follow(ledger, offset, |k| pts_diff(pts, k) < 0),
+            OutKey::Pcr(pcr) => follow(pcr_ledger, pcr_offset, |k| pcr_diff(pcr, k) < 0),
         };
         playout.push(data, now, &mut source_offset);
     }
@@ -401,6 +412,36 @@ impl AlignRun {
             fed_from,
         };
         self.handle.0.status.store(Arc::new(status));
+    }
+}
+
+/// The offset in force at a key: takes every ledger entry not after it (`before(k)`: the key
+/// lies before the entry at `k`).
+fn follow(
+    ledger: &mut VecDeque<(Option<u64>, i64)>,
+    offset: &mut i64,
+    before: impl Fn(u64) -> bool,
+) -> i64 {
+    while let Some(&(at, off)) = ledger.front() {
+        match at {
+            Some(k) if before(k) => break,
+            _ => {
+                *offset = off;
+                ledger.pop_front();
+            }
+        }
+    }
+    *offset
+}
+
+/// `a - b` for 27 MHz PCR values (2^33 * 300 wrap), the short way around.
+fn pcr_diff(a: u64, b: u64) -> i64 {
+    let wrap = PTS_WRAP * 300;
+    let d = (a + wrap - b % wrap) % wrap;
+    if d >= wrap / 2 {
+        d as i64 - wrap as i64
+    } else {
+        d as i64
     }
 }
 
@@ -480,5 +521,25 @@ mod tests {
         // The next run starts with a fresh buffer.
         drop(h.run(Instant::now()));
         assert!(carried(&h));
+    }
+
+    #[test]
+    fn the_pcr_ledger_is_read_by_output_pcr_across_its_wrap() {
+        let wrap = PTS_WRAP * 300;
+        let mut ledger: VecDeque<(Option<u64>, i64)> = VecDeque::new();
+        let mut offset = 0;
+        // From the output PCR just before the wrap on, the offset is 5; after a new pipeline,
+        // zero.
+        ledger.push_back((Some(wrap - 1000), 5));
+        ledger.push_back((Some(2000), 9));
+        let at = |pcr: u64| move |k: u64| pcr_diff(pcr, k) < 0;
+        assert_eq!(follow(&mut ledger, &mut offset, at(wrap - 2000)), 0);
+        assert_eq!(follow(&mut ledger, &mut offset, at(wrap - 1000)), 5);
+        assert_eq!(follow(&mut ledger, &mut offset, at(500)), 5);
+        assert_eq!(follow(&mut ledger, &mut offset, at(2000)), 9);
+        ledger.push_back((None, 0));
+        assert_eq!(follow(&mut ledger, &mut offset, at(1)), 0);
+        assert_eq!(pcr_diff(10, wrap - 10), 20);
+        assert_eq!(pcr_diff(wrap - 10, 10), -20);
     }
 }

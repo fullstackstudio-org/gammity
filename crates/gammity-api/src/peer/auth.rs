@@ -1433,6 +1433,7 @@ mod tests {
                     digest: 0x0123_4567_89ab_cdef,
                     arrival_us: 1_799_999_990_000_000,
                 }],
+                pcr_samples: Vec::new(),
                 edge: None,
                 floor_us: 2_000_000,
                 max_us: 30_000_000,

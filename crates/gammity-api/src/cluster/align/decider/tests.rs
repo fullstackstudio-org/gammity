@@ -25,6 +25,8 @@ struct Fake {
     applied: Option<Applied>,
     drift_err: i64,
     fed: bool,
+    /// What it samples (keyframes, or the PCR grid of a channel without clear video).
+    kind: SampleKind,
 }
 
 impl Fake {
@@ -46,6 +48,7 @@ impl Fake {
             applied: None,
             drift_err: 0,
             fed: false,
+            kind: SampleKind::Keyframe,
         }
     }
 
@@ -55,6 +58,7 @@ impl Fake {
         let samples = (newest - 5..=newest)
             .filter(|k| *k >= 0)
             .map(|k| Sample {
+                kind: self.kind,
                 pts: self.pts(k * S),
                 digest: (k as u64).wrapping_mul(31) ^ (self.timeline << 40),
                 arrival_us: k * S + self.lag,
@@ -415,6 +419,68 @@ fn the_base_follows_a_timeline_jump_and_keeps_every_delay() {
     // The source jumps: new digests, and the PTS of content goes elsewhere.
     for f in &mut fakes {
         f.timeline = 2;
+    }
+    let after = steps(&mut d, 80, 100, &fakes);
+    let (t, g) = d.target(KEY).unwrap();
+    assert!(g > generation);
+    assert!(close(t, target, 1_000));
+    for (f, before) in fakes.iter().zip(delays) {
+        assert_eq!(after[f.node].state, AlignState::Aligned);
+        assert!(close(delay_of(&after[f.node], f, 99 * S), before, 1_000));
+    }
+}
+
+#[test]
+fn members_sampled_on_the_pcr_grid_are_matched_and_aligned() {
+    let mut fakes = vec![
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 4, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    for f in &mut fakes {
+        f.kind = SampleKind::Pcr;
+    }
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 0, 60, &fakes);
+    assert!(close(d.target(KEY).unwrap().0, 11 * S, 1_000));
+    for (f, want) in fakes.iter().zip([11, 7, 2]) {
+        let p = &plans[f.node];
+        assert_eq!(p.state, AlignState::Aligned, "{p:?}");
+        assert!(close(delay_of(p, f, 59 * S), want * S, 1_000));
+    }
+}
+
+#[test]
+fn samples_of_another_kind_never_match_even_with_the_same_pts_and_digest() {
+    // n2 reports exactly the PTS and digests of the others, but as PCR samples.
+    let mut other = Fake::new("n2", 4, 2, 30);
+    other.kind = SampleKind::Pcr;
+    let fakes = [Fake::new("n0", 0, 2, 30), Fake::new("n1", 3, 2, 30), other];
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 0, 60, &fakes);
+    assert_eq!(plans["n0"].state, AlignState::Aligned);
+    assert_eq!(plans["n1"].state, AlignState::Aligned);
+    assert_eq!(plans["n2"].state, AlignState::DifferentSource);
+    assert!(close(d.target(KEY).unwrap().0, 5 * S, 1_000));
+}
+
+#[test]
+fn a_change_of_sample_kind_is_a_new_timeline_that_keeps_every_delay() {
+    // Scrambling ends: the members go from the PCR grid to keyframes (here with the same
+    // numbers, which must not keep the old plan).
+    let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 4, 2, 30)];
+    for f in &mut fakes {
+        f.kind = SampleKind::Pcr;
+    }
+    let mut d = Decider::new();
+    let before = steps(&mut d, 0, 80, &fakes);
+    let delays: Vec<i64> = fakes
+        .iter()
+        .map(|f| delay_of(&before[f.node], f, 79 * S))
+        .collect();
+    let (target, generation) = d.target(KEY).unwrap();
+    for f in &mut fakes {
+        f.kind = SampleKind::Keyframe;
     }
     let after = steps(&mut d, 80, 100, &fakes);
     let (t, g) = d.target(KEY).unwrap();
