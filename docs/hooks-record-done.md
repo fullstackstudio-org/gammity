@@ -141,6 +141,26 @@ time-out and a connection error are retried, any other `4xx` drops the batch. An
 ready, not `401`. Keep the handler idempotent: an event can come twice, and a dedupe key of `(host, path)` works well
 because a path is written once.
 
+## What is not announced
+
+Only the recorder of a stream announces extents: an extent is announced when this server's recorder seals it. Extents
+that reach the archive any other way are on disk and served like every other extent, but no `record.done` event is
+made for them:
+
+- **Extents copied by a DVR mirror** (`dvr.sync.mode: "mirror"`, [cluster.md](cluster.md)): the node that keeps a
+  copy of another node's archive records nothing itself, so it announces nothing. The node that recorded the extent
+  announces it, if it has a `record_done` endpoint.
+- **Extents placed by the gap repair** (`dvr.sync.mode: "repair"`): an extent fetched from another node to fill a hole
+  in the past is not announced, though the recorder of the same stream keeps announcing what it seals itself.
+- **Extents sealed during crash recovery**: after a crash (a `kill -9`, a power cut) the extent that was open is
+  truncated to its last good record and sealed at start ([dvr.md](dvr.md#how-it-is-stored)), before the recorder
+  runs. That extent, with up to the last ten minutes before the crash, is not announced; the new extent after the
+  restart is.
+
+A receiver that must see every extent of an archive compares what it received with the DVR ranges
+(`GET /streams/{id}/dvr`) after a crash, on a mirror node and after a repair. Whether these extents should be announced
+too is an open question; until then this list is the behaviour.
+
 ## Failure and what gets dropped
 
 - The events are spooled in `<data_dir>/hooks/<id>/` before they are sent, so they survive a restart and a receiver
