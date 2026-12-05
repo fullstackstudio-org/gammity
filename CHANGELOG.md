@@ -55,7 +55,6 @@ All notable changes to gammity are documented in this file. The format is based 
 - A DVR sliding window served as DASH or HLS-fMP4 (`timeshift_rel`) kept renaming its first period while it moved, after the decoder configuration had changed during the recording (for example another resolution after an ad break): the period id (`p<ms>`) and the HLS init segment (`init-<ms>.mp4`) followed the first segment of the window, so players reloaded or stopped at every new segment. The first period is now named after the segment where that configuration started, also once that segment has left the window.
 - A cue that repeats in the stream is logged once. With `scte35.decide`, every repeat of the same SCTE-35 cue wrote the ad-break lines at INFO again (about 160 times an hour on a stream that repeats its cue); now the first sighting of a cue is logged at INFO and its repeats at DEBUG (bounded memory of 512 cues).
 - Disabling or deleting a stream no longer says "briefly interrupted" (the plan summary) or asks "Restart X?" (the confirmation and its button): it says the stream is stopped ("Only stream `a` is stopped"; "Save and stop"). "Briefly interrupted" and "restart" stay for edits that restart a running stream.
-
 - **`subtitles.insert` on an `http_ts` output did nothing**: the viewers (and the shared reader that feeds them) read
   the stream without the inserted subtitle PIDs, and so did a packet capture of the output. The output now runs the
   inserter once and serves every viewer from its result, starting with a PMT that lists the inserted PIDs; a viewer's
