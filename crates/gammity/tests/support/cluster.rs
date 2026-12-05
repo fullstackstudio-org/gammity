@@ -277,7 +277,24 @@ pub fn get_within(
     })
 }
 
-/// A plain-HTTP request with a JSON body (`None`: no body) and extra headers.
+/// Connects to `addr`, retrying for up to 10 s. A connection that was refused or timed out has
+/// carried no request, so retrying it is safe for any method; under heavy host load a loopback
+/// connect can take longer than one short attempt.
+fn connect_patiently(addr: SocketAddr) -> Result<TcpStream, String> {
+    let started = Instant::now();
+    loop {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if started.elapsed() > Duration::from_secs(10) => {
+                return Err(format!("connect to {addr} failed after 10 s: {e}"));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// A plain-HTTP request with a JSON body (`None`: no body) and extra headers. `None` when it
+/// failed; [`try_send`] says why.
 pub fn send(
     addr: SocketAddr,
     method: &str,
@@ -285,10 +302,23 @@ pub fn send(
     body: Option<&Value>,
     headers: &[(&str, &str)],
 ) -> Option<Reply> {
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    try_send(addr, method, path, body, headers).ok()
+}
+
+/// Like [`send`], with the reason of a failure. Only the connect is retried: once the request
+/// is written it is never repeated, since it may not be idempotent.
+pub fn try_send(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    headers: &[(&str, &str)],
+) -> Result<Reply, String> {
+    let ctx = format!("{method} {path} on {addr}");
+    let mut stream = connect_patiently(addr).map_err(|e| format!("{ctx}: {e}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
-        .ok()?;
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(|e| format!("{ctx}: {e}"))?;
     let bytes = body
         .map(|b| serde_json::to_vec(b).unwrap())
         .unwrap_or_default();
@@ -310,19 +340,32 @@ pub fn send(
         head.push_str(&format!("Authorization: {}\r\n", super::test_auth::BEARER));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).ok()?;
-    stream.write_all(&bytes).ok()?;
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(&bytes))
+        .map_err(|e| format!("{ctx}: writing the request failed: {e}"))?;
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).ok()?;
+    if let Err(e) = stream.read_to_end(&mut response) {
+        return Err(format!(
+            "{ctx}: reading the response failed after {} bytes: {e}",
+            response.len()
+        ));
+    }
     let text = String::from_utf8_lossy(&response).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n")?;
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("{ctx}: no complete response head ({} bytes)", text.len()))?;
     let mut lines = head.lines();
-    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("{ctx}: unreadable status line in {head:?}"))?;
     let headers = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
         .collect();
-    Some(Reply {
+    Ok(Reply {
         status,
         headers,
         body: body.to_owned(),

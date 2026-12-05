@@ -45,7 +45,7 @@ use gammity_core::stable::synth::{AUDIO_PID, SynthTs, VIDEO_PID};
 use gammity_ts::TsPacket;
 use gammity_ts::packet::TS_PACKET_SIZE;
 use serde_json::{Value, json};
-use support::cluster::{Options, TestCluster, free_port, get, send};
+use support::cluster::{Options, TestCluster, free_port, get, send, try_send};
 
 /// Frames per second of the synthetic source.
 const FPS: u64 = 25;
@@ -278,7 +278,8 @@ fn api_get(c: &TestCluster, i: usize, path: &str, token: Option<&str>) -> (u16, 
         .as_deref()
         .map(|h| vec![("Authorization", h)])
         .unwrap_or_default();
-    let r = send(c.nodes[i].api(), "GET", path, None, &headers).expect("the API answers");
+    let r = try_send(c.nodes[i].api(), "GET", path, None, &headers)
+        .unwrap_or_else(|e| panic!("the API answers: {e}"));
     let json = serde_json::from_str(&r.body).unwrap_or(Value::Null);
     (r.status, json)
 }
@@ -295,7 +296,8 @@ fn api_post(
         .as_deref()
         .map(|h| vec![("Authorization", h)])
         .unwrap_or_default();
-    let r = send(c.nodes[i].api(), "POST", path, Some(body), &headers).expect("the API answers");
+    let r = try_send(c.nodes[i].api(), "POST", path, Some(body), &headers)
+        .unwrap_or_else(|e| panic!("the API answers: {e}"));
     let json = serde_json::from_str(&r.body).unwrap_or(Value::Null);
     (r.status, json)
 }
