@@ -9,6 +9,12 @@
 //! pump never waits for the client: when the queue is full the chunk is dropped, so one
 //! stalled client cannot hold up the bus or any other client (datapath rule 5). A client that
 //! keeps falling behind is closed with the reason `slow_consumer`.
+//!
+//! With `subtitles.insert` the clients cannot read the stream bus: the output then reads its
+//! own bus (the stream through the output's `filter`), passes it through a
+//! [`SubtitleInserter`] and publishes the result on a bus of its own, with a PAT/PMT snapshot
+//! of its own for late joiners. The clients (and the shared hub) read that bus instead. Without
+//! inserts nothing of this exists and the clients read the stream bus directly.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
@@ -17,13 +23,15 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use gammity_config::model::HttpTsOutput;
+use gammity_config::model::{HttpTsOutput, SubtitleInsert};
+use gammity_core::bus::{BusTx, STREAM_BUS_CAPACITY};
+use gammity_core::psi_snapshot::PsiTracker;
 use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
     CaptureFeed, ComponentFilter, FilterState, NewSession, Output, OutputCtx, OutputError,
     OutputFactory, OutputId, OutputStatus, PsiSnapshot, RecvError, Session, SessionError,
-    SessionProtocol, SessionRegistry, StreamBusTx, StreamId,
+    SessionProtocol, SessionRegistry, StreamBusTx, StreamId, TsChunk,
 };
 use gammity_ts::packet::TS_PACKET_SIZE;
 use tokio::sync::mpsc;
@@ -36,6 +44,7 @@ use crate::hls::{HlsKeys, HlsRegistry};
 use crate::icecast::IcecastRegistry;
 use crate::preview::PreviewRegistry;
 use crate::push::PushRegistry;
+use crate::subtitle_insert::{InsertSpec, SubtitleInserter};
 
 /// Default per-client queue, in KiB (`client_buffer_kb`).
 pub const DEFAULT_CLIENT_BUFFER_KB: u32 = 1024;
@@ -136,6 +145,16 @@ pub struct PlayEndpoint {
     stats: Arc<OutputStats>,
     /// The shared reader of the stream bus for all clients (see [`crate::fanout`]).
     hub: Arc<HubSlot>,
+    /// The stream the clients read when it is not the stream bus (`subtitles.insert`).
+    derived: Option<Derived>,
+}
+
+/// The output's own stream, read by its clients instead of the stream bus: the stream after
+/// the output's `filter` and subtitle insertion, with its own PAT/PMT snapshot.
+#[derive(Debug, Clone)]
+struct Derived {
+    bus: StreamBusTx,
+    psi: Arc<PsiSnapshot>,
 }
 
 /// What the router knows about a connecting client.
@@ -176,8 +195,9 @@ impl PlayEndpoint {
     }
 
     /// Opens a session for a new client and starts feeding it from `bus`, beginning with the
-    /// stream's current PAT/PMT. Fails with [`SessionError::Full`] when `max_clients` is
-    /// reached (answer 503).
+    /// stream's current PAT/PMT (`psi`). An output with subtitle inserts feeds its clients from
+    /// its own stream instead and ignores `bus` and `psi`. Fails with [`SessionError::Full`]
+    /// when `max_clients` is reached (answer 503).
     ///
     /// Must be called inside a tokio runtime.
     pub fn open_client(
@@ -187,7 +207,13 @@ impl PlayEndpoint {
         psi: &PsiSnapshot,
         request: ClientRequest,
     ) -> Result<ClientStream, SessionError> {
-        let filter = match (&self.filter, request.filter) {
+        let (bus, psi, out_filter) = match &self.derived {
+            // The output's `filter` was applied before the insertion (so it never removes an
+            // inserted PID); only the client's own selection is left.
+            Some(d) => (&d.bus, &*d.psi, None),
+            None => (bus, psi, self.filter.as_ref()),
+        };
+        let filter = match (out_filter, request.filter) {
             // The selection reads what the output sends: `a1` is the first audio stream of the
             // programme after the output's own `filter`, as in the HLS segments of that output.
             (Some(out), Some(asked)) => Some(Arc::new(ComponentFilter::clone(out).then(asked))),
@@ -707,6 +733,8 @@ pub struct HttpTsFactory {
     max_clients: Option<usize>,
     queue_chunks: usize,
     filter: Option<Arc<ComponentFilter>>,
+    /// `subtitles.insert`; empty: the clients read the stream bus.
+    inserts: Vec<InsertSpec>,
     registry: PlayRegistry,
 }
 
@@ -740,8 +768,18 @@ impl HttpTsFactory {
             max_clients: cfg.max_clients.map(|n| n as usize),
             queue_chunks: queue_chunks(kb),
             filter: crate::filter::component_filter(&cfg.filter),
+            inserts: Vec::new(),
             registry,
         })
+    }
+
+    /// Adds subtitle PIDs (`subtitles.insert`) to what the clients get; see the module
+    /// documentation. The output's bus must arrive through the output's `filter`
+    /// ([`crate::filter::with_filter`], as the engine wires every output).
+    #[must_use]
+    pub fn with_inserts(mut self, inserts: &[SubtitleInsert]) -> Self {
+        self.inserts = inserts.iter().map(InsertSpec::from_config).collect();
+        self
     }
 
     /// The URL path this output serves.
@@ -759,9 +797,14 @@ impl OutputFactory for HttpTsFactory {
 
     /// The clients read the stream bus themselves, so a capture is fed by the output's runner:
     /// the stream through the output's `filter`, once for the output, with or without viewers
-    /// (a viewer's own `?tracks=` selection is not applied).
+    /// (a viewer's own `?tracks=` selection is not applied). With subtitle inserts the output
+    /// reads its bus itself and copies its own stream, inserts included, to the tap.
     fn capture_feed(&self) -> CaptureFeed {
-        CaptureFeed::Bus(self.filter.clone())
+        if self.inserts.is_empty() {
+            CaptureFeed::Bus(self.filter.clone())
+        } else {
+            CaptureFeed::Output
+        }
     }
 }
 
@@ -779,10 +822,21 @@ impl Output for HttpTsTask {
             status,
             cancel,
             stats,
+            gate,
             ..
         } = ctx;
-        // Clients subscribe on their own; this receiver would only sit on the ring.
-        drop(bus);
+        let derived = (!f.inserts.is_empty()).then(|| Derived {
+            bus: BusTx::new(STREAM_BUS_CAPACITY),
+            psi: Arc::new(PsiSnapshot::new()),
+        });
+        // Without inserts the clients subscribe on their own; this receiver would only sit on
+        // the ring.
+        let bus = if derived.is_some() {
+            Some(bus)
+        } else {
+            drop(bus);
+            None
+        };
         let endpoint = Arc::new(PlayEndpoint {
             path: f.path.clone(),
             stream: f.stream.clone(),
@@ -792,16 +846,66 @@ impl Output for HttpTsTask {
             slow: SlowPolicy::default(),
             filter: f.filter.clone(),
             cancel: cancel.clone(),
-            stats,
+            stats: Arc::clone(&stats),
             hub: Arc::default(),
+            derived: derived.clone(),
         });
         let _registration = f
             .registry
             .register(endpoint)
             .map_err(|e| OutputError::Other(e.to_string()))?;
         status.send_replace(OutputStatus::Running);
+        if let (Some(bus), Some(derived)) = (bus, derived) {
+            let inserter = SubtitleInserter::new(&f.inserts, f.stream.as_str());
+            insert(bus, derived, inserter, &stats, &gate, &cancel).await;
+        }
         cancel.cancelled().await;
         Ok(())
+    }
+}
+
+/// Reads the output's bus, inserts the subtitles and publishes the result on the output's own
+/// bus (tracking its PAT/PMT for late joiners and copying it to the tap) until cancelled or
+/// the stream bus closes.
+async fn insert(
+    mut bus: gammity_core::StreamBusRx,
+    derived: Derived,
+    mut inserter: SubtitleInserter,
+    stats: &OutputStats,
+    gate: &gammity_core::gate::SendGate,
+    cancel: &CancellationToken,
+) {
+    let mut psi = PsiTracker::new(Arc::clone(&derived.psi));
+    let mut out = Vec::new();
+    loop {
+        let received = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            r = bus.recv() => r,
+        };
+        match received {
+            Ok(chunk) => {
+                out.clear();
+                inserter.push(chunk.data(), &mut out);
+                if out.is_empty() {
+                    continue;
+                }
+                let chunk = TsChunk::new_unchecked(Bytes::copy_from_slice(&out), chunk.recv());
+                psi.observe(&chunk);
+                // As the capture of an output without inserts: once for the output, chunks
+                // skipped while the send gate is closed.
+                if stats.tap.is_active() && gate.is_open() {
+                    stats.tap.ts(chunk.data());
+                }
+                derived.bus.send(chunk);
+            }
+            // Every client misses these; counted for the output as a whole.
+            Err(RecvError::Lagged(n)) => {
+                stats.lag_events.inc();
+                stats.dropped_chunks.add(n);
+            }
+            Err(RecvError::Closed) => return,
+        }
     }
 }
 
@@ -901,6 +1005,7 @@ mod tests {
                 cancel: CancellationToken::new(),
                 stats: Arc::default(),
                 hub: Arc::default(),
+                derived: None,
             })
         };
         let first = reg.register(mk("o1")).unwrap();
@@ -940,6 +1045,7 @@ mod tests {
             cancel: CancellationToken::new(),
             stats: Arc::default(),
             hub: Arc::default(),
+            derived: None,
         };
         let mut client = endpoint
             .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
@@ -981,6 +1087,7 @@ mod tests {
             cancel: CancellationToken::new(),
             stats: Arc::default(),
             hub: Arc::default(),
+            derived: None,
         };
         let stalled = endpoint
             .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
@@ -1035,6 +1142,7 @@ mod tests {
             cancel: CancellationToken::new(),
             stats: Arc::default(),
             hub: Arc::default(),
+            derived: None,
         }
     }
 
@@ -1106,6 +1214,7 @@ mod tests {
     fn endpoint_with_window(window: fn() -> Duration) -> PlayEndpoint {
         PlayEndpoint {
             hub: Arc::new(HubSlot::with_window(window)),
+            derived: None,
             ..endpoint(1024)
         }
     }

@@ -314,6 +314,12 @@ boxed rows with colour codes, characters outside the national subset as X/26 enh
 empty page when the screen clears). The inserter runs on the output side, after PSI regeneration, filtering and PID
 remapping, so `from.pid` and `pid` are PIDs of the outgoing stream.
 
+On an `http_ts` output the inserter runs once for the output, while the output runs (with or without viewers), and
+every viewer gets its result: a viewer that joins starts with the PMT that lists the inserted PIDs, and a viewer's own
+track selection (`?tracks=`, see [track-selection.md](track-selection.md)) counts over the stream with the inserts, so
+an inserted teletext PID is the next `t` after the teletext streams of the source. A packet capture of the output
+records the inserted PIDs too.
+
 Validation rejects an insert that re-encodes a track into its own format (teletext from teletext, DVB from DVB: the
 source PID already passes through), inserts on outputs that cannot carry them (DASH, HLS with fMP4), teletext pages
 outside 100..899, a page or PID used twice, and invalid PIDs and languages.

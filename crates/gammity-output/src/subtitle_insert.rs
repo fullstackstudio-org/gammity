@@ -3,7 +3,11 @@
 //! An output with inserts gets the stream through a [`SubtitleInserter`] instead of straight
 //! from the stream bus ([`InsertingFactory`] wraps the output's own factory): a small task
 //! reads the bus, passes every packet on, and adds per insert a PID with subtitles
-//! re-encoded from a subtitle track of the stream:
+//! re-encoded from a subtitle track of the stream. The HTTP-TS output is not wrapped: its
+//! clients never read the output's bus, so it runs the inserter itself and serves its
+//! clients from the result (see [`crate::http_ts`]).
+//!
+//! Per insert:
 //!
 //! - the source track is decoded by the subtitle [`Extractor`] (teletext and CEA-608 at
 //!   once, DVB subtitles through the OCR service, whose results arrive a little later);

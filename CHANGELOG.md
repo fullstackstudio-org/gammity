@@ -59,6 +59,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- **`subtitles.insert` on an `http_ts` output did nothing**: the viewers (and the shared reader that feeds them) read
+  the stream without the inserted subtitle PIDs, and so did a packet capture of the output. The output now runs the
+  inserter once and serves every viewer from its result, starting with a PMT that lists the inserted PIDs; a viewer's
+  `?tracks=` selection counts over that stream. HTTP-TS outputs without inserts are unchanged.
 - **Packet captures of HTTP-TS, HLS, DASH, Icecast and preview outputs recorded nothing** ([docs](docs/packet-capture.md#which-outputs-can-be-captured)). Only outputs that read the stream through the generic output path fed the capture; these outputs read it on their own, so their captures ended empty, also while a viewer received the stream. HLS and DASH now record the TS they segment, Icecast and preview the TS they take. An HTTP-TS output is captured once for the output (not per viewer), through its own `filter`, and records with or without viewers; without a capture it still reads nothing extra. The docs list what a capture of each kind of output holds.
 - **TR 101 290 no longer reports errors that are not in the stream** ([docs](docs/tr101290.md)). A field test against a professional headend (DVB-T/C adapters and HTTP and SRT pulls from another restreamer) showed three kinds of false positives:
   - **`PID_error` expected PIDs nobody sends.** On a DVB input with a hardware PID filter it reported the 31 PIDs of the other services of the multiplex, and on an outgoing stream an SCTE-35 PID that only carries a cue now and then. It now expects only the PCR, video and audio PIDs of the program an input selects (`pnr`; every program of the PAT without one, and of the outgoing stream). SCTE-35, section data, private data, subtitles and teletext are never expected. `PMT_error_2` and `PTS_error` follow the selected program as well.

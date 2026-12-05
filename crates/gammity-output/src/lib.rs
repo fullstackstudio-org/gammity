@@ -256,10 +256,10 @@ fn factory_with_name(
     resolve: &OutputResolveGate,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
     let inner = plain_factory(stream_id, stream_name, transcoder, output, play, resolve)?;
-    // `subtitles.insert`: the output reads the stream through a subtitle inserter.
+    // `subtitles.insert`: the output reads the stream through a subtitle inserter. An HTTP-TS
+    // output inserts itself (its clients do not read the output's bus, see `http_ts`).
     let inserts = match output {
         Output::Udp(o) => o.subtitles.insert.as_slice(),
-        Output::HttpTs(o) => o.subtitles.insert.as_slice(),
         Output::Srt(o) => o.subtitles.insert.as_slice(),
         Output::Hls(o) if o.container == HlsContainer::Ts => o.subtitles.insert(),
         _ => &[],
@@ -286,7 +286,9 @@ fn plain_factory(
         Output::Udp(o) => Ok(Arc::new(
             UdpOutputFactory::new(o)?.with_session_name(stream_name.map(str::to_owned)),
         )),
-        Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
+        Output::HttpTs(o) => Ok(Arc::new(
+            HttpTsFactory::new(stream_id, o, play.clone())?.with_inserts(&o.subtitles.insert),
+        )),
         Output::Hls(o) => Ok(Arc::new(
             HlsFactory::new(stream_id, o, play.clone())?
                 .with_ladder(ladder(o.segment_s, o.split_at_cues))

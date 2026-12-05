@@ -224,9 +224,11 @@ impl Collector {
     }
 }
 
-/// Watches the packets a stream publishes and keeps a [`PsiSnapshot`] up to date.
+/// Watches the packets a stream publishes and keeps a [`PsiSnapshot`] up to date. The stream
+/// task owns the one of the stream bus; an output that serves its own derived stream to late
+/// joiners (HTTP-TS with `subtitles.insert`) keeps one for that stream.
 #[derive(Debug)]
-pub(crate) struct PsiTracker {
+pub struct PsiTracker {
     snapshot: Arc<PsiSnapshot>,
     pat_collector: Collector,
     pat: Option<Complete>,
@@ -249,7 +251,9 @@ struct PmtSlot {
 }
 
 impl PsiTracker {
-    pub(crate) fn new(snapshot: Arc<PsiSnapshot>) -> Self {
+    /// A tracker that publishes into `snapshot`.
+    #[must_use]
+    pub fn new(snapshot: Arc<PsiSnapshot>) -> Self {
         Self {
             snapshot,
             pat_collector: Collector::default(),
@@ -262,7 +266,7 @@ impl PsiTracker {
     }
 
     /// Looks at every packet of a chunk that is about to be published.
-    pub(crate) fn observe(&mut self, chunk: &TsChunk) {
+    pub fn observe(&mut self, chunk: &TsChunk) {
         let mut dirty = false;
         // A PAT/PMT packet went by: the counters to hand out at join time moved.
         let mut moved = false;

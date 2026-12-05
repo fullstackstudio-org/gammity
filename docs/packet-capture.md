@@ -31,7 +31,7 @@ Every output that runs can be captured. What the capture holds, per kind:
 |---|---|
 | `udp` (UDP or RTP) | The real datagrams as sent (pcap), or their TS (`.ts`). |
 | `srt` (caller or listener), `rist`, `rtmp` (push and play), `rtsp`, `webrtc`, `http_push`, `modulator` | The TS the output takes from the stream, before it is packed for its protocol (SRT packets, FLV tags, RTP, ...). |
-| `http_ts` | The TS the output serves, through the output's own `filter`, recorded **once for the output**, not per viewer. It records **whether or not anybody watches**: with no viewer it records what a viewer would get. A viewer's own track selection (`?tracks=`) and the PAT/PMT a new viewer gets first are not in it. |
+| `http_ts` | The TS the output serves, through the output's own `filter`, recorded **once for the output**, not per viewer. It records **whether or not anybody watches**: with no viewer it records what a viewer would get. Subtitle PIDs added with `subtitles.insert` are in it, as viewers get them. A viewer's own track selection (`?tracks=`) and the PAT/PMT a new viewer gets first are not in it. |
 | `hls`, `dash` | The TS the output segments, all the time (the segments, playlists and manifests are not in it; for fMP4 and DASH it is the TS before it is packed into fragments). An `on_demand` output that is idle records nothing until a player asks for it. |
 | `icecast` | The TS the audio is taken from. |
 | `preview` | The TS the pictures are taken from, while previews can be made. |
