@@ -494,6 +494,87 @@ mod tests {
     }
 
     #[test]
+    fn a_session_bound_token_cannot_be_shared_through_a_textual_variant() {
+        let b = backend(ViewerLimits::default());
+        let sessions = SessionRegistry::new();
+        let t = token(
+            &b,
+            &Claims {
+                exp: NOW + 60,
+                sub: Some("ann".into()),
+                bind: Some(viewer_token::BIND_SESSION.to_owned()),
+                ..Claims::default()
+            },
+        );
+        // The first client (192.0.2.7) opens a session: the token is bound to it.
+        let first = request("news", AccessProtocol::HttpTs, &t);
+        let d = b.decide(&first, NOW, Some(&sessions));
+        assert!(d.allow, "{d:?}");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.block_on(async {
+            let guard = sessions
+                .open(
+                    gammity_core::NewSession {
+                        stream: StreamId::new("news"),
+                        output: OutputId::new("o"),
+                        remote: Some("192.0.2.7:4000".parse().unwrap()),
+                        user_agent: None,
+                        protocol: gammity_core::SessionProtocol::HttpTs,
+                        peer_info: None,
+                        user: None,
+                        query: Vec::new(),
+                        parent_cancel: tokio_util::sync::CancellationToken::new(),
+                    },
+                    None,
+                )
+                .unwrap();
+            gammity_core::access::supervise(sessions.access(), &first, &d, guard.session());
+            guard
+        });
+        let other = |protocol: AccessProtocol, token: &str| {
+            let mut r = request("news", protocol, token);
+            r.ip = Some("198.51.100.1".parse().unwrap());
+            b.decide(&r, NOW, Some(&sessions))
+        };
+        // The same token from a second client is refused (unchanged behaviour).
+        let d = other(AccessProtocol::HttpTs, &t);
+        assert_eq!((d.allow, d.deny), (false, DenyKind::Forbidden), "{d:?}");
+        assert_eq!(d.reason.as_deref(), Some("token bound to another session"));
+        // Padded copies are not new tokens: they are refused, on HTTP (also percent-encoded)
+        // and on SRT.
+        let (head, sig) = t.rsplit_once('.').unwrap();
+        let (h, c) = head.split_once('.').unwrap();
+        let variants = [
+            format!("{t}="),
+            format!("{t}=="),
+            format!("{h}=.{c}.{sig}"),
+            format!("{h}.{c}=.{sig}"),
+            format!("{t}%3D"),
+            format!("{t}%3d%3D"),
+        ];
+        for v in &variants {
+            for protocol in [
+                AccessProtocol::HttpTs,
+                AccessProtocol::Hls,
+                AccessProtocol::Srt,
+            ] {
+                let d = other(protocol, v);
+                assert!(!d.allow, "{protocol:?} {v}: {d:?}");
+            }
+        }
+        // The bound client itself also gets no extra copies.
+        let d = b.decide(
+            &request("news", AccessProtocol::Srt, &format!("{t}=")),
+            NOW,
+            Some(&sessions),
+        );
+        assert_eq!(d.deny, DenyKind::Unauthorized, "{d:?}");
+    }
+
+    #[test]
     fn the_pem_of_the_rfc8032_seed() {
         let seed =
             gammity_config::validate::key_bytes("nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A")

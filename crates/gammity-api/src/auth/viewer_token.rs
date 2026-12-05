@@ -393,9 +393,15 @@ impl Keyring {
         else {
             return Err(TokenError::Malformed);
         };
+        // A JWT has no padding: a token with `=` is refused, so a padded copy of a token can
+        // never pass as another token (see `fingerprint`). The decoder also refuses
+        // non-canonical trailing bits.
+        if token.contains('=') {
+            return Err(TokenError::Malformed);
+        }
         let decode = |part: &str| {
             BASE64URL_NOPAD
-                .decode(part.trim_end_matches('=').as_bytes())
+                .decode(part.as_bytes())
                 .map_err(|_| TokenError::Malformed)
         };
         let header: Header =
@@ -442,11 +448,16 @@ impl Keyring {
     }
 }
 
-/// A short, non-secret fingerprint of a token (16 hex characters of its SHA-256): the key of
-/// the session a request-based client (HLS, DASH) continues.
+/// A short, non-secret fingerprint of a token (16 hex characters of a SHA-256): the key of the
+/// session a request-based client (HLS, DASH) continues and of a `bind: "session"` binding.
+///
+/// It covers the signed part (`header.claims`) only, not the raw text: the signature pins
+/// that part byte for byte, so every textual variant of one valid token (another spelling of
+/// the signature) maps to the same fingerprint and cannot open a binding of its own.
 #[must_use]
 pub fn fingerprint(token: &str) -> String {
-    hex(&sha256(token.as_bytes())[..8])
+    let signed = token.rsplit_once('.').map_or(token, |(input, _)| input);
+    hex(&sha256(signed.as_bytes())[..8])
 }
 
 /// A new random key of `alg` named `kid`, created at `now`. `None` when no randomness is
@@ -788,5 +799,55 @@ mod tests {
         assert_eq!(new_kid(NOW, &["k20270115"]), "k20270115-2");
         assert_eq!(new_kid(NOW, &["k20270115", "k20270115-2"]), "k20270115-3");
         assert_eq!(fingerprint("abc").len(), 16);
+    }
+
+    #[test]
+    fn padded_or_respelled_tokens_are_refused_and_the_fingerprint_is_canonical() {
+        let keyring = ring(&[hs("k1", SECRET)]);
+        let token = keyring
+            .signing_key(NOW)
+            .unwrap()
+            .sign(&claims(NOW + 60))
+            .unwrap();
+        assert!(keyring.verify(&token, NOW, 0, true).is_ok());
+        let (head, sig) = token.rsplit_once('.').unwrap();
+        let (h, c) = head.split_once('.').unwrap();
+        for padded in [
+            format!("{token}="),
+            format!("{token}=="),
+            format!("{h}=.{c}.{sig}"),
+            format!("{h}.{c}==.{sig}"),
+            format!("{h}.{c}.={sig}"),
+        ] {
+            assert_eq!(
+                keyring.verify(&padded, NOW, 0, true),
+                Err(TokenError::Malformed),
+                "{padded}"
+            );
+        }
+        // An HS256 signature is 32 bytes: 43 characters whose last one carries two unused
+        // bits. Setting them spells the same bytes differently; the decoder refuses it.
+        let last = sig.chars().last().unwrap();
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let index = alphabet.find(last).unwrap();
+        let respelled_last = alphabet.as_bytes()[index | 1] as char;
+        let respelled = format!("{head}.{}{respelled_last}", &sig[..sig.len() - 1]);
+        assert_ne!(respelled, token);
+        assert_eq!(
+            keyring.verify(&respelled, NOW, 0, true),
+            Err(TokenError::Malformed)
+        );
+        // The fingerprint is stable and covers the signed part only, so no spelling of the
+        // signature yields a fingerprint of its own.
+        assert_eq!(fingerprint(&token), fingerprint(&token));
+        assert_eq!(fingerprint(&token), fingerprint(&respelled));
+        assert_eq!(fingerprint(&token), fingerprint(&format!("{token}=")));
+        assert_eq!(fingerprint(&token), fingerprint(&format!("{head}.")));
+        let other = keyring
+            .signing_key(NOW)
+            .unwrap()
+            .sign(&claims(NOW + 61))
+            .unwrap();
+        assert_ne!(fingerprint(&token), fingerprint(&other));
     }
 }

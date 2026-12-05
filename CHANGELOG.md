@@ -22,6 +22,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 - **Config files with `align` or `settings.align` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. On a stream with `align`, an unwritten `stable.delay_s` follows `align.min_s` (at least 10 s) and an unwritten `stable.max_delay_s` stays below `align.max_s`; streams without `align` are untouched.
 
+### Security
+
+- **A viewer token bound to one session (`bind: "session"`) could be shared** by adding base64 padding: `h.c.s=`,
+  `h.c.s==`, `h=.c.s` or a `%3D` in the query still verified, but each spelling counted as a new token, so every copy
+  bound to a new client. Signed tokens with an `=` are now refused (`invalid token`) on every protocol, SRT stream ids
+  included, and sessions, HLS/DASH continuation and bindings key on the token's signed part instead of its text.
+- The viewer tokens docs now state that without `bind` (or `close_at_expiry`), an open HLS or DASH session lets an
+  expired copy of its token keep working for other clients that continue it.
+
 ## [0.8.2] - 2026-12-04
 
 A large release: one Nodes page for the whole cluster with a wizard and join codes, hooks round 2 (push output

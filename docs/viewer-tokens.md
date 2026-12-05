@@ -56,7 +56,8 @@ and DASH the playlist's query is repeated on every segment URI, so a player only
 
 ## The token
 
-A token is `header.claims.signature`, each part base64url without padding.
+A token is `header.claims.signature`, each part base64url without padding. A token with an `=` anywhere (padding,
+also percent-encoded as `%3D` in a query) is refused as `invalid token`.
 
 The **header** is `{"alg":"HS256","kid":"k20261203","typ":"JWT"}` (or `"alg":"EdDSA"`). `kid` names the key that
 signed it; it may only be left out while the backend has exactly one key. The algorithm is the key's: a token whose
@@ -88,6 +89,12 @@ two devices that share one token share one HLS session (unless the token is
 `exp` limits when a session may **start**: a viewer who is watching when the token expires keeps watching, also on
 HLS and DASH, whose playlist and segment requests continue the session the token opened. With `"close_at_expiry": true`
 every session ends at `exp` instead (`max_duration`).
+
+Without `close_at_expiry` and without [`bind: "session"`](#tokens-bound-to-one-session), HLS and DASH know a client
+only by its token: while one HLS or DASH session with a token is open, an **expired** copy of that token keeps working
+for **any other client** that continues that session (same stream and output), because those requests are taken as
+the session's own. A leaked token therefore stays usable past `exp` for as long as one viewer keeps watching with it.
+Bind such tokens to one session, bind them to `ip`, or set `close_at_expiry` when that matters.
 
 ### Revocation
 
@@ -379,6 +386,8 @@ The rules, until the token expires (`exp`):
   which ends with `replaced_by_newer_session`. So a bound token never plays two sessions at once, and the
   [per-viewer limit](#the-per-viewer-stream-limit) still counts across tokens.
 - A session the limit switched to the [notice stream](#the-notice-per-protocol) keeps its notice.
+- The binding belongs to the token's signed part (header and claims), not to its text: a copy with padding or another
+  spelling of the same token is no new token (and a token with `=` is refused anyway).
 
 The binding lives in the memory of the server: it is forgotten at a restart (the next session binds the token anew) and
 it is per server in a cluster. A viewer whose address changes while watching (a phone moving from Wi-Fi to mobile data)
