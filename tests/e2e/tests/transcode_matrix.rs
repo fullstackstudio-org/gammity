@@ -1912,11 +1912,14 @@ async fn teletext_dvb_subtitles_and_scte35_are_carried_through() {
         assert_eq!(s["codec_name"], codec, "subs_out: PID {pid:#x}");
         assert_eq!(language(s), "nld", "subs_out: language of PID {pid:#x}");
         // The first packet is left out: ffmpeg's muxer adds a data identifier to a first DVB
-        // subtitle packet that already has one.
-        let out: Vec<String> = packet_hashes(&cap.path(), pid)
+        // subtitle packet that already has one. So is the last: the capture stops after a
+        // number of bytes, often inside a PES, and ffprobe hands out that cut-off PES at the
+        // end of the file (the first bytes of a source packet, so another hash).
+        let mut out: Vec<String> = packet_hashes(&cap.path(), pid)
             .into_iter()
             .skip(1)
             .collect();
+        out.pop();
         let source = hashes(&teletext, pid);
         assert!(!out.is_empty(), "subs_out: no packets on PID {pid:#x}");
         assert!(
