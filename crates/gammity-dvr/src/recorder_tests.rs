@@ -104,6 +104,7 @@ struct Rig {
     status: watch::Receiver<OutputStatus>,
     event_rx: broadcast::Receiver<gammity_core::StreamEvent>,
     base: Instant,
+    out_stats: Arc<OutputStats>,
 }
 
 impl Rig {
@@ -141,6 +142,7 @@ impl Rig {
             status: watch::channel(OutputStatus::Idle).1,
             event_rx,
             base,
+            out_stats: Arc::new(OutputStats::default()),
         }
     }
 
@@ -163,7 +165,7 @@ impl Rig {
             bus: self.bus.subscribe(),
             status: status_tx,
             cancel: self.cancel.clone(),
-            stats: Arc::new(OutputStats::default()),
+            stats: Arc::clone(&self.out_stats),
             gate: gammity_core::gate::SendGate::open(),
         };
         self.task = Some(tokio::spawn(factory.create().unwrap().run(ctx)));
@@ -171,17 +173,22 @@ impl Rig {
 
     /// Sends `seconds` of 25 fps video whose chunks carry the arrival time `from_s` + stream
     /// time, so the recorder sees a real-time timeline however fast this runs.
-    async fn feed(&self, synth: &mut Synth, from_s: f64, seconds: usize) {
+    ///
+    /// Returns the number of chunks sent.
+    async fn feed(&self, synth: &mut Synth, from_s: f64, seconds: usize) -> u64 {
+        let mut sent = 0;
         for s in 0..seconds {
             let data = synth.frames(25);
             for (i, c) in chunks(&data).into_iter().enumerate() {
                 let at = self.base + Duration::from_secs_f64(from_s + s as f64 + i as f64 * 1e-6);
                 self.bus.send(TsChunk::new_unchecked(c, at));
+                sent += 1;
             }
             if s % 4 == 3 {
                 tokio::task::yield_now().await;
             }
         }
+        sent
     }
 
     async fn stop(&mut self) {
@@ -211,11 +218,12 @@ async fn sixty_seconds_of_generated_ts_are_recorded() {
     let mut rig = Rig::new("rec-60", true, |_| {});
     rig.start(2);
     let mut synth = Synth::video(25, 25);
-    rig.feed(&mut synth, 0.0, 60).await;
-    wait("segments queued", || {
-        rig.manager
-            .stats("ch1")
-            .is_some_and(|s| s.segments_written >= 28)
+    let sent = rig.feed(&mut synth, 0.0, 60).await;
+    // Stopping cancels ahead of any chunk still queued on the bus, so a stop issued while the
+    // recorder lags behind the feed (a loaded machine) would cut the tail off the recording.
+    // Wait until the recorder has taken every chunk.
+    wait("the recorder to take every chunk", || {
+        rig.out_stats.chunks.get() >= sent
     })
     .await;
     rig.stop().await;
