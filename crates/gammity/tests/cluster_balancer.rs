@@ -580,4 +580,18 @@ fn a_play_redirect_hook_steers_viewers_and_falls_back_to_the_balancer() {
         "{view}"
     );
     assert!(!view.to_string().contains("tok-5e1f9a"));
+    // ... and the view counts the outcomes: the node and url answers were fresh, the viewers
+    // the hook had no use for took the balancer's own choice.
+    let redirect = &view["redirect"];
+    assert_eq!(redirect["endpoint"], "geo", "{view}");
+    assert!(redirect["hook"].as_u64().unwrap() >= 2, "{view}");
+    assert!(redirect["default"].as_u64().unwrap() >= 1, "{view}");
+    assert!(redirect["cached"].is_u64(), "{view}");
+    let metrics = get(c.nodes[0].api(), "/metrics", &[]).unwrap();
+    for outcome in ["hook", "cached", "default"] {
+        let line =
+            format!("gammity_cluster_balancer_hook_decisions_total{{outcome=\"{outcome}\"}} ");
+        assert!(metrics.body.contains(&line), "{outcome}: {}", metrics.body);
+    }
+    assert!(!metrics.body.contains("tok-5e1f9a"));
 }

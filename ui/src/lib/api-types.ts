@@ -718,6 +718,30 @@ export interface Av1TsMux {
 /** Outcome of the AV1-in-TS test. */
 export type Av1TsStatus = "supported" | "unsupported" | "untested";
 
+/** The external layer of the failover of a stream: what a hook asked for and until when. */
+export interface BackupExternal {
+  /** The inputs used only as a last resort (`select` only). */
+  avoid?: string[];
+  /** For `scte35`: when the break starts, Unix milliseconds (a break that was scheduled
+   * ahead of the splice point is not on air yet). */
+  from_ms?: number | null;
+  /** The endpoint that asked; absent when the label of the request names none. */
+  hook?: string | null;
+  /** The stream is on the input the hook asked for now. */
+  on_air: boolean;
+  /** The input put on air: the preferred input of a `select` advice, the input the break
+   * switched to for `scte35`. */
+  prefer?: string | null;
+  /** `select` (an `input_select` advice) or `scte35` (an ad break decided by a
+   * `scte35_decide` hook). */
+  source: BackupExternalSource;
+  /** When it lapses, Unix milliseconds. */
+  until_ms: number;
+}
+
+/** Which hook point a [`BackupExternal`] comes from. */
+export type BackupExternalSource = "select" | "scte35";
+
 /** Failover state of a stream. */
 export interface BackupInfo {
   /** The input the controller chose. */
@@ -729,6 +753,10 @@ export interface BackupInfo {
   /** The inputs avoided because their source is a cluster node in maintenance
    * ([maintenance.md](../docs/maintenance.md)). */
   avoided?: string[];
+  /** What a hook asks of the failover right now: a preference of an `input_select` hook, or
+   * an ad break of a `scte35_decide` hook (a break outranks a preference). Absent when no
+   * hook has a say. */
+  external?: BackupExternal | null;
   /** The fallback in force: the stream's own, its `backup.fallback`, the global
    * `settings.failover.fallback`, or none. Absent for a stream that is not configured. */
   fallback?: FallbackInfo | null;
@@ -1166,6 +1194,9 @@ export interface ClusterBalancer {
   max_load: number;
   /** Every node of the cluster with the weight it has for a request that names no stream. */
   nodes: ClusterBalancerNode[];
+  /** The `play_redirect` hook of the balancer; absent while none is bound and nothing was
+   * ever decided by one. */
+  redirect?: ClusterBalancerRedirect | null;
 }
 
 /** One decision of the balancer. */
@@ -1209,13 +1240,30 @@ export interface ClusterBalancerNode {
   zone?: string | null;
 }
 
+/** The `play_redirect` hook of the balancer (`cluster.balancer.redirect`) and how its answers
+ * were used. A hook can never refuse a viewer: whatever goes wrong the balancer's own choice
+ * is used. */
+export interface ClusterBalancerRedirect {
+  /** Requests a cached answer of the hook steered. */
+  cached: number;
+  /** Requests that took the balancer's own choice (no opinion, a failure, a refusal, an
+   * answer that broke a rule). */
+  default: number;
+  /** The `play_redirect` endpoint the balancer asks; absent when the binding was removed
+   * after counts were made. */
+  endpoint?: string | null;
+  /** Requests a fresh answer of the hook steered. */
+  hook: number;
+}
+
 /** Redirects of one node for one reason. */
 export interface ClusterBalancerSample {
   /** How many requests. */
   count: number;
   /** The target node, or `none`. */
   node: string;
-  /** `weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining` or `no_candidate`. */
+  /** `weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining`, `no_candidate`
+   * or `hook` (the `play_redirect` hook chose). */
   reason: string;
 }
 
@@ -3021,6 +3069,13 @@ export interface EsRow {
 export interface ExporterDelivery {
   /** Events dropped because the queue was full. */
   dropped: number;
+  /** Events whose enrichment failed or gave an unusable answer: they were sent unchanged. */
+  enrich_failed?: number;
+  /** Events the `alert_enrich` hook dropped (only with `may_suppress`). Not counted in
+   * `suppressed`, which is the cooldown. */
+  enrich_suppressed?: number;
+  /** Events that got fields from the `alert_enrich` hook of the exporter (`enrich`). */
+  enriched?: number;
   /** Events given up on after their retries. */
   failed: number;
   /** The last failed attempt. */
@@ -3373,8 +3428,11 @@ export interface HookDropped {
 /** One endpoint of `hooks.endpoints` with what it did since it was built. */
 export interface HookEndpointStatus {
   /** What uses it: the inputs and outputs that name it (`<stream>/<input>`,
-   * `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the
-   * provisioning sources that name it (`provisioning:<id>`). */
+   * `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`), the
+   * provisioning sources that name it (`provisioning:<id>`), the streams that ask it which
+   * input to prefer (`select:<stream>`) or what to do with an ad break (`scte35:<stream>`),
+   * the balancer when it asks it where to send viewers (`balancer`) and the alert exporters
+   * that ask it for more detail (`exporter:<id>`). */
   bindings: string[];
   /** Calls not sent because the breaker was open. */
   breaker_open: number;
@@ -3398,10 +3456,14 @@ export interface HookEndpointStatus {
   last_error?: HookLastError | null;
   /** Calls that were answered (an answer or "no opinion"). */
   ok: number;
-  /** The queue of an endpoint of the notify class (`session_events`); absent for the others. */
+  /** The queue of an endpoint of the notify class (`session_events`, `record_done`,
+   * `config_changed`); absent for the others. */
   queue?: HookQueue | null;
   /** Calls the endpoint refused on purpose (a `4xx`). */
   refused: number;
+  /** For an `input_select` endpoint: what each stream that asks it was told and how often
+   * the answer was no good. Absent for the other types and while no stream asks. */
+  select?: HookSelectStream[];
   /** Old answers used because the endpoint failed. */
   stale_served: number;
   /** `idle` (not called yet), `ok`, `failing`, `open` (the breaker waits before the next try)
@@ -3412,7 +3474,8 @@ export interface HookEndpointStatus {
   /** How it is reached: `http` or `script`. */
   transport: string;
   /** The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,
-   * `output_resolve`, `session_events` or `source_discover`. */
+   * `output_resolve`, `session_events`, `source_discover`, `input_select`, `play_redirect`,
+   * `stream_metadata`, `scte35_decide`, `alert_enrich`, `record_done` or `config_changed`. */
   type: string;
 }
 
@@ -3466,6 +3529,31 @@ export interface HookScriptsStatus {
   /** The user scripts run as (a name, or the numeric id when it has none). Only while the
    * switch is on. */
   user?: string | null;
+}
+
+/** What an `input_select` endpoint advised for one stream (`streams[].backup.select`). */
+export interface HookSelectStream {
+  /** Questions asked since the task started. */
+  asked: number;
+  /** The inputs the advice avoids, while an advice is in force. */
+  avoid?: string[];
+  /** What went wrong at the last question that failed, until a question works. */
+  error?: string | null;
+  /** Of those, the ones that gave no usable answer. */
+  failed: number;
+  /** When the hook was asked last, RFC 3339. */
+  last_asked?: string | null;
+  /** Why it was asked then: `start`, `health`, `switch` or `interval`. */
+  last_reason?: string | null;
+  /** How the last question ended: `advice` (an advice is in force), `no_opinion` or
+   * `failed` (no usable answer; an earlier advice runs out by its own lifetime). */
+  outcome?: string | null;
+  /** The input the advice prefers, while an advice is in force. */
+  prefer?: string | null;
+  /** The stream. */
+  stream: string;
+  /** When the advice lapses, RFC 3339. */
+  until?: string | null;
 }
 
 /** The state of an endpoint. */
@@ -7776,7 +7864,8 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-   * `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+   * `scte35`; `ad_break_start` and `ad_break_end` when a `scte35_decide` hook takes over the
+   * stream for an ad break and gives it back; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
    * `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and

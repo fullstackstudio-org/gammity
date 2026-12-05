@@ -2236,6 +2236,76 @@
         }
       ]
     },
+    "BackupExternal": {
+      "description": "The external layer of the failover of a stream: what a hook asked for and until when.",
+      "properties": {
+        "avoid": {
+          "description": "The inputs used only as a last resort (`select` only).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "from_ms": {
+          "description": "For `scte35`: when the break starts, Unix milliseconds (a break that was scheduled\nahead of the splice point is not on air yet).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hook": {
+          "description": "The endpoint that asked; absent when the label of the request names none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_air": {
+          "description": "The stream is on the input the hook asked for now.",
+          "type": "boolean"
+        },
+        "prefer": {
+          "description": "The input put on air: the preferred input of a `select` advice, the input the break\nswitched to for `scte35`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/BackupExternalSource",
+          "description": "`select` (an `input_select` advice) or `scte35` (an ad break decided by a\n`scte35_decide` hook)."
+        },
+        "until_ms": {
+          "description": "When it lapses, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source",
+        "until_ms",
+        "on_air"
+      ],
+      "type": "object"
+    },
+    "BackupExternalSource": {
+      "description": "Which hook point a [`BackupExternal`] comes from.",
+      "oneOf": [
+        {
+          "const": "select",
+          "description": "An `input_select` advice.",
+          "type": "string"
+        },
+        {
+          "const": "scte35",
+          "description": "An ad break (`scte35_decide`).",
+          "type": "string"
+        }
+      ]
+    },
     "BackupInfo": {
       "description": "Failover state of a stream.",
       "properties": {
@@ -2260,6 +2330,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "external": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackupExternal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a hook asks of the failover right now: a preference of an `input_select` hook, or\nan ad break of a `scte35_decide` hook (a break outranks a preference). Absent when no\nhook has a say."
         },
         "fallback": {
           "anyOf": [
@@ -3615,6 +3696,17 @@
             "$ref": "#/$defs/ClusterBalancerNode"
           },
           "type": "array"
+        },
+        "redirect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterBalancerRedirect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `play_redirect` hook of the balancer; absent while none is bound and nothing was\never decided by one."
         }
       },
       "required": [
@@ -3732,6 +3824,42 @@
       ],
       "type": "object"
     },
+    "ClusterBalancerRedirect": {
+      "description": "The `play_redirect` hook of the balancer (`cluster.balancer.redirect`) and how its answers\nwere used. A hook can never refuse a viewer: whatever goes wrong the balancer's own choice\nis used.",
+      "properties": {
+        "cached": {
+          "description": "Requests a cached answer of the hook steered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "default": {
+          "description": "Requests that took the balancer's own choice (no opinion, a failure, a refusal, an\nanswer that broke a rule).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "endpoint": {
+          "description": "The `play_redirect` endpoint the balancer asks; absent when the binding was removed\nafter counts were made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hook": {
+          "description": "Requests a fresh answer of the hook steered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hook",
+        "cached",
+        "default"
+      ],
+      "type": "object"
+    },
     "ClusterBalancerSample": {
       "description": "Redirects of one node for one reason.",
       "properties": {
@@ -3746,7 +3874,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "`weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining` or `no_candidate`.",
+          "description": "`weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining`, `no_candidate`\nor `hook` (the `play_redirect` hook chose).",
           "type": "string"
         }
       },
@@ -9534,6 +9662,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "enrich_failed": {
+          "default": 0,
+          "description": "Events whose enrichment failed or gave an unusable answer: they were sent unchanged.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enrich_suppressed": {
+          "default": 0,
+          "description": "Events the `alert_enrich` hook dropped (only with `may_suppress`). Not counted in\n`suppressed`, which is the cooldown.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enriched": {
+          "default": 0,
+          "description": "Events that got fields from the `alert_enrich` hook of the exporter (`enrich`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "failed": {
           "description": "Events given up on after their retries.",
           "format": "uint64",
@@ -10730,7 +10879,7 @@
       "description": "One endpoint of `hooks.endpoints` with what it did since it was built.",
       "properties": {
         "bindings": {
-          "description": "What uses it: the inputs and outputs that name it (`<stream>/<input>`,\n`<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the\nprovisioning sources that name it (`provisioning:<id>`).",
+          "description": "What uses it: the inputs and outputs that name it (`<stream>/<input>`,\n`<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`), the\nprovisioning sources that name it (`provisioning:<id>`), the streams that ask it which\ninput to prefer (`select:<stream>`) or what to do with an ad break (`scte35:<stream>`),\nthe balancer when it asks it where to send viewers (`balancer`) and the alert exporters\nthat ask it for more detail (`exporter:<id>`).",
           "items": {
             "type": "string"
           },
@@ -10818,13 +10967,20 @@
               "type": "null"
             }
           ],
-          "description": "The queue of an endpoint of the notify class (`session_events`); absent for the others."
+          "description": "The queue of an endpoint of the notify class (`session_events`, `record_done`,\n`config_changed`); absent for the others."
         },
         "refused": {
           "description": "Calls the endpoint refused on purpose (a `4xx`).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "select": {
+          "description": "For an `input_select` endpoint: what each stream that asks it was told and how often\nthe answer was no good. Absent for the other types and while no stream asks.",
+          "items": {
+            "$ref": "#/$defs/HookSelectStream"
+          },
+          "type": "array"
         },
         "stale_served": {
           "description": "Old answers used because the endpoint failed.",
@@ -10847,7 +11003,7 @@
           "type": "string"
         },
         "type": {
-          "description": "The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,\n`output_resolve`, `session_events` or `source_discover`.",
+          "description": "The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,\n`output_resolve`, `session_events`, `source_discover`, `input_select`, `play_redirect`,\n`stream_metadata`, `scte35_decide`, `alert_enrich`, `record_done` or `config_changed`.",
           "type": "string"
         }
       },
@@ -10997,6 +11153,82 @@
         "enabled",
         "dir",
         "restart_required"
+      ],
+      "type": "object"
+    },
+    "HookSelectStream": {
+      "description": "What an `input_select` endpoint advised for one stream (`streams[].backup.select`).",
+      "properties": {
+        "asked": {
+          "description": "Questions asked since the task started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "avoid": {
+          "description": "The inputs the advice avoids, while an advice is in force.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "error": {
+          "description": "What went wrong at the last question that failed, until a question works.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed": {
+          "description": "Of those, the ones that gave no usable answer.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_asked": {
+          "description": "When the hook was asked last, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_reason": {
+          "description": "Why it was asked then: `start`, `health`, `switch` or `interval`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "How the last question ended: `advice` (an advice is in force), `no_opinion` or\n`failed` (no usable answer; an earlier advice runs out by its own lifetime).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefer": {
+          "description": "The input the advice prefers, while an advice is in force.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "until": {
+          "description": "When the advice lapses, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream",
+        "asked",
+        "failed"
       ],
       "type": "object"
     },
@@ -24650,7 +24882,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; `ad_break_start` and `ad_break_end` when a `scte35_decide` hook takes over the\nstream for an ad break and gives it back; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
         "part": {

@@ -36,6 +36,9 @@ pub fn status(api: &ApiState) -> MonitoringStatus {
                     failed: s.failed,
                     dropped: s.dropped,
                     suppressed: s.suppressed,
+                    enriched: s.enriched,
+                    enrich_suppressed: s.enrich_suppressed,
+                    enrich_failed: s.enrich_failed,
                     last_success: s.last_ok_ms.map(at),
                     last_error: s.last_error.map(|(ms, message)| ExporterError {
                         at: at(ms),

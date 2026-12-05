@@ -51,7 +51,8 @@ use serde::Serialize;
 use super::{ClusterService, dvr_ranges, resolver};
 use crate::ApiState;
 use crate::dto::{
-    ClusterBalancer, ClusterBalancerDecision, ClusterBalancerNode, ClusterBalancerSample, NodeState,
+    ClusterBalancer, ClusterBalancerDecision, ClusterBalancerNode, ClusterBalancerRedirect,
+    ClusterBalancerSample, NodeState,
 };
 use crate::hooks::redirect::{
     Outcome, RedirectCandidate, RedirectRequest, Redirector, Steer, Verdict,
@@ -916,6 +917,18 @@ impl ClusterService {
                 })
                 .collect(),
             decisions: stats.sample(),
+            redirect: {
+                let c = stats.redirect().counters();
+                let endpoint = cluster.balancer.redirect.as_ref().map(|r| r.hook.clone());
+                (endpoint.is_some() || c.hook + c.cached + c.default > 0).then_some(
+                    ClusterBalancerRedirect {
+                        endpoint,
+                        hook: c.hook,
+                        cached: c.cached,
+                        default: c.default,
+                    },
+                )
+            },
         }
     }
 }

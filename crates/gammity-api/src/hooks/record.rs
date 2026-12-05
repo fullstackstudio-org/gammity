@@ -45,7 +45,7 @@ fn stream_matches(filter: &[String], cfg: &Config, stream: &str) -> bool {
 }
 
 /// The event of a sealed extent.
-fn extent_event(sealed: &SealedExtent) -> Value {
+pub(crate) fn extent_event(sealed: &SealedExtent) -> Value {
     json!({
         "event": "record.done",
         "unit": RecordUnit::Extent.as_str(),

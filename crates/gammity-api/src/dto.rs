@@ -1380,6 +1380,47 @@ pub struct BackupInfo {
     /// `settings.failover.fallback`, or none. Absent for a stream that is not configured.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub fallback: Option<FallbackInfo>,
+    /// What a hook asks of the failover right now: a preference of an `input_select` hook, or
+    /// an ad break of a `scte35_decide` hook (a break outranks a preference). Absent when no
+    /// hook has a say.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub external: Option<BackupExternal>,
+}
+
+/// The external layer of the failover of a stream: what a hook asked for and until when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackupExternal {
+    /// `select` (an `input_select` advice) or `scte35` (an ad break decided by a
+    /// `scte35_decide` hook).
+    pub source: BackupExternalSource,
+    /// The endpoint that asked; absent when the label of the request names none.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hook: Option<String>,
+    /// The input put on air: the preferred input of a `select` advice, the input the break
+    /// switched to for `scte35`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub prefer: Option<String>,
+    /// The inputs used only as a last resort (`select` only).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub avoid: Vec<String>,
+    /// For `scte35`: when the break starts, Unix milliseconds (a break that was scheduled
+    /// ahead of the splice point is not on air yet).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub from_ms: Option<u64>,
+    /// When it lapses, Unix milliseconds.
+    pub until_ms: u64,
+    /// The stream is on the input the hook asked for now.
+    pub on_air: bool,
+}
+
+/// Which hook point a [`BackupExternal`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupExternalSource {
+    /// An `input_select` advice.
+    Select,
+    /// An ad break (`scte35_decide`).
+    Scte35,
 }
 
 /// Where the fallback of a stream comes from and what it is.
@@ -1434,7 +1475,8 @@ pub struct StreamEventInfo {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub part: Option<String>,
     /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-    /// `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+    /// `scte35`; `ad_break_start` and `ad_break_end` when a `scte35_decide` hook takes over the
+    /// stream for an ad break and gives it back; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
     /// `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
     /// `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
     /// `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and

@@ -957,6 +957,28 @@ pub struct ClusterBalancer {
     pub counters: Vec<ClusterBalancerSample>,
     /// The last decisions, newest first. Neither client addresses nor paths are kept.
     pub decisions: Vec<ClusterBalancerDecision>,
+    /// The `play_redirect` hook of the balancer; absent while none is bound and nothing was
+    /// ever decided by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<ClusterBalancerRedirect>,
+}
+
+/// The `play_redirect` hook of the balancer (`cluster.balancer.redirect`) and how its answers
+/// were used. A hook can never refuse a viewer: whatever goes wrong the balancer's own choice
+/// is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterBalancerRedirect {
+    /// The `play_redirect` endpoint the balancer asks; absent when the binding was removed
+    /// after counts were made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Requests a fresh answer of the hook steered.
+    pub hook: u64,
+    /// Requests a cached answer of the hook steered.
+    pub cached: u64,
+    /// Requests that took the balancer's own choice (no opinion, a failure, a refusal, an
+    /// answer that broke a rule).
+    pub default: u64,
 }
 
 /// One node as the balancer sees it.
@@ -992,7 +1014,8 @@ pub struct ClusterBalancerNode {
 pub struct ClusterBalancerSample {
     /// The target node, or `none`.
     pub node: String,
-    /// `weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining` or `no_candidate`.
+    /// `weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining`, `no_candidate`
+    /// or `hook` (the `play_redirect` hook chose).
     pub reason: String,
     /// How many requests.
     pub count: u64,

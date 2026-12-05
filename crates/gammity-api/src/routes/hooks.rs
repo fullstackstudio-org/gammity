@@ -14,9 +14,12 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use gammity_config::model::{
-    Config, DiscoverSource, EpgSourceType, HookEndpoint, Input, InputResolveHook, Output,
-    OutputResolveHook, ProvisioningSource, RtmpMode, RtmpOutputMode, SessionEventsHook, SrtMode,
+    Config, ConfigChangeOrigin, DiscoverSource, EpgSourceType, HookEndpoint, Input,
+    InputResolveHook, MetadataSource, Output, OutputResolveHook, PlayRedirectHook,
+    ProvisioningSource, RtmpMode, RtmpOutputMode, SessionEventsHook, SrtMode, WebhookEvent,
 };
+use gammity_core::stream::backup::Health;
+use gammity_core::{BackupStatus, InputBackupStatus};
 use gammity_core::{
     OutputResolveKind, OutputResolveReason, OutputResolveRequest, ResolveKind, ResolveReason,
     ResolveRequest,
@@ -28,15 +31,20 @@ use serde_json::{Value, json};
 use crate::ApiState;
 use crate::dto::{
     HookDropped, HookEndpointStatus, HookLastCall, HookLastError, HookQueue, HookScriptsStatus,
-    HookState, HookTestResponse, HooksStatus, TestResponse,
+    HookSelectStream, HookState, HookTestResponse, HooksStatus, TestResponse,
 };
 use crate::hooks::call::clean_text;
 use crate::hooks::exec::{SCRIPTS_OFF, Scripts};
 use crate::hooks::notify::QueueSnapshot;
+use crate::hooks::redirect::{RedirectCandidate, RedirectRequest, Steer};
 use crate::hooks::validate;
-use crate::hooks::{CallOpts, HookAnswer, HookCaller, HookFailure, output_resolve, resolve};
-use crate::monitoring::rfc3339_utc;
+use crate::hooks::{
+    CallOpts, HookAnswer, HookCaller, HookFailure, enrich, output_resolve, redirect, resolve,
+    scte35, select,
+};
+use crate::monitoring::{AlertEvent, rfc3339_utc};
 use crate::provisioning::answer::{self, Parsed};
+use crate::provisioning::metadata;
 use crate::router::{fail, ok};
 
 /// The API view of the hooks of the running config.
@@ -44,12 +52,18 @@ use crate::router::{fail, ok};
 pub fn status(api: &ApiState) -> HooksStatus {
     let config = api.config().config();
     let at = |ms: u64| rfc3339_utc(UNIX_EPOCH + Duration::from_millis(ms));
+    let selects = api.hooks().select_states().snapshot();
     let endpoints = api
         .hooks()
         .snapshot(&config)
         .into_iter()
         .map(|h| HookEndpointStatus {
             bindings: bindings(&config, &h.id),
+            select: selects
+                .iter()
+                .filter(|s| s.hook == h.id)
+                .map(|s| select_status(s, at))
+                .collect(),
             queue: api.hook_notify().snapshot(&h.id).map(queue_status),
             id: h.id,
             kind: h.kind.to_owned(),
@@ -124,6 +138,29 @@ fn user_name(scripts: &Scripts) -> String {
         .unwrap_or_else(|| uid.to_string())
 }
 
+/// What an `input_select` task of one stream did, as the API shows it.
+fn select_status(s: &select::SelectState, at: impl Fn(u64) -> String) -> HookSelectStream {
+    HookSelectStream {
+        stream: s.stream.clone(),
+        last_asked: s.last_asked_ms.map(&at),
+        last_reason: s.last_reason.map(str::to_owned),
+        outcome: s.outcome.map(|o| {
+            match o {
+                select::SelectOutcome::Advice => "advice",
+                select::SelectOutcome::NoOpinion => "no_opinion",
+                select::SelectOutcome::Failed => "failed",
+            }
+            .to_owned()
+        }),
+        error: s.error.clone(),
+        prefer: s.prefer.clone(),
+        avoid: s.avoid.clone(),
+        until: s.until_ms.map(&at),
+        asked: s.asked,
+        failed: s.failed,
+    }
+}
+
 /// The queue of a notify endpoint as the API shows it.
 fn queue_status(q: QueueSnapshot) -> HookQueue {
     HookQueue {
@@ -144,8 +181,11 @@ fn queue_status(q: QueueSnapshot) -> HookQueue {
 }
 
 /// What uses hook `id`: `<stream>/<input>` for an input and `<stream>/<output>` for an output
-/// bound to it, `epg:<id>` for an EPG source that takes its guide from it and
-/// `provisioning:<id>` for a provisioning source that takes its channel list from it.
+/// bound to it, `epg:<id>` for an EPG source that takes its guide from it,
+/// `provisioning:<id>` for a provisioning source that takes its channel list or its metadata
+/// from it, `select:<stream>` and `scte35:<stream>` for a stream that asks it which input to
+/// prefer or what to do with an ad break, `balancer` for the balancer that asks it where to
+/// send viewers and `exporter:<id>` for an alert exporter that asks it for more detail.
 fn bindings(config: &Config, id: &str) -> Vec<String> {
     let mut out = Vec::new();
     for stream in &config.streams {
@@ -168,6 +208,33 @@ fn bindings(config: &Config, id: &str) -> Vec<String> {
     for source in &config.provisioning.sources {
         if source.hook() == id {
             out.push(format!("provisioning:{}", source.id()));
+        }
+    }
+    for stream in &config.streams {
+        if stream.backup.select.as_ref().is_some_and(|b| b.hook == id) {
+            out.push(format!("select:{}", stream.id));
+        }
+        if stream
+            .processing
+            .scte35
+            .as_ref()
+            .and_then(|s| s.decide.as_ref())
+            .is_some_and(|d| d.hook == id)
+        {
+            out.push(format!("scte35:{}", stream.id));
+        }
+    }
+    if config
+        .cluster
+        .as_ref()
+        .and_then(|c| c.balancer.redirect.as_ref())
+        .is_some_and(|r| r.hook == id)
+    {
+        out.push("balancer".to_owned());
+    }
+    for exporter in &config.monitoring.exporters {
+        if exporter.enrich().is_some_and(|b| b.hook == id) {
+            out.push(format!("exporter:{}", exporter.id()));
         }
     }
     out
@@ -341,7 +408,9 @@ fn limit_of(def: &HookEndpoint) -> Duration {
     let call = Duration::from_millis(u64::from(def.timeout_ms())) + Duration::from_secs(5);
     if matches!(
         def,
-        HookEndpoint::EpgFetch(_) | HookEndpoint::SourceDiscover(_)
+        HookEndpoint::EpgFetch(_)
+            | HookEndpoint::SourceDiscover(_)
+            | HookEndpoint::StreamMetadata(_)
     ) {
         call + PARSE_WAIT
     } else {
@@ -369,6 +438,14 @@ pub(crate) async fn test_endpoint(
     };
     let output_request = match &endpoint {
         HookEndpoint::OutputResolve(_) => Some(output_request(&config, endpoint.id(), body)?),
+        _ => None,
+    };
+    let select_test = match &endpoint {
+        HookEndpoint::InputSelect(_) => Some(select_test(&config, endpoint.id(), body)?),
+        _ => None,
+    };
+    let scte35_test = match &endpoint {
+        HookEndpoint::Scte35Decide(_) => Some(scte35_test(&config, endpoint.id(), body)?),
         _ => None,
     };
     let caller = HookCaller::build(
@@ -411,15 +488,24 @@ pub(crate) async fn test_endpoint(
             HookEndpoint::SourceDiscover(_) => {
                 test_discover(run, &caller, &config, &endpoint).await
             }
-            // Round 3 hook points: their tasks (R3-3 to R3-8) add the sample requests.
-            HookEndpoint::InputSelect(_)
-            | HookEndpoint::PlayRedirect(_)
-            | HookEndpoint::StreamMetadata(_)
-            | HookEndpoint::Scte35Decide(_)
-            | HookEndpoint::AlertEnrich(_)
-            | HookEndpoint::RecordDone(_)
-            | HookEndpoint::ConfigChanged(_) => {
-                run.failed("Testing this hook point is not available yet.")
+            HookEndpoint::InputSelect(_) => match select_test {
+                Some(t) => test_select(run, &caller, &t).await,
+                None => run.failed("The sample request could not be built"),
+            },
+            HookEndpoint::PlayRedirect(def) => test_redirect(run, &caller, def, &config).await,
+            HookEndpoint::StreamMetadata(_) => {
+                test_metadata(run, &caller, &config, &endpoint).await
+            }
+            HookEndpoint::Scte35Decide(_) => match scte35_test {
+                Some(t) => test_scte35(run, &caller, &t).await,
+                None => run.failed("The sample request could not be built"),
+            },
+            HookEndpoint::AlertEnrich(_) => test_enrich(run, &caller, &config, &endpoint).await,
+            HookEndpoint::RecordDone(def) => {
+                test_notify(run, &caller, def.batch_max, vec![sample_record_event()]).await
+            }
+            HookEndpoint::ConfigChanged(def) => {
+                test_notify(run, &caller, def.batch_max, vec![sample_changed_event()]).await
             }
         }
     };
@@ -825,11 +911,21 @@ fn sample_session_events() -> Vec<Value> {
 /// `test: true` with `seq` 0, in the epoch `test`. It goes straight to the receiver: it is not
 /// spooled and counts nothing.
 async fn test_session_events(
-    mut run: Run,
+    run: Run,
     caller: &HookCaller,
     def: &SessionEventsHook,
 ) -> HookTestResponse {
-    let events = sample_session_events();
+    test_notify(run, caller, def.batch_max, sample_session_events()).await
+}
+
+/// A notify endpoint: one batch of sample events (all marked `test: true`, `seq` 0) in the epoch
+/// `test`. It goes straight to the receiver: it is not spooled and counts nothing.
+async fn test_notify(
+    mut run: Run,
+    caller: &HookCaller,
+    batch_max: u32,
+    events: Vec<Value>,
+) -> HookTestResponse {
     let count = events.len();
     let body = json!({ "epoch": "test", "events": events });
     let answer = caller.call(&body, CallOpts::notify().as_test()).await;
@@ -841,13 +937,541 @@ async fn test_session_events(
             ))
             .with_details(&[
                 ("Events", count.to_string()),
-                ("Batch limit", format!("{} events", def.batch_max)),
+                ("Batch limit", format!("{batch_max} events")),
             ]),
         Ok(HookAnswer::Refused { status, reason }) => {
             run.failed(refusal(status, reason.as_deref()))
         }
         Err(f) => run.failed(clean_text(&f.to_string())),
     }
+}
+
+// ---- input.select --------------------------------------------------------------------------
+
+/// What a test of an `input_select` endpoint asks: a stream and its inputs, as the failover of
+/// that stream would show them to the hook.
+struct SelectTest {
+    stream: String,
+    params: std::collections::BTreeMap<String, String>,
+    status: BackupStatus,
+}
+
+/// The failover state a stream with inputs `ids` would show a hook: the first input on air and
+/// healthy, the others waiting. Built from the config, so a test never reads or touches the
+/// running stream.
+fn sample_backup(ids: &[String]) -> BackupStatus {
+    let inputs = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| InputBackupStatus {
+            id: id.clone(),
+            priority: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            running: i == 0,
+            health: if i == 0 {
+                Health::Healthy
+            } else {
+                Health::Stopped
+            },
+            since_ms: None,
+            avoided: false,
+        })
+        .collect();
+    BackupStatus {
+        active: ids.first().cloned(),
+        on_air: ids.first().cloned(),
+        inputs,
+        ..BackupStatus::default()
+    }
+}
+
+/// The stream a test of `input_select` hook `hook` is about: the one the body names, else the
+/// first that asks the hook, else a sample with two inputs.
+#[allow(clippy::result_large_err)]
+fn select_test(config: &Config, hook: &str, body: &Value) -> Result<SelectTest, Response> {
+    let wanted = body
+        .get("stream")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let found = config
+        .streams
+        .iter()
+        .filter(|s| wanted.is_none_or(|id| s.id == id))
+        .find_map(|s| {
+            let binding = s.backup.select.as_ref().filter(|b| b.hook == hook)?;
+            Some((s, binding))
+        });
+    let Some((stream, binding)) = found else {
+        if wanted.is_some() {
+            return Err(unprocessable(
+                "that stream does not exist or does not ask this hook",
+            ));
+        }
+        let ids = ["main".to_owned(), "backup".to_owned()];
+        return Ok(SelectTest {
+            stream: "sample".to_owned(),
+            params: std::collections::BTreeMap::new(),
+            status: sample_backup(&ids),
+        });
+    };
+    let ids: Vec<String> = stream.inputs.iter().map(|i| i.id().to_owned()).collect();
+    Ok(SelectTest {
+        stream: stream.id.clone(),
+        params: binding.params.clone(),
+        status: sample_backup(&ids),
+    })
+}
+
+/// `input.select`: the answer is read as the advice task reads it (every input it names must
+/// be an input of the stream); nothing is handed to a failover controller.
+async fn test_select(mut run: Run, caller: &HookCaller, test: &SelectTest) -> HookTestResponse {
+    let fields = select::request_fields(&test.stream, &test.params, "start", &test.status);
+    let answer = caller.call(&fields, CallOpts::validate().as_test()).await;
+    run.status = status_of(caller, &answer);
+    match answer {
+        Ok(HookAnswer::Answer(bytes)) => {
+            let known: Vec<&str> = test.status.inputs.iter().map(|i| i.id.as_str()).collect();
+            match select::parse(&bytes, &known) {
+                Ok(advice) if advice.is_empty() => {
+                    run.passed("The hook has no opinion: the automatic failover rules apply")
+                }
+                Ok(advice) => {
+                    let summary = match (&advice.prefer, advice.avoid.len()) {
+                        (Some(p), 0) => format!("The hook prefers input {p}"),
+                        (Some(p), n) => format!(
+                            "The hook prefers input {p} and avoids {n} input{}",
+                            if n == 1 { "" } else { "s" }
+                        ),
+                        (None, n) => {
+                            format!("The hook avoids {n} input{}", if n == 1 { "" } else { "s" })
+                        }
+                    };
+                    run.response(TestResponse::pass(summary)).with_details(&[
+                        ("Stream", test.stream.clone()),
+                        ("Avoids", advice.avoid.join(", ")),
+                        (
+                            "Valid for",
+                            advice.ttl_s.map_or_else(
+                                || "three times the refresh time".to_owned(),
+                                |t| format!("{t} s"),
+                            ),
+                        ),
+                    ])
+                }
+                Err(rule) => run.failed(format!("The hook gave an unusable answer: {rule}")),
+            }
+        }
+        Ok(HookAnswer::NoOpinion) => {
+            run.passed("The hook has no opinion: the automatic failover rules apply")
+        }
+        Ok(HookAnswer::Refused { status, reason }) => {
+            run.failed(refusal(status, reason.as_deref()))
+        }
+        Err(f) => run.failed(clean_text(&f.to_string())),
+    }
+}
+
+// ---- scte35.decide -------------------------------------------------------------------------
+
+/// What a test of a `scte35_decide` endpoint asks: a sample ad break on a stream.
+struct Scte35Test {
+    stream: String,
+    params: std::collections::BTreeMap<String, String>,
+    slate: Option<String>,
+    inputs: Vec<String>,
+}
+
+/// The stream a test of `scte35_decide` hook `hook` is about: the one the body names, else the
+/// first that asks the hook, else a sample with a `main` and a `slate` input.
+#[allow(clippy::result_large_err)]
+fn scte35_test(config: &Config, hook: &str, body: &Value) -> Result<Scte35Test, Response> {
+    let wanted = body
+        .get("stream")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let found = config
+        .streams
+        .iter()
+        .filter(|s| wanted.is_none_or(|id| s.id == id))
+        .find_map(|s| {
+            let decide = s
+                .processing
+                .scte35
+                .as_ref()?
+                .decide
+                .as_ref()
+                .filter(|d| d.hook == hook)?;
+            Some((s, decide))
+        });
+    let Some((stream, decide)) = found else {
+        if wanted.is_some() {
+            return Err(unprocessable(
+                "that stream does not exist or does not ask this hook",
+            ));
+        }
+        return Ok(Scte35Test {
+            stream: "sample".to_owned(),
+            params: std::collections::BTreeMap::new(),
+            slate: Some("slate".to_owned()),
+            inputs: vec!["main".to_owned(), "slate".to_owned()],
+        });
+    };
+    Ok(Scte35Test {
+        stream: stream.id.clone(),
+        params: decide.params.clone(),
+        slate: decide.slate.clone(),
+        inputs: stream.inputs.iter().map(|i| i.id().to_owned()).collect(),
+    })
+}
+
+/// A made-up ad break: a `splice_insert` going out of the network for 30 seconds.
+fn sample_cue() -> Option<crate::dto::Scte35CueInfo> {
+    use gammity_core::scte35::{CueAt, CueCommand, CueRequest, CueType, Scte35Log, encode_cue};
+    let request = CueRequest {
+        kind: CueType::Out,
+        duration_90k: Some(30 * 90_000),
+        event_id: Some(4242),
+        at: CueAt::Pts(900_000),
+        command: CueCommand::SpliceInsert,
+    };
+    let (section, _) = encode_cue(&request, 4242, None).ok()?;
+    let raw = section.to_bytes().ok()?;
+    let record = Scte35Log::default().push(500, &raw, crate::hooks::now_ms())?;
+    Some(crate::scte35::cue_info(
+        &record,
+        crate::dto::Scte35CueSource::Input,
+    ))
+}
+
+/// `scte35.decide`: the answer goes through the checks of the break task; nothing is switched.
+async fn test_scte35(mut run: Run, caller: &HookCaller, test: &Scte35Test) -> HookTestResponse {
+    let Some(cue) = sample_cue() else {
+        return run.failed("The sample cue could not be built");
+    };
+    let fields = scte35::request_fields(&test.stream, &test.params, &cue, 5_000, &test.inputs);
+    let answer = caller.call(&fields, CallOpts::validate().as_test()).await;
+    run.status = status_of(caller, &answer);
+    match answer {
+        Ok(HookAnswer::Answer(bytes)) => {
+            match scte35::parse_answer(&bytes, test.slate.as_deref(), &test.inputs) {
+                Ok(scte35::Action::Pass) => run.passed("The hook lets the break pass"),
+                Ok(action) => {
+                    let (verb, input, duration) = match &action {
+                        scte35::Action::Slate { input, duration } => {
+                            ("switches to the slate", input, duration)
+                        }
+                        scte35::Action::Replace { input, duration } => {
+                            ("switches to another input", input, duration)
+                        }
+                        scte35::Action::Pass => return run.passed("The hook lets the break pass"),
+                    };
+                    run.response(TestResponse::pass(format!(
+                        "For a 30 s break the hook {verb}"
+                    )))
+                    .with_details(&[
+                        ("Input", input.clone()),
+                        ("Action", action.name().to_owned()),
+                        (
+                            "Break length",
+                            duration.map_or_else(
+                                || "the length of the cue".to_owned(),
+                                |d| format!("{} s", d.as_secs()),
+                            ),
+                        ),
+                    ])
+                }
+                Err(rule) => run.failed(format!("The hook gave an unusable answer: {rule}")),
+            }
+        }
+        Ok(HookAnswer::NoOpinion) => run.passed("The hook has no opinion: the break passes"),
+        Ok(HookAnswer::Refused { status, reason }) => {
+            run.failed(refusal(status, reason.as_deref()))
+        }
+        Err(f) => run.failed(clean_text(&f.to_string())),
+    }
+}
+
+// ---- play.redirect -------------------------------------------------------------------------
+
+/// A made-up viewer request (documentation address) with the nodes of the cluster as
+/// candidates, else two sample nodes.
+fn sample_redirect(config: &Config) -> RedirectRequest {
+    let candidates: Vec<RedirectCandidate> = config
+        .cluster
+        .as_ref()
+        .map(|c| {
+            c.nodes
+                .iter()
+                .map(|n| RedirectCandidate {
+                    node: n.id.clone(),
+                    group: c
+                        .groups
+                        .iter()
+                        .find(|g| g.nodes.contains(&n.id))
+                        .map(|g| g.id.clone()),
+                    zone: n.zone.clone(),
+                    load: 0.2,
+                    play_url: n.play_url.clone(),
+                })
+                .collect()
+        })
+        .filter(|v: &Vec<_>| !v.is_empty())
+        .unwrap_or_else(|| {
+            ["node-a", "node-b"]
+                .into_iter()
+                .map(|id| RedirectCandidate {
+                    node: id.to_owned(),
+                    group: None,
+                    zone: None,
+                    load: 0.2,
+                    play_url: Some(format!("https://{id}.example.net")),
+                })
+                .collect()
+        });
+    RedirectRequest {
+        stream: Some("sample".to_owned()),
+        key: "sample".to_owned(),
+        family: "hls",
+        ip: "192.0.2.10".parse().ok(),
+        country: Some("NL".to_owned()),
+        user_agent: Some("gammity-test".to_owned()),
+        default: candidates.first().map(|c| c.node.clone()),
+        candidates,
+    }
+}
+
+/// `play.redirect`: the answer goes through the checks of the balancer (a `node` must be a
+/// candidate, a `url` must match `allowed_hosts`); the summary names a node or the host of a
+/// base URL, never the URL. No viewer is redirected.
+async fn test_redirect(
+    mut run: Run,
+    caller: &HookCaller,
+    def: &PlayRedirectHook,
+    config: &Config,
+) -> HookTestResponse {
+    let request = sample_redirect(config);
+    let answer = caller
+        .call(
+            &redirect::request_fields(&request),
+            CallOpts::validate().as_test(),
+        )
+        .await;
+    run.status = status_of(caller, &answer);
+    match answer {
+        Ok(HookAnswer::Answer(bytes)) => match redirect::check_answer(&bytes, def, &request) {
+            Ok(checked) => {
+                let valid = checked.ttl.map_or_else(
+                    || {
+                        if def.cache_s == 0 {
+                            "not kept".to_owned()
+                        } else {
+                            format!("{} s (the cache time of the endpoint)", def.cache_s)
+                        }
+                    },
+                    |t| format!("{} s", t.as_secs()),
+                );
+                let summary = match &checked.steer {
+                    Some(Steer::Node(node)) => format!("The hook sends the viewer to node {node}"),
+                    Some(Steer::Url(url)) => {
+                        let host = reqwest::Url::parse(url)
+                            .ok()
+                            .and_then(|u| u.host_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        format!("The hook sends the viewer to a base URL on {host}")
+                    }
+                    None => "The hook has no opinion: the balancer chooses".to_owned(),
+                };
+                run.response(TestResponse::pass(summary))
+                    .with_details(&[("Valid for", valid)])
+            }
+            Err(rule) => run.failed(format!("The hook gave an unusable answer: {rule}")),
+        },
+        Ok(HookAnswer::NoOpinion) => run.passed("The hook has no opinion: the balancer chooses"),
+        Ok(HookAnswer::Refused { status, reason }) => {
+            run.failed(refusal(status, reason.as_deref()))
+        }
+        Err(f) => run.failed(clean_text(&f.to_string())),
+    }
+}
+
+// ---- stream.metadata -----------------------------------------------------------------------
+
+/// `stream.metadata`: a request for the source that names the hook (else a sample source),
+/// whose answer is parsed and summarised and thrown away: nothing is stored, nothing proposed.
+async fn test_metadata(
+    mut run: Run,
+    caller: &HookCaller,
+    config: &Arc<Config>,
+    endpoint: &HookEndpoint,
+) -> HookTestResponse {
+    let id = endpoint.id();
+    let source = config.provisioning.sources.iter().find_map(|s| match s {
+        ProvisioningSource::Metadata(m) => (m.hook == id).then(|| m.clone()),
+        ProvisioningSource::Discover(_) => None,
+    });
+    let source: MetadataSource = match source {
+        Some(s) => s,
+        None => match serde_json::from_value(json!({ "id": "sample", "hook": id })) {
+            Ok(s) => s,
+            Err(_) => return run.failed("The sample source could not be built"),
+        },
+    };
+    let fields = metadata::request_fields(config, &source, None);
+    let answer = caller.call(&fields, CallOpts::discover().as_test()).await;
+    run.status = status_of(caller, &answer);
+    let bytes = match answer {
+        Ok(HookAnswer::Answer(bytes)) => bytes,
+        Ok(HookAnswer::NoOpinion) => {
+            return run.passed("The hook keeps its last answer (unchanged)");
+        }
+        Ok(HookAnswer::Refused { status, reason }) => {
+            return run.failed(refusal(status, reason.as_deref()));
+        }
+        Err(f) => return run.failed(clean_text(&f.to_string())),
+    };
+    let size = bytes.len();
+    let parsed = tokio::task::spawn_blocking(move || metadata::parse(&bytes)).await;
+    let parsed = match parsed {
+        Ok(Ok(p)) => p,
+        Ok(Err(why)) => return run.failed(format!("The hook gave an unusable answer: {why}")),
+        Err(_) => return run.failed("The answer could not be read"),
+    };
+    let Parsed::Answer(list) = parsed else {
+        return run.passed("The hook answered \"unchanged\"");
+    };
+    let known = list
+        .channels
+        .iter()
+        .filter(|c| config.stream(&c.key).is_some())
+        .count();
+    let mut fields: Vec<&str> = Vec::new();
+    for (name, set) in [
+        ("name", list.channels.iter().any(|c| c.name.is_some())),
+        (
+            "description",
+            list.channels.iter().any(|c| c.description.is_some()),
+        ),
+        (
+            "category",
+            list.channels.iter().any(|c| c.category.is_some()),
+        ),
+        ("logo", list.channels.iter().any(|c| c.logo.is_some())),
+        ("tvg_id", list.channels.iter().any(|c| c.tvg_id.is_some())),
+        (
+            "service_name",
+            list.channels.iter().any(|c| c.service_name.is_some()),
+        ),
+        (
+            "provider",
+            list.channels.iter().any(|c| c.provider.is_some()),
+        ),
+    ] {
+        if set {
+            fields.push(name);
+        }
+    }
+    let first = list.skipped.first_reason.as_deref().map(clean_text);
+    run.response(TestResponse::pass(format!(
+        "Read {} streams, {} skipped",
+        list.channels.len(),
+        list.skipped.count
+    )))
+    .with_details(&[
+        ("Answer", format!("{size} bytes")),
+        ("Streams in this config", known.to_string()),
+        ("Fields set", fields.join(", ")),
+    ])
+    .with_first_detail("First skipped", first)
+}
+
+// ---- alert.enrich --------------------------------------------------------------------------
+
+/// `alert.enrich`: one sample alert (an input switch of the stream `sample`; the call carries `test: true`) goes
+/// to the hook; the answer is checked as an exporter checks it. The summary names the fields
+/// the hook set, never a value, and says whether a `suppress` would be honoured. Nothing is
+/// sent to any chat or mail.
+async fn test_enrich(
+    mut run: Run,
+    caller: &HookCaller,
+    config: &Config,
+    endpoint: &HookEndpoint,
+) -> HookTestResponse {
+    let id = endpoint.id();
+    let bound = config
+        .monitoring
+        .exporters
+        .iter()
+        .find_map(|e| e.enrich().filter(|b| b.hook == id).map(|b| (e.id(), b)));
+    let (exporter, may_suppress) = bound.map_or(("sample", false), |(e, b)| (e, b.may_suppress));
+    let mut event = AlertEvent::new(WebhookEvent::InputSwitch, "sample");
+    event.input = Some("backup".to_owned());
+    event.from = Some("main".to_owned());
+    event.reason = Some("A sample alert for a test of the hook".to_owned());
+    let request = json!({ "exporter": exporter, "event": event.to_json(None) });
+    let answer = caller.call(&request, CallOpts::validate().as_test()).await;
+    run.status = status_of(caller, &answer);
+    match answer {
+        Ok(HookAnswer::Answer(bytes)) => match enrich::parse_answer(&bytes) {
+            Ok(e) => {
+                let names: Vec<&str> = e.extra.keys().map(String::as_str).collect();
+                let suppress = match (e.suppress, may_suppress) {
+                    (false, _) => "no",
+                    (true, true) => "yes, the alert would be dropped",
+                    (true, false) => "asked, ignored because may_suppress is off",
+                };
+                run.response(TestResponse::pass(format!(
+                    "The hook added {} field{}",
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" }
+                )))
+                .with_details(&[
+                    ("Fields set", names.join(", ")),
+                    ("Suppress", suppress.to_owned()),
+                ])
+            }
+            Err(rule) => run.failed(format!("The hook gave an unusable answer: {rule}")),
+        },
+        Ok(HookAnswer::NoOpinion) => {
+            run.passed("The hook has no opinion: the alert goes out as it is")
+        }
+        Ok(HookAnswer::Refused { status, reason }) => {
+            run.failed(refusal(status, reason.as_deref()))
+        }
+        Err(f) => run.failed(clean_text(&f.to_string())),
+    }
+}
+
+// ---- record.done and config.changed ----------------------------------------------------------
+
+/// Marks a sample event as a test, with the `seq` no real event takes.
+fn marked(mut event: Value) -> Value {
+    if let Value::Object(map) = &mut event {
+        map.insert("seq".to_owned(), json!(0));
+        map.insert("test".to_owned(), json!(true));
+    }
+    event
+}
+
+/// A made-up finished extent (a path that does not exist, a checksum of nothing).
+fn sample_record_event() -> Value {
+    marked(crate::hooks::record::extent_event(
+        &gammity_dvr::SealedExtent {
+            archive: "sample".to_owned(),
+            path: "sample/2023-11-14/221320.ts".to_owned(),
+            from_ms: 1_700_000_000_000,
+            to_ms: 1_700_000_600_000,
+            bytes: 1_048_576,
+            sha256: "0".repeat(64),
+        },
+    ))
+}
+
+/// A made-up config change: an API change by nobody, at a revision that never existed.
+fn sample_changed_event() -> Value {
+    marked(crate::hooks::changed::change_event(
+        ConfigChangeOrigin::Api,
+        None,
+        "0000000000000000",
+    ))
 }
 
 // ---- source.discover -----------------------------------------------------------------------

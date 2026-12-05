@@ -69,6 +69,16 @@ pub struct ExporterDelivery {
     pub dropped: u64,
     /// Events left out by `cooldown_s`.
     pub suppressed: u64,
+    /// Events that got fields from the `alert_enrich` hook of the exporter (`enrich`).
+    #[serde(default)]
+    pub enriched: u64,
+    /// Events the `alert_enrich` hook dropped (only with `may_suppress`). Not counted in
+    /// `suppressed`, which is the cooldown.
+    #[serde(default)]
+    pub enrich_suppressed: u64,
+    /// Events whose enrichment failed or gave an unusable answer: they were sent unchanged.
+    #[serde(default)]
+    pub enrich_failed: u64,
     /// When the last delivery worked, RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_success: Option<String>,

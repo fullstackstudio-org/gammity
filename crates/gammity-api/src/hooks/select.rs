@@ -522,6 +522,18 @@ fn trigger(event: &StreamEvent, id: &StreamId) -> Option<Reason> {
 
 /// The request fields of `input.select` (the common fields are added by the caller).
 fn request(stream: &str, binding: &Binding, reason: Reason, status: &BackupStatus) -> Value {
+    request_fields(stream, &binding.params, reason.as_str(), status)
+}
+
+/// The request fields of `input.select` for any caller, the status route's test included: the
+/// stream, the binding's `params`, why the hook is asked, and every input with its state.
+#[must_use]
+pub(crate) fn request_fields(
+    stream: &str,
+    params: &BTreeMap<String, String>,
+    reason: &str,
+    status: &BackupStatus,
+) -> Value {
     let inputs: Vec<Value> = status
         .inputs
         .iter()
@@ -541,8 +553,8 @@ fn request(stream: &str, binding: &Binding, reason: Reason, status: &BackupStatu
         .collect();
     json!({
         "stream": stream,
-        "params": binding.params,
-        "reason": reason.as_str(),
+        "params": params,
+        "reason": reason,
         "active": status.active,
         "manual": status.manual,
         "inputs": inputs,
@@ -551,10 +563,13 @@ fn request(stream: &str, binding: &Binding, reason: Reason, status: &BackupStatu
 
 /// A parsed answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Advice {
-    prefer: Option<String>,
-    avoid: Vec<String>,
-    ttl_s: Option<u64>,
+pub(crate) struct Advice {
+    /// The input to put on air while it is healthy.
+    pub(crate) prefer: Option<String>,
+    /// The inputs to use only as a last resort.
+    pub(crate) avoid: Vec<String>,
+    /// How long the advice holds, in seconds, when the hook said.
+    pub(crate) ttl_s: Option<u64>,
 }
 
 impl Advice {
@@ -567,13 +582,13 @@ impl Advice {
     }
 
     /// No opinion: nothing preferred, nothing avoided.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.prefer.is_none() && self.avoid.is_empty()
     }
 }
 
 /// Reads an answer; every input it names must be one of `known`.
-fn parse(bytes: &[u8], known: &[&str]) -> Result<Advice, String> {
+pub(crate) fn parse(bytes: &[u8], known: &[&str]) -> Result<Advice, String> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| "the answer is not valid JSON".to_owned())?;
     let Value::Object(map) = value else {

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fmt::{Display, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gammity_config::model::HookEndpoint;
+use gammity_config::model::{Config, HookEndpoint};
 use gammity_core::StreamEventKind;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -707,6 +707,22 @@ fn render_balancer(cluster: &crate::cluster::ClusterService, out: &mut String) {
         redirects.add(&[("node", node.as_str()), ("reason", reason)], count);
     }
     redirects.render(out);
+    // The `play_redirect` hook: how its answers were used (`hook`: a fresh answer, `cached`: a
+    // cached one, `default`: the balancer's own choice). Always the three, so a rate is
+    // visible from the start.
+    let mut outcomes = counter(
+        "gammity_cluster_balancer_hook_decisions_total",
+        "Play requests put to the play_redirect hook by outcome: hook (a fresh answer steered the viewer), cached (a cached answer did) or default (the balancer's own choice was used).",
+    );
+    let c = cluster.balancer_stats().redirect().counters();
+    for (outcome, n) in [
+        ("hook", c.hook),
+        ("cached", c.cached),
+        ("default", c.default),
+    ] {
+        outcomes.add(&[("outcome", outcome)], n);
+    }
+    outcomes.render(out);
 }
 
 /// Controller election families (task 15.2). Label `node`: the candidates of the config.
@@ -1272,6 +1288,57 @@ fn render_hooks(api: &ApiState, out: &mut String) {
         family.render(out);
     }
     render_hook_queues(api, &hooks, out);
+    render_hook_bindings(api, &config, out);
+}
+
+/// What the round 3 bindings did. Labels: `hook`, `stream` and `exporter`, all ids of the
+/// config; `result` is a fixed set. `input_select`: the questions each stream asked its hook
+/// and the ones without a usable answer. `alert_enrich`: what each exporter did with the
+/// answers (`enriched`, `suppressed` by the hook, `failed` and sent unchanged).
+fn render_hook_bindings(api: &ApiState, config: &Config, out: &mut String) {
+    let mut asked = counter(
+        "gammity_hook_select_questions_total",
+        "Questions a stream asked its input_select hook since the task started.",
+    );
+    let mut failed = counter(
+        "gammity_hook_select_failed_total",
+        "Questions to an input_select hook that gave no usable answer.",
+    );
+    for s in api.hooks().select_states().snapshot() {
+        let labels = [("hook", s.hook.as_str()), ("stream", s.stream.as_str())];
+        asked.add(&labels, s.asked);
+        failed.add(&labels, s.failed);
+    }
+    let mut enrich = counter(
+        "gammity_alert_enrich_total",
+        "Alerts of an exporter with an alert_enrich hook by result: enriched (fields added), suppressed (dropped by the hook, may_suppress) or failed (sent unchanged).",
+    );
+    for exporter in &config.monitoring.exporters {
+        let Some(binding) = exporter.enrich() else {
+            continue;
+        };
+        let Some(stats) = api.monitoring().get(exporter.id()).and_then(|b| b.stats) else {
+            continue;
+        };
+        let s = stats.snapshot();
+        for (result, n) in [
+            ("enriched", s.enriched),
+            ("suppressed", s.enrich_suppressed),
+            ("failed", s.enrich_failed),
+        ] {
+            enrich.add(
+                &[
+                    ("exporter", exporter.id()),
+                    ("hook", binding.hook.as_str()),
+                    ("result", result),
+                ],
+                n,
+            );
+        }
+    }
+    for family in [&asked, &failed, &enrich] {
+        family.render(out);
+    }
 }
 
 /// The queues of the notify endpoints (`session_events`). Labels: `hook` and, for the drops,

@@ -37,7 +37,8 @@ pub struct HookEndpointStatus {
     /// Endpoint id.
     pub id: String,
     /// The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,
-    /// `output_resolve`, `session_events` or `source_discover`.
+    /// `output_resolve`, `session_events`, `source_discover`, `input_select`, `play_redirect`,
+    /// `stream_metadata`, `scte35_decide`, `alert_enrich`, `record_done` or `config_changed`.
     #[serde(rename = "type")]
     pub kind: String,
     /// How it is reached: `http` or `script`.
@@ -51,10 +52,14 @@ pub struct HookEndpointStatus {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
     /// What uses it: the inputs and outputs that name it (`<stream>/<input>`,
-    /// `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the
-    /// provisioning sources that name it (`provisioning:<id>`).
+    /// `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`), the
+    /// provisioning sources that name it (`provisioning:<id>`), the streams that ask it which
+    /// input to prefer (`select:<stream>`) or what to do with an ad break (`scte35:<stream>`),
+    /// the balancer when it asks it where to send viewers (`balancer`) and the alert exporters
+    /// that ask it for more detail (`exporter:<id>`).
     pub bindings: Vec<String>,
-    /// The queue of an endpoint of the notify class (`session_events`); absent for the others.
+    /// The queue of an endpoint of the notify class (`session_events`, `record_done`,
+    /// `config_changed`); absent for the others.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub queue: Option<HookQueue>,
     /// Calls so far, whatever the result.
@@ -81,6 +86,43 @@ pub struct HookEndpointStatus {
     /// The last failure.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_error: Option<HookLastError>,
+    /// For an `input_select` endpoint: what each stream that asks it was told and how often
+    /// the answer was no good. Absent for the other types and while no stream asks.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub select: Vec<HookSelectStream>,
+}
+
+/// What an `input_select` endpoint advised for one stream (`streams[].backup.select`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HookSelectStream {
+    /// The stream.
+    pub stream: String,
+    /// When the hook was asked last, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_asked: Option<String>,
+    /// Why it was asked then: `start`, `health`, `switch` or `interval`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_reason: Option<String>,
+    /// How the last question ended: `advice` (an advice is in force), `no_opinion` or
+    /// `failed` (no usable answer; an earlier advice runs out by its own lifetime).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub outcome: Option<String>,
+    /// What went wrong at the last question that failed, until a question works.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// The input the advice prefers, while an advice is in force.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub prefer: Option<String>,
+    /// The inputs the advice avoids, while an advice is in force.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub avoid: Vec<String>,
+    /// When the advice lapses, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub until: Option<String>,
+    /// Questions asked since the task started.
+    pub asked: u64,
+    /// Of those, the ones that gave no usable answer.
+    pub failed: u64,
 }
 
 /// The queue of a notify endpoint: events wait here (in memory and in the spool on disk)

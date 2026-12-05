@@ -49,7 +49,11 @@ fn origin_of(source: VersionSource, fallback: ChangeSource) -> ConfigChangeOrigi
 }
 
 /// The event of a change: no config content.
-fn change_event(origin: ConfigChangeOrigin, actor: Option<&str>, revision: &str) -> Value {
+pub(crate) fn change_event(
+    origin: ConfigChangeOrigin,
+    actor: Option<&str>,
+    revision: &str,
+) -> Value {
     json!({
         "event": "config.changed",
         "origin": origin.as_str(),

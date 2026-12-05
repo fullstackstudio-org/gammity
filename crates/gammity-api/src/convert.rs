@@ -810,7 +810,42 @@ pub(crate) fn backup_info(status: &gammity_core::BackupStatus) -> dto::BackupInf
             measured: s.metrics.as_ref().map(switch_measured),
         }),
         fallback: None,
+        external: external_info(status),
     }
+}
+
+/// The hook that set an external value, from its source label: `hook <id>` (`input.select`)
+/// or `ad break (hook <id>)` (`scte35.decide`).
+fn hook_of_source(source: &str) -> Option<String> {
+    let rest = source
+        .strip_prefix("hook ")
+        .or_else(|| source.strip_prefix("ad break (hook ")?.strip_suffix(')'))?;
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// What a hook asks of the failover now: a break outranks a preference, as in the controller.
+fn external_info(status: &gammity_core::BackupStatus) -> Option<dto::BackupExternal> {
+    if let Some(o) = &status.timed_override {
+        return Some(dto::BackupExternal {
+            source: dto::BackupExternalSource::Scte35,
+            hook: hook_of_source(&o.source),
+            prefer: Some(o.input.clone()),
+            avoid: Vec::new(),
+            from_ms: Some(o.from_ms),
+            until_ms: o.until_ms,
+            on_air: o.on_air,
+        });
+    }
+    let p = status.preference.as_ref()?;
+    Some(dto::BackupExternal {
+        source: dto::BackupExternalSource::Select,
+        hook: hook_of_source(&p.source),
+        prefer: p.prefer.clone(),
+        avoid: p.avoid.clone(),
+        from_ms: None,
+        until_ms: p.until_ms,
+        on_air: p.on_air,
+    })
 }
 
 /// The API form of the fallback in force for `stream` of `config` (see
@@ -926,6 +961,58 @@ pub(crate) fn scope_event(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_hook_is_read_from_the_label_of_the_source() {
+        assert_eq!(hook_of_source("hook noc").as_deref(), Some("noc"));
+        assert_eq!(
+            hook_of_source("ad break (hook breaks)").as_deref(),
+            Some("breaks")
+        );
+        for none in ["", "hook ", "ad break (hook )", "ad break", "manual"] {
+            assert_eq!(hook_of_source(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_break_outranks_a_preference_in_the_external_state() {
+        use gammity_core::{BackupStatus, OverrideStatus, PreferenceStatus};
+        assert!(external_info(&BackupStatus::default()).is_none());
+        let preference = PreferenceStatus {
+            source: "hook noc".to_owned(),
+            prefer: Some("backup".to_owned()),
+            avoid: vec!["main".to_owned()],
+            until_ms: 5_000,
+            on_air: true,
+        };
+        let mut status = BackupStatus {
+            preference: Some(preference),
+            ..BackupStatus::default()
+        };
+        let e = external_info(&status).unwrap();
+        assert_eq!(e.source, dto::BackupExternalSource::Select);
+        assert_eq!(e.hook.as_deref(), Some("noc"));
+        assert_eq!(e.prefer.as_deref(), Some("backup"));
+        assert_eq!(e.avoid, ["main"]);
+        assert_eq!((e.from_ms, e.until_ms, e.on_air), (None, 5_000, true));
+
+        status.timed_override = Some(OverrideStatus {
+            source: "ad break (hook breaks)".to_owned(),
+            input: "slate".to_owned(),
+            from_ms: 1_000,
+            until_ms: 2_000,
+            on_air: false,
+        });
+        let e = external_info(&status).unwrap();
+        assert_eq!(e.source, dto::BackupExternalSource::Scte35);
+        assert_eq!(e.hook.as_deref(), Some("breaks"));
+        assert_eq!(e.prefer.as_deref(), Some("slate"));
+        assert!(e.avoid.is_empty());
+        assert_eq!(
+            (e.from_ms, e.until_ms, e.on_air),
+            (Some(1_000), 2_000, false)
+        );
+    }
 
     #[test]
     fn subtitle_tracks_of_the_fixture() {
