@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::events::AlertEvent;
 use super::http_client;
-use super::post::{json, send};
+use super::post::{extra_capped, free_key, json, send};
 use super::sink::{Context, Delivery, DeliveryError};
 use super::template::{Escape, Fields, Template};
 
@@ -17,6 +17,9 @@ use super::template::{Escape, Fields, Template};
 const DEFAULT_URL: &str = "https://events.pagerduty.com/v2/enqueue";
 /// Longest summary PagerDuty accepts.
 const SUMMARY_MAX: usize = 1024;
+
+/// Longest value of an enrichment field in `custom_details`.
+const EXTRA_VALUE_MAX: usize = 1024;
 
 /// Delivers events to PagerDuty.
 #[derive(Debug)]
@@ -150,6 +153,11 @@ pub(super) fn trigger(
         if !value.is_empty() {
             details.insert(name.to_owned(), json!(value));
         }
+    }
+    // Fields of an `alert.enrich` hook go next to the event's own details, never over them.
+    for (key, value) in extra_capped(fields, EXTRA_VALUE_MAX) {
+        let key = free_key(&details, &key);
+        details.insert(key, json!(value));
     }
     let mut payload = json!({
         "summary": summary,

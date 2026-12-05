@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::events::AlertEvent;
 use super::http_client;
 use super::pct;
-use super::post::{json, send};
+use super::post::{extra_capped, free_key, json, send};
 use super::sink::{Context, Delivery, DeliveryError};
 use super::template::{Escape, Fields, Template};
 
@@ -19,6 +19,9 @@ use super::template::{Escape, Fields, Template};
 const MESSAGE_MAX: usize = 130;
 /// Longest alias Opsgenie accepts.
 const ALIAS_MAX: usize = 512;
+
+/// Longest value of a `details` entry Opsgenie accepts.
+const EXTRA_VALUE_MAX: usize = 512;
 
 /// Delivers events to Opsgenie.
 #[derive(Debug)]
@@ -133,6 +136,11 @@ pub(super) fn create(
         if !value.is_empty() {
             details.insert(name.to_owned(), json!(value));
         }
+    }
+    // Fields of an `alert.enrich` hook go next to the event's own details, never over them.
+    for (key, value) in extra_capped(fields, EXTRA_VALUE_MAX) {
+        let key = free_key(&details, &key);
+        details.insert(key, json!(value));
     }
     let mut body = json!({
         "message": message,

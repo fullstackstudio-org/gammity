@@ -556,14 +556,17 @@ fn exporter_enrich_names_an_alert_enrich_endpoint() {
             { "type": "telegram", "id": "t", "bot_token": "${env:TG}", "chat_id": "-100123",
               "enrich": enrich },
             { "type": "email", "id": "e", "host": "smtp.example.net", "from": "a@example.net",
-              "to": ["b@example.net"], "enrich": enrich }
+              "to": ["b@example.net"], "enrich": enrich },
+            { "type": "teams", "id": "tm", "url": "${env:TEAMS}", "enrich": enrich },
+            { "type": "pagerduty", "id": "pd", "routing_key": "${env:PD}", "enrich": enrich },
+            { "type": "opsgenie", "id": "og", "api_key": "${env:OG}", "enrich": enrich }
         ] });
         c
     };
     assert_valid(&exporters(json!({ "hook": "cmdb", "may_suppress": true })));
     let c = exporters(json!({ "hook": "nope" }));
     let c2 = exporters(json!({ "hook": "noc" }));
-    for i in 0..4 {
+    for i in 0..7 {
         assert_error(
             &c,
             &format!("monitoring.exporters[{i}].enrich.hook"),

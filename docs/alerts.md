@@ -300,10 +300,11 @@ events that start or end a problem, from `warning` upward. A test checks the key
 
 ## Enriching and suppressing alerts
 
-An exporter of type `webhook`, `slack`, `telegram` or `email` can ask your own service about every alert before it is sent,
+An exporter of type `webhook`, `slack`, `teams`, `telegram`, `email`, `pagerduty` or `opsgenie` can ask your own service about every alert before it is sent,
 with `"enrich": { "hook": "cmdb", "may_suppress": false }`. The [`alert.enrich`](hooks-alert-enrich.md) hook answers with
 extra fields (a customer, an owner, a runbook link) that end up in the `extra` object of a webhook body, in `{{extra.<key>}}`
-of a template and as `key: value` lines under a Slack, Telegram or e-mail message, and with `may_suppress` it may also drop
+of a template, as `key: value` lines under a Slack, Telegram or e-mail message, as extra facts on a Teams card, as
+`custom_details` of a PagerDuty incident and as `details` of an Opsgenie alert, and with `may_suppress` it may also drop
 the alert for this exporter (a maintenance window). The question is asked in the exporter's own worker, once per event, within the
 `timeout_ms` of the endpoint (default 1 s); if the hook is slow, down or answers badly the alert goes out unchanged. Session
 events and test messages are never put to the hook. The counters `enriched`, `enrich_suppressed` and `enrich_failed` are in the

@@ -19,12 +19,12 @@ use super::testing::{FakeHttp, Reply};
 use crate::hooks::HookSet;
 use crate::hooks::enrich::Enricher;
 
-fn answer(v: &Value) -> Reply {
+pub(super) fn answer(v: &Value) -> Reply {
     Reply::status(200, &v.to_string())
 }
 
 /// A config with the `alert_enrich` endpoint `cmdb` at `hook_url` (extra keys in `hook`).
-fn config_with(hook_url: &str, hook: Value) -> Arc<Config> {
+pub(super) fn config_with(hook_url: &str, hook: Value) -> Arc<Config> {
     let mut endpoint = json!({ "type": "alert_enrich", "id": "cmdb", "url": hook_url });
     if let (Some(o), Value::Object(e)) = (endpoint.as_object_mut(), hook) {
         o.extend(e);
@@ -44,7 +44,11 @@ fn config_with(hook_url: &str, hook: Value) -> Arc<Config> {
 }
 
 /// A running sink of `exporter` (with `enrich` set in it) that asks the hook of `config`.
-fn start(exporter_json: Value, config: &Arc<Config>, tweak: impl FnOnce(&mut SinkConfig)) -> Rig {
+pub(super) fn start(
+    exporter_json: Value,
+    config: &Arc<Config>,
+    tweak: impl FnOnce(&mut SinkConfig),
+) -> Rig {
     let e = exporter(exporter_json);
     let binding = e
         .enrich()

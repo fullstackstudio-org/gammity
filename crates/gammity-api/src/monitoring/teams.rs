@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::events::AlertEvent;
 use super::http_client;
-use super::post::{facts, headline, send};
+use super::post::{extra_capped, facts, headline, send};
 use super::sink::{Context, Delivery, DeliveryError, url_secrets};
 use super::template::{Escape, Fields, Template};
 
@@ -61,6 +61,25 @@ impl Teams {
     }
 }
 
+/// Longest value of an enrichment fact on the card.
+const EXTRA_VALUE_MAX: usize = 512;
+
+/// `text` with the characters Teams reads as Markdown or HTML (links, emphasis, code,
+/// mentions) backslash-escaped, so the text shows as written.
+fn markdown_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '*' | '_' | '[' | ']' | '(' | ')' | '`' | '~' | '<' | '>' | '#' | '|' | '&'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The Teams colour name of an alert (`Attention` red, `Warning`, `Good`, `Accent`).
 fn tone(event: &AlertEvent) -> &'static str {
     use gammity_config::model::AlertSeverity as S;
@@ -92,10 +111,18 @@ pub(super) fn card(entries: &[(&AlertEvent, &Fields)]) -> Value {
         if !fields.reason.is_empty() {
             block.push(json!({ "type": "TextBlock", "text": fields.reason, "wrap": true }));
         }
-        let facts: Vec<Value> = facts(fields)
+        let mut facts: Vec<Value> = facts(fields)
             .into_iter()
             .map(|(title, value)| json!({ "title": title, "value": value }))
             .collect();
+        // Fields of an `alert.enrich` hook: one more fact per key, escaped because Teams
+        // reads facts as Markdown (a value must not hide a link or restyle the card).
+        for (key, value) in extra_capped(fields, EXTRA_VALUE_MAX) {
+            facts.push(json!({
+                "title": markdown_escape(&key),
+                "value": markdown_escape(&value),
+            }));
+        }
         if !facts.is_empty() {
             block.push(json!({ "type": "FactSet", "facts": facts }));
         }

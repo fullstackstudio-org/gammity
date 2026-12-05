@@ -128,3 +128,35 @@ pub(super) fn json(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body.to_string())
 }
+
+/// The fields an `alert.enrich` hook added, in key order, each value cut to `max` characters
+/// (with an ellipsis). The hook output was already cleaned of control characters and capped
+/// when it was accepted; this is the cap of the receiver: Teams cards and Opsgenie details
+/// are smaller than what a hook may answer.
+pub(super) fn extra_capped(fields: &Fields, max: usize) -> Vec<(String, String)> {
+    fields
+        .extra
+        .iter()
+        .map(|(k, v)| {
+            let value = if v.chars().count() <= max {
+                v.clone()
+            } else {
+                let mut cut: String = v.chars().take(max.saturating_sub(1)).collect();
+                cut.push('\u{2026}');
+                cut
+            };
+            (k.clone(), value)
+        })
+        .collect()
+}
+
+/// The name under which an enrichment field goes into a map that holds gammity's own
+/// details: its own key, or `extra_<key>` when the key is already taken (a hook cannot
+/// overwrite `stream` or `severity` of the incident).
+pub(super) fn free_key(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
+    if map.contains_key(key) {
+        format!("extra_{key}")
+    } else {
+        key.to_owned()
+    }
+}

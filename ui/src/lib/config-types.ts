@@ -1811,6 +1811,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number.
    * Without it that alert is never sent.
    * 
@@ -1968,6 +1974,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number. */
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. Default here: only the events
@@ -2006,6 +2018,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number. */
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */

@@ -37,6 +37,8 @@ mod alert_tests;
 #[cfg(test)]
 mod email_tests;
 #[cfg(test)]
+mod enrich_incident_tests;
+#[cfg(test)]
 mod enrich_tests;
 #[cfg(test)]
 mod inline_tests;

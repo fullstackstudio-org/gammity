@@ -21,8 +21,9 @@ alert produced ──► exporter queue ──► sink worker ──► alert.en
   code that produces alerts never waits for your service, and a slow hook delays only the exporter that uses it.
 - It is asked **once per event**, not once per delivery attempt. A retry of the delivery sends the same enriched
   event.
-- The exporters that can use it are `webhook`, `slack`, `telegram` and `email`. The other exporters do not offer the
-  binding.
+- The exporters that can use it are `webhook`, `slack`, `teams`, `telegram`, `email`, `pagerduty` and `opsgenie`. The
+  metric exporters (`influxdb`, `zabbix`) do not offer
+  the binding.
 - It is bound **per exporter**, so the same alert can be enriched for the on-call chat and left plain for a log
   collector.
 
@@ -130,6 +131,16 @@ as it is.
   `{{stream_name}} for {{extra.customer}}`. A key the hook did not set is replaced by nothing, like any field an
   event does not have. A key is checked by the config check: `extra.` followed by a name of the form above.
 - **Slack, Telegram and e-mail without a template:** one `key: value` line per field is added under the message.
+- **Teams without a template:** one more fact per field on the card, under the facts of the alert. Teams reads facts as
+  Markdown, so gammity escapes `\ * _ [ ] ( ) ` ~ < > # | &` with a backslash: a value cannot hide a link or restyle the
+  card. A value is cut to 512 characters.
+- **PagerDuty without a template:** the fields go into `custom_details` of the incident, next to the details of the
+  alert itself. A value is cut to 1024 characters. The summary changes only through a `template`.
+- **Opsgenie without a template:** the fields go into `details` of the alert. Opsgenie accepts at most 512 characters
+  per value, so a longer value is cut.
+- A key that a PagerDuty or Opsgenie alert already has (`stream`, `reason`, `severity`, and so on) is never
+  overwritten: the field is stored as `extra_<key>` (`extra_stream`). Closing or resolving an incident carries no
+  fields.
 
 ## Timeouts, caching and failure
 
