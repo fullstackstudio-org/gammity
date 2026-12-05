@@ -41,6 +41,7 @@ fn origin_of(source: VersionSource, fallback: ChangeSource) -> ConfigChangeOrigi
         VersionSource::Restore => ConfigChangeOrigin::Restore,
         VersionSource::Cluster => ConfigChangeOrigin::Cluster,
         VersionSource::Provision => ConfigChangeOrigin::Provision,
+        VersionSource::Import => ConfigChangeOrigin::Import,
         VersionSource::Unknown => match fallback {
             ChangeSource::File => ConfigChangeOrigin::File,
             ChangeSource::Api => ConfigChangeOrigin::Api,
@@ -236,6 +237,19 @@ mod tests {
         assert_eq!(
             origin_of(VersionSource::Restore, ChangeSource::Api),
             ConfigChangeOrigin::Restore
+        );
+    }
+
+    #[test]
+    fn an_imported_version_carries_the_import_origin() {
+        assert_eq!(
+            origin_of(VersionSource::Import, ChangeSource::Api),
+            ConfigChangeOrigin::Import
+        );
+        assert_eq!(VersionSource::Import.as_str(), "import");
+        assert_eq!(
+            crate::hooks::validate::Request::origin_of(VersionSource::Import),
+            "import"
         );
     }
 }

@@ -270,6 +270,7 @@ Answers with the new revision and the [change plan](#change-plans) of what was a
 | --- | --- | --- | --- |
 | `If-Match` | string (header) | yes | The revision the change is based on; or put `revision` in the body (see [Changing the config](#changing-the-config)). |
 | `config` | object | yes | The new config. May also be the body itself. |
+| `origin` | string (query) | no | `api` (default) or `import`: the cause the version is saved under. Use `import` for a config converted by [`POST /import/{platform}`](#config-endpoints); the history and `config.changed` then say `import`. Other values: `400 bad_origin`. |
 | `renames` | array | no | `[{ "kind", "old", "new" }]`: the ids that were changed in the config of the body. The placeholders `***` of a renamed entry are restored from the entry it was (matched by its old id, never by position), and the references are rewritten. A rename that does not fit the running config, or placeholders of an entry without one, are refused (`422`, path `renames`). |
 
 ```bash tab="cURL"
@@ -312,7 +313,8 @@ Admin. Re-reads the file. `422 config_invalid` with the problems if it is invali
 
 Admin. Converts another restreamer's config; nothing is saved. The body is the raw config of the other platform.
 Answers `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`. With `merge`, `merged` is
-the running config combined with the import (its secrets as `***`), ready for `PUT /config`. See [import.md](import.md).
+the running config combined with the import (its secrets as `***`), ready for `PUT /config`; save it with
+`PUT /config?origin=import` so the version and the `config.changed` hook say `import`. See [import.md](import.md).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |

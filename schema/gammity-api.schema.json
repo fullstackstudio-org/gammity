@@ -5166,7 +5166,7 @@
           ]
         },
         "source": {
-          "description": "What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file\nwithout index line).",
+          "description": "What caused it: `start`, `api`, `file`, `restore`, `cluster`, `provision`, `import` (an\nimported config saved with `PUT /config?origin=import`), or `unknown` (found as a file\nwithout index line).",
           "type": "string"
         },
         "summary": {

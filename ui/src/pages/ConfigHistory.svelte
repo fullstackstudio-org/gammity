@@ -33,6 +33,8 @@
     file: 'File edit',
     restore: 'Restore',
     cluster: 'Cluster',
+    provision: 'Provisioning',
+    import: 'Import',
     unknown: 'Unknown',
   };
   const sourceLabel = (s: string) => SOURCES[s] ?? s;

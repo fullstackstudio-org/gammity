@@ -2099,7 +2099,8 @@ pub struct ConfigVersion {
     pub time: String,
     /// The short revision of the version (the id in the paths of the version routes).
     pub revision: String,
-    /// What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file
+    /// What caused it: `start`, `api`, `file`, `restore`, `cluster`, `provision`, `import` (an
+    /// imported config saved with `PUT /config?origin=import`), or `unknown` (found as a file
     /// without index line).
     pub source: String,
     /// Who: a user or token name, `loopback`, `file` or `system`.

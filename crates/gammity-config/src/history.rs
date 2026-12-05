@@ -71,6 +71,8 @@ pub enum VersionSource {
     Cluster,
     /// A provisioning proposal was applied (`provisioning.sources`).
     Provision,
+    /// An imported config (another restreamer's) was saved: `PUT /config?origin=import`.
+    Import,
     /// Found as a file without index line (the index was rebuilt).
     Unknown,
 }
@@ -86,6 +88,7 @@ impl VersionSource {
             Self::Restore => "restore",
             Self::Cluster => "cluster",
             Self::Provision => "provision",
+            Self::Import => "import",
             Self::Unknown => "unknown",
         }
     }

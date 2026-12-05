@@ -1707,7 +1707,8 @@ export interface ConfigVersion {
   revision: string;
   /** The revision of the shared cluster config (`<term>.<seq>`) the version carries. */
   shared?: string | null;
-  /** What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file
+  /** What caused it: `start`, `api`, `file`, `restore`, `cluster`, `provision`, `import` (an
+   * imported config saved with `PUT /config?origin=import`), or `unknown` (found as a file
    * without index line). */
   source: string;
   /** What changed compared with the version before it. */

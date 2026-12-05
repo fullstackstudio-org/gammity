@@ -50,7 +50,7 @@ store itself knows (`api` or `file`) and the actor is `null`.
 | `cluster` | a node applied the shared config that the cluster controller pushed |
 | `provision` | an applied [provisioning](hooks-source-discover.md) proposal |
 | `start` | the config as loaded when gammity started. Only sent to an endpoint that lists `start` in `origins` |
-| `import` | accepted in `origins`, but reserved: no change carries this origin today |
+| `import` | an imported config (from [another restreamer](import.md)) saved with `PUT /config?origin=import` |
 
 **No config content.** The event never carries the config, a diff or a secret, only the revision. To see what
 changed, ask for the version: `GET /api/v1/config/history/{rev}` answers with the config (secrets as `***`) and

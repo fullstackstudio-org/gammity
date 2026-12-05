@@ -11,11 +11,13 @@
     reason = "errors are ready HTTP responses handed straight back to axum, once per request"
 )]
 
+use std::collections::HashMap;
+
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use gammity_config::{ConfigProblem, redact};
+use gammity_config::{ConfigProblem, VersionSource, redact};
 use serde_json::Value;
 
 use super::mutate::{self, edit_json_renamed};
@@ -50,8 +52,33 @@ fn require_object(value: &Value) -> Result<(), Response> {
     }
 }
 
+/// The cause a `PUT /config` is saved under: `?origin=import` marks the save of an imported
+/// config (`POST /import/{platform}`), so the version, the audit log and `config.changed` say
+/// `import`; absent or `api` is an ordinary change.
+fn origin_of(query: &HashMap<String, String>) -> Result<VersionSource, Response> {
+    match query.get("origin").map(String::as_str) {
+        None | Some("" | "api") => Ok(VersionSource::Api),
+        Some("import") => Ok(VersionSource::Import),
+        Some(other) => Err(fail(
+            StatusCode::BAD_REQUEST,
+            "bad_origin",
+            &format!("unknown origin {other:?}; expected \"api\" or \"import\""),
+            &[],
+        )),
+    }
+}
+
 /// `PUT /config`.
-pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: Bytes) -> Response {
+pub(crate) async fn put(
+    State(api): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let source = match origin_of(&query) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let mut body = match mutate::json_body(&body) {
         Ok(v) => v,
         Err(r) => return r,
@@ -77,8 +104,9 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         .filter(|r| r.kind == gammity_config::IdKind::Stream && r.old != r.new)
         .map(|r| (r.old.clone(), r.new.clone()))
         .collect();
-    let response = mutate::run(
+    let response = mutate::run_as(
         &api,
+        source,
         revision,
         move |config| {
             edit_json_renamed(config, &renames, move |next, _| {
@@ -90,6 +118,7 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
             revision: revision.short().to_owned(),
             generated,
         },
+        None,
     )
     .await;
     // The old ids of renamed streams stay reachable on the link for its readers.

@@ -66,7 +66,7 @@ On top of the [common fields](hooks.md#the-request):
 
 | Field | Meaning |
 |---|---|
-| `origin` | where the change comes from: `api` (the API, the dashboard and an import) or `restore` (a restore of an earlier version). There is no separate origin for an import: an import is an `api` change |
+| `origin` | where the change comes from: `api` (the API and the dashboard), `restore` (a restore of an earlier version), `provision` (an applied provisioning proposal) or `import` (an imported config saved with `PUT /config?origin=import`, see [import.md](import.md)) |
 | `actor` | the user or token that makes the change; `loopback` for the loopback administrator. It may be absent |
 | `dry_run` | `true` for a plan, `false` for a write |
 | `revision` | the short revision of the running config |

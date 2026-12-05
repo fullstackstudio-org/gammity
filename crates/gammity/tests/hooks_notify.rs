@@ -452,3 +452,95 @@ async fn every_origin_reaches_the_endpoint_with_its_actor_and_no_content() {
     assert_eq!(late[late.len() - 1], rev_restore);
     assert_eq!(late.len(), 3, "{late:?}");
 }
+
+/// A config saved with `PUT /config?origin=import` (an imported config) is announced with the
+/// `import` origin, and the version keeps that cause; an unknown origin is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_imported_config_is_announced_with_the_import_origin() {
+    let port = free_port();
+    let receivers = serve_on(port, &["everything", "imports"]).await;
+    let (admin, admin_hash) = gammity_api::auth::new_api_token().unwrap();
+    let config = json!({
+        "version": 1,
+        "users": [{ "name": "ann", "role": "admin", "password_hash": hash("correct horse") }],
+        "api_tokens": [{ "name": "root", "role": "admin", "token_hash": admin_hash }],
+        "hooks": { "endpoints": [
+            endpoint("config_changed", "everything", port, json!({})),
+            endpoint("config_changed", "imports", port, json!({ "origins": ["import"] })),
+        ] },
+        "streams": [stream("a")],
+    });
+    let s = start(
+        "hooks-config-changed-import",
+        &serde_json::to_string_pretty(&config).unwrap(),
+        &["everything", "imports"],
+    )
+    .await;
+
+    let mut next: Value = serde_json::from_str(&std::fs::read_to_string(&s.path).unwrap()).unwrap();
+    next["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(stream("imported"));
+
+    let started = s.revision();
+    let bad = call(
+        &s,
+        &admin,
+        Method::PUT,
+        "/api/v1/config?origin=elsewhere",
+        Some(&started),
+        Some(json!({ "config": next.clone() })),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.text);
+    assert!(bad.text.contains("bad_origin"), "{}", bad.text);
+    assert_eq!(s.revision(), started, "a refused origin saves nothing");
+
+    let r = call(
+        &s,
+        &admin,
+        Method::PUT,
+        "/api/v1/config?origin=import",
+        Some(&started),
+        Some(json!({ "config": next })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let rev = r.json()["revision"].as_str().unwrap().to_owned();
+
+    s.wait_until("the import event", async |_| {
+        !receivers["imports"].all().is_empty()
+    })
+    .await;
+    let imports = receivers["imports"].all();
+    assert_eq!(imports.len(), 1, "{imports:?}");
+    assert_eq!(imports[0]["origin"], "import");
+    assert_eq!(imports[0]["actor"], "root");
+    assert_eq!(imports[0]["revision"], rev);
+    s.wait_until("the event on the catch-all endpoint", async |_| {
+        !receivers["everything"].all().is_empty()
+    })
+    .await;
+    assert_eq!(receivers["everything"].all()[0]["origin"], "import");
+
+    // The saved version keeps the cause.
+    let history = call(
+        &s,
+        &admin,
+        Method::GET,
+        "/api/v1/config/history",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(history.status, StatusCode::OK, "{}", history.text);
+    let list = history.json();
+    let found = list["data"]["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["revision"] == rev.as_str())
+        .unwrap_or_else(|| panic!("version {rev} not in {}", history.text));
+    assert_eq!(found["source"], "import", "{found}");
+}

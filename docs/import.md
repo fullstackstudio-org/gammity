@@ -69,7 +69,10 @@ type). Nothing is written.
 
 `config` is the import alone; its secrets are those of the uploaded file. In `merged` the secrets
 of the running config are `***`, as in `GET /config`; send `merged` to `PUT /config` and they keep
-their stored values. Errors: `404 unknown_platform`, `400 import_failed` (the body is not a
+their stored values. Save it with `PUT /config?origin=import`: the config version
+and the [`config.changed`](hooks-config-changed.md) and [`config.validate`](hooks-config-validate.md)
+hooks then say `import` instead of `api` (any other value than `api` or `import` is
+`400 bad_origin`). Errors: `404 unknown_platform`, `400 import_failed` (the body is not a
 readable configuration), `400 bad_merge_mode`, `413 body_too_large` (over 4 MiB).
 
 ## Combining with an existing config
