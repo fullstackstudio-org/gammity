@@ -88,6 +88,12 @@ Senders repeat a cue a few times before its splice time: a cue of the same event
 less than 10 seconds ago, is the same break and is never asked twice. Cues that are inserted by hand with
 [`POST /streams/{id}/scte35`](scte35.md#inserting-cues) are cues like any other and are asked about too.
 
+**A stream transcoded inline** ([transcoding.md](transcoding.md)) runs as parts: its inputs and its switching sit in
+front of the transcoder, in the internal part `<id>~source`. The cues of such a stream are taken from that part, where
+the input's cues are, and the hook is asked with the stream's own id (`"stream": "<id>"`, never `<id>~source`); a
+`slate` or `replace` switches the inputs of the stream. Cues on the renditions (when the encoder passes them through)
+are not asked about again. The `ad_break_start` and `ad_break_end` events carry the stream's id with `part: "source"`.
+
 ## The request
 
 On top of the [common fields](hooks.md#the-request):

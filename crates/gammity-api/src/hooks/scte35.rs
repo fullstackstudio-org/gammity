@@ -268,6 +268,26 @@ fn end_cue(record: &Scte35Record, event: Option<u32>) -> Option<EndCue> {
     }
 }
 
+/// The configured stream that a cue seen on the runtime stream `id` belongs to, in the file
+/// config: `id` itself for a plain stream. A stream transcoded inline runs as parts
+/// ([`gammity_config::inline`]): its inputs, its switching and the analyzer that sees the cues
+/// of the input are those of `<stream>~source`, so a cue there belongs to the stream; a cue on
+/// a rendition (when the encoder passes cues through) belongs to no one, so a break is asked
+/// about once, with the id the operator configured.
+fn owner_of<'a>(config: &Config, id: &'a str) -> Option<&'a str> {
+    let inline = |owner: &str| {
+        config
+            .stream(owner)
+            .and_then(|s| s.transcode.as_ref())
+            .is_some_and(|t| t.enabled)
+    };
+    match gammity_config::inline::split_part(id) {
+        Some((owner, gammity_config::inline::SOURCE)) => inline(owner).then_some(owner),
+        Some(_) => None,
+        None => (!inline(id)).then_some(id),
+    }
+}
+
 /// The binding of `stream` in `config`, with the stream.
 fn binding<'a>(config: &'a Config, stream: &str) -> Option<(&'a Stream, &'a Scte35Decide)> {
     let s = config.stream(stream)?;
@@ -329,28 +349,34 @@ fn on_cue(
     // Forget breaks that ended and can no longer be repeated (streams come and go).
     breaks.retain(|_, b| !b.task.is_finished() || b.decided.elapsed() < REPEAT_WINDOW);
     let config = api.config().config();
-    if binding(&config, &seen.stream).is_none() {
+    // The runtime stream the cue was seen on, and the configured stream it belongs to.
+    let part = seen.stream.clone();
+    let Some(stream) = owner_of(&config, &part).map(str::to_owned) else {
+        return;
+    };
+    if binding(&config, &stream).is_none() {
         return;
     }
     let key = event_key(&seen.record);
-    if let Some(prev) = breaks.get(&seen.stream)
+    if let Some(prev) = breaks.get(&stream)
         && prev.key == key
         && (!prev.task.is_finished() || prev.decided.elapsed() < REPEAT_WINDOW)
     {
         return;
     }
-    let Some(rt) = api.runtime().get(&StreamId::new(&seen.stream)) else {
+    let Some(rt) = api.runtime().get(&StreamId::new(&part)) else {
         return;
     };
-    if let Some(prev) = breaks.remove(&seen.stream) {
+    if let Some(prev) = breaks.remove(&stream) {
         // A new break replaces the one before (normally ended already).
         prev.cancel.cancel();
     }
-    let first = logged.first_time(&seen.stream, &key);
+    let first = logged.first_time(&stream, &key);
     let token = cancel.child_token();
     let ctx = BreakCtx {
         api: api.clone(),
-        stream: seen.stream.clone(),
+        stream,
+        part,
         backup: rt.backup.clone(),
         seen,
         first,
@@ -369,7 +395,11 @@ fn on_cue(
 
 struct BreakCtx {
     api: ApiState,
+    /// The configured stream: the binding, the request, the logs and the events.
     stream: String,
+    /// The runtime stream that carries the inputs and saw the cue: `stream`, or
+    /// `<stream>~source` for a stream transcoded inline.
+    part: String,
     backup: BackupHandle,
     seen: SeenCue,
     /// Whether this cue (stream and event) was not handled before: only a first sighting is
@@ -631,7 +661,7 @@ async fn run_break(ctx: BreakCtx) {
         let mut found = ctx
             .api
             .runtime()
-            .get(&StreamId::new(&ctx.stream))
+            .get(&StreamId::new(&ctx.part))
             .and_then(|rt| scan(&rt.output_analyzer, &mut out_seq, event));
         if found.is_none()
             && let Some(a) = input_analyzer(&ctx, net_input.as_deref())
@@ -720,14 +750,14 @@ async fn run_break(ctx: BreakCtx) {
 
 fn input_analyzer(ctx: &BreakCtx, input: Option<&str>) -> Option<AnalyzerHandle> {
     let input = input?;
-    let rt = ctx.api.runtime().get(&StreamId::new(&ctx.stream))?;
+    let rt = ctx.api.runtime().get(&StreamId::new(&ctx.part))?;
     rt.inputs.iter().find(|i| i.id == input)?.analyzer.clone()
 }
 
 fn publish(ctx: &BreakCtx, kind: &str, input: Option<&str>, from: Option<&str>, reason: String) {
     ctx.api.scte35().publish(StreamEventInfo {
         stream: ctx.stream.clone(),
-        part: None,
+        part: (ctx.part != ctx.stream).then(|| gammity_config::inline::SOURCE.to_owned()),
         kind: kind.to_owned(),
         input: input.map(str::to_owned),
         from: from.map(str::to_owned),
@@ -743,6 +773,30 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_cue_of_an_inline_transcoded_stream_belongs_to_the_stream() {
+        let config: Config = serde_json::from_value(json!({
+            "version": 1,
+            "streams": [
+                { "id": "plain", "inputs": [], "outputs": [] },
+                { "id": "tv", "inputs": [], "outputs": [],
+                  "transcode": { "profile": "ladder" } },
+                { "id": "off", "inputs": [], "outputs": [],
+                  "transcode": { "enabled": false, "profile": "ladder" } }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(owner_of(&config, "plain"), Some("plain"));
+        // The part in front of the transcoder carries the inputs: its cues are the stream's.
+        assert_eq!(owner_of(&config, "tv~source"), Some("tv"));
+        // The renditions are not asked about: the same break comes through `tv~source`.
+        assert_eq!(owner_of(&config, "tv"), None);
+        assert_eq!(owner_of(&config, "tv~sd"), None);
+        // A disabled transcode section is a plain stream.
+        assert_eq!(owner_of(&config, "off"), Some("off"));
+        assert_eq!(owner_of(&config, "off~source"), None);
+    }
 
     fn inputs() -> Vec<String> {
         vec!["main".into(), "slate".into(), "ads-1".into()]
