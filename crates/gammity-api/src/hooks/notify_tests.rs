@@ -401,7 +401,9 @@ impl Setup {
             fast(),
         );
         let registry = Arc::clone(&self.registry);
-        until(Duration::from_secs(5), move || registry.is_ready()).await;
+        // The sweep of old spools runs on the blocking pool, which a loaded machine (the full
+        // test run) can keep busy for seconds: no tight bound, like the other waits here.
+        until(Duration::from_secs(60), move || registry.is_ready()).await;
     }
 
     fn set_endpoints(&self, endpoints: &Value) {
