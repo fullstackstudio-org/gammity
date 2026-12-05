@@ -384,7 +384,7 @@ mod tests {
         let view = changed_defaults_view(
             &json!({ "version": 1, "settings": { "update": { "api": false } } }),
         );
-        assert_eq!(view.changed.len(), 1);
+        assert_eq!(view.changed.len(), 2);
         let one = &view.changed[0];
         assert_eq!(one.path, "settings.failover.warm_on_degraded");
         assert_eq!((one.from.as_str(), one.to.as_str()), ("true", "false"));
@@ -395,9 +395,35 @@ mod tests {
     }
 
     #[test]
+    fn the_geoip_default_is_listed_until_it_is_written_down() {
+        let view = changed_defaults_view(&json!({ "version": 1 }));
+        let geo = view
+            .changed
+            .iter()
+            .find(|c| c.path == "settings.geoip.enabled")
+            .expect("listed");
+        assert_eq!((geo.from.as_str(), geo.to.as_str()), ("true", "false"));
+        assert_eq!(geo.since, "0.8.3");
+        assert!(geo.message.contains("Set it to true"));
+        for pinned in [true, false] {
+            let view =
+                changed_defaults_view(&json!({ "settings": { "geoip": { "enabled": pinned } } }));
+            assert!(
+                view.changed
+                    .iter()
+                    .all(|c| c.path != "settings.geoip.enabled")
+            );
+        }
+    }
+
+    #[test]
     fn a_pinned_config_has_no_findings() {
         let view = changed_defaults_view(&json!({
-            "settings": { "failover": { "warm_on_degraded": false }, "update": { "api": true } }
+            "settings": {
+                "failover": { "warm_on_degraded": false },
+                "update": { "api": true },
+                "geoip": { "enabled": false }
+            }
         }));
         assert!(view.changed.is_empty());
     }

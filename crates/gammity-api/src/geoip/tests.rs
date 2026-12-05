@@ -16,8 +16,22 @@ fn ip(text: &str) -> IpAddr {
 }
 
 /// A config in `dir` whose data directory is `dir/data` and whose `settings.geoip` is
-/// `geoip`.
+/// `geoip` with `"enabled": true` added (GeoIP is off by default); `store_raw` leaves it out.
 fn store(dir: &Path, geoip: &str) -> ConfigStore {
+    let inner = geoip
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .trim();
+    let geoip = if inner.is_empty() {
+        r#"{ "enabled": true }"#.to_owned()
+    } else {
+        format!(r#"{{ "enabled": true, {inner} }}"#)
+    };
+    store_raw(dir, &geoip)
+}
+
+fn store_raw(dir: &Path, geoip: &str) -> ConfigStore {
     let path = dir.join("gammity.json");
     let data = dir.join("data");
     std::fs::write(
@@ -208,6 +222,26 @@ async fn a_missing_file_is_a_failure_and_off_drops_the_database() {
     geo.refresh().await;
     assert!(!geo.is_loaded());
     assert!(geo.lookup(ip("203.0.113.5")).is_none());
+    assert_eq!(geo.status().state, GeoIpState::Disabled);
+}
+
+#[tokio::test]
+async fn off_by_default_nothing_is_downloaded_and_the_status_says_disabled() {
+    let dir = temp_dir("geoip-default-off");
+    let server = Server::start(vec![("/c.mmdb.gz", 200, gzip(&db(1_700_000_000)))]).await;
+    // No `enabled`: a `url` alone does not turn the lookup on.
+    let geo = GeoIp::new(store_raw(
+        &dir,
+        &format!(r#"{{ "url": "{}" }}"#, server.url("/c.mmdb.gz")),
+    ));
+    geo.refresh().await;
+    assert_eq!(server.hits("/c.mmdb.gz"), 0);
+    assert!(!geo.is_loaded());
+    assert_eq!(geo.status().state, GeoIpState::Disabled);
+    assert!(!stored_file(&dir).exists());
+    // Nor does an empty section.
+    let geo = GeoIp::new(store_raw(&dir, "{}"));
+    geo.refresh().await;
     assert_eq!(geo.status().state, GeoIpState::Disabled);
 }
 

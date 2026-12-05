@@ -5,8 +5,11 @@ per country in the statistics. That is all it is used for: **the country never t
 are no country rules in the access policies (a config that still has `countries` in a policy is refused, see
 [auth-backend.md](auth-backend.md)).
 
-It is on by default and needs nothing from you. gammity downloads a free country database in the background, uses it
-from then on and renews it every month. If there is no internet access, sessions simply have no country.
+It is **off by default**, and nothing is downloaded until you turn it on (since 0.8.3; before, it was on). Set
+`"settings": { "geoip": { "enabled": true } }` or use the switch under Settings, Storage & DVR, Viewer countries. Then
+gammity downloads a free country database in the background, uses it from then on and renews it every month. If there is
+no internet access, sessions simply have no country. Setting `path` or `url` without `enabled` does not turn it on; the
+config check warns about it.
 
 ## What you see
 
@@ -23,7 +26,7 @@ from then on and renews it every month. If there is no internet access, sessions
   [statistics.md](statistics.md) and [api.md](api.md).
 
 A session has no country when its address is private, loopback, link-local, multicast or shared (carrier-grade NAT), when
-the database does not list it, and when GeoIP is off or has no database yet. Behind a reverse proxy the address is the one
+the database does not list it, and when GeoIP is off (the default) or has no database yet. Behind a reverse proxy the address is the one
 that `http.trusted_proxies` resolves (see [operations.md](operations.md)); behind a proxy that is not trusted every
 viewer has the address of the proxy.
 
@@ -47,7 +50,7 @@ is replaced, the sessions that are open get their country looked up again.
 
 | Setting | Default | |
 | --- | --- | --- |
-| `settings.geoip.enabled` | `true` | Look up countries. When off, nothing is downloaded and sessions have no country. |
+| `settings.geoip.enabled` | `false` | Look up countries. When off (the default), nothing is downloaded and sessions have no country. `path` and `url` only apply when it is on. |
 | `settings.geoip.path` | none | A MaxMind-format database (`.mmdb`) on this host, used instead of the download. A relative path is resolved against the directory of the config file. The file is read again when it changes (checked every hour and at every config change), so a cron job that replaces it is picked up without a restart. Not together with `url`. |
 | `settings.geoip.url` | none | Download from this address instead of DB-IP: a `.mmdb`, a `.mmdb.gz`, or a `.tar.gz` that holds a `.mmdb` (what MaxMind serves for GeoLite2). `https://` only, or `http://` to localhost. The address may hold a licence key; it is never logged or shown (only the host name is). Not together with `path`. |
 
@@ -55,7 +58,7 @@ The settings apply live.
 
 ## The download
 
-Without `path` or `url` gammity downloads the free **DB-IP "IP to Country Lite"** database
+When enabled without `path` or `url`, gammity downloads the free **DB-IP "IP to Country Lite"** database
 (`https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.mmdb.gz`, about 4 MB). The file of a month appears a day or
 so into the month, so gammity asks for this month's file first and falls back to last month's when it is not there yet
 (HTTP 404); any other error is not retried against the other month.

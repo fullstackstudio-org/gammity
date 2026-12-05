@@ -305,16 +305,18 @@ impl Default for SessionStats {
 /// on the sessions and counted in the session statistics; it is never used to admit or refuse
 /// a client.
 ///
-/// By default gammity downloads the free DB-IP "IP to Country Lite" database (CC BY 4.0, see
-/// `docs/geoip.md`) into `data_dir/geoip/` and renews it every month. Set `path` to use a
-/// database file of your own instead, or `url` to download from another place.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Off by default: nothing is downloaded until `enabled` is true. Then gammity downloads the
+/// free DB-IP "IP to Country Lite" database (CC BY 4.0, see `docs/geoip.md`) into
+/// `data_dir/geoip/` and renews it every month. Set `path` to use a database file of your own
+/// instead, or `url` to download from another place (both only apply when `enabled` is true).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct GeoIpSettings {
-    /// Look up the country of client addresses. When off, sessions have no country and
-    /// nothing is downloaded.
-    #[serde(skip_serializing_if = "d::yes::is")]
-    #[schemars(transform = d::yes::schema)]
+    /// Look up the country of client addresses. Off by default: sessions then have no country
+    /// and nothing is downloaded. Turn it on to download the free DB-IP database (or to use
+    /// `path` or `url`).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
     pub enabled: bool,
     /// A MaxMind-format database (`.mmdb`) on this host, used instead of the download. A
     /// relative path is resolved against the directory of the config file. The file is read
@@ -326,16 +328,6 @@ pub struct GeoIpSettings {
     /// address). It is fetched at the start and then every month. Not together with `path`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-}
-
-impl Default for GeoIpSettings {
-    fn default() -> Self {
-        Self {
-            enabled: d::yes::get(),
-            path: None,
-            url: None,
-        }
-    }
 }
 
 /// `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and

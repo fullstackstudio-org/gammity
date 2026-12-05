@@ -125,7 +125,7 @@ export const FIELD_LABELS: Record<string, string> = {
   'logging.stdout': 'Write logs to standard output',
   'rtmp.app': 'Application name',
   // The country of viewers (Settings, Storage & DVR).
-  'settings.geoip.enabled': 'Show the country of viewers',
+  'settings.geoip.enabled': 'Look up viewer countries (downloads the free DB-IP database monthly)',
   'settings.geoip.path': 'Database file',
   'settings.geoip.url': 'Download address',
   // The certificate of a web listener (Settings, Network).

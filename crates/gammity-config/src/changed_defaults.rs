@@ -57,6 +57,14 @@ pub const CHANGED_DEFAULTS: &[ChangedDefault] = &[
         effect: "Catch-up of a recording on another node is fetched through the node the viewer asked instead of redirecting the viewer to that node's play_url (an encrypted archive is still redirected).",
         needs_section: true,
     },
+    ChangedDefault {
+        path: "settings.geoip.enabled",
+        from: "true",
+        to: "false",
+        since: "0.8.3",
+        effect: "The GeoIP database is no longer downloaded on the first start, and sessions have no country until you turn it on (`settings.geoip.enabled`). To keep the old behaviour write `\"geoip\": {\"enabled\": true}` under `settings`.",
+        needs_section: false,
+    },
 ];
 
 /// A config that leaves out a setting whose default changed.
@@ -173,18 +181,22 @@ mod tests {
         let paths: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             paths,
-            ["settings.failover.warm_on_degraded", "settings.update.api"]
+            [
+                "settings.failover.warm_on_degraded",
+                "settings.update.api",
+                "settings.geoip.enabled"
+            ]
         );
     }
 
     #[test]
     fn a_pinned_setting_is_not_a_finding_whatever_its_value() {
         let both = findings(&json!({
-            "settings": { "failover": { "warm_on_degraded": true }, "update": { "api": false } }
+            "settings": { "failover": { "warm_on_degraded": true }, "update": { "api": false }, "geoip": { "enabled": true } }
         }));
         assert!(both.is_empty(), "{both:?}");
         let new_value = findings(&json!({
-            "settings": { "failover": { "warm_on_degraded": false }, "update": { "api": true } }
+            "settings": { "failover": { "warm_on_degraded": false }, "update": { "api": true }, "geoip": { "enabled": false } }
         }));
         assert!(new_value.is_empty(), "{new_value:?}");
     }
@@ -245,12 +257,12 @@ mod tests {
     #[test]
     fn only_changes_since_the_previous_release_count_when_it_is_known() {
         let root = json!({});
-        assert_eq!(findings_since(&root, None).len(), 2);
+        assert_eq!(findings_since(&root, None).len(), 3);
         let cluster = json!({ "cluster": {} });
-        assert_eq!(findings_since(&cluster, None).len(), 3);
-        assert_eq!(findings_since(&cluster, Some("0.8.0")).len(), 1);
-        assert_eq!(findings_since(&root, Some("0.4.0")).len(), 1);
-        assert_eq!(findings_since(&root, Some("0.5.0")).len(), 0);
+        assert_eq!(findings_since(&cluster, None).len(), 4);
+        assert_eq!(findings_since(&cluster, Some("0.8.0")).len(), 2);
+        assert_eq!(findings_since(&root, Some("0.4.0")).len(), 2);
+        assert_eq!(findings_since(&root, Some("0.5.0")).len(), 1);
     }
 
     #[test]

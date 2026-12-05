@@ -643,7 +643,7 @@ mod tests {
         .unwrap();
         let config = store(
             &dir,
-            r#""sessions": { "record_ip": false }, "geoip": { "path": "c.mmdb" }"#,
+            r#""sessions": { "record_ip": false }, "geoip": { "enabled": true, "path": "c.mmdb" }"#,
         );
         let geoip = crate::geoip::GeoIp::new(config.clone());
         geoip.refresh().await;

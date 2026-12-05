@@ -7076,11 +7076,11 @@
     },
     "GeoIpSettings": {
       "additionalProperties": false,
-      "description": "`settings.geoip`: where the country of a client address comes from. The country is shown\non the sessions and counted in the session statistics; it is never used to admit or refuse\na client.\n\nBy default gammity downloads the free DB-IP \"IP to Country Lite\" database (CC BY 4.0, see\n`docs/geoip.md`) into `data_dir/geoip/` and renews it every month. Set `path` to use a\ndatabase file of your own instead, or `url` to download from another place.",
+      "description": "`settings.geoip`: where the country of a client address comes from. The country is shown\non the sessions and counted in the session statistics; it is never used to admit or refuse\na client.\n\nOff by default: nothing is downloaded until `enabled` is true. Then gammity downloads the\nfree DB-IP \"IP to Country Lite\" database (CC BY 4.0, see `docs/geoip.md`) into\n`data_dir/geoip/` and renews it every month. Set `path` to use a database file of your own\ninstead, or `url` to download from another place (both only apply when `enabled` is true).",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Look up the country of client addresses. When off, sessions have no country and\nnothing is downloaded.",
+          "default": false,
+          "description": "Look up the country of client addresses. Off by default: sessions then have no country\nand nothing is downloaded. Turn it on to download the free DB-IP database (or to use\n`path` or `url`).",
           "type": "boolean"
         },
         "path": {

@@ -54,6 +54,20 @@ impl Validator {
                 "must be an https:// address (http:// only for localhost) without spaces",
             );
         }
+        if !g.enabled {
+            if g.path.is_some() {
+                self.warn(
+                    "settings.geoip.path",
+                    "geoip.path is set but geoip.enabled is false, so no country lookups happen",
+                );
+            }
+            if g.url.is_some() {
+                self.warn(
+                    "settings.geoip.url",
+                    "geoip.url is set but geoip.enabled is false, so nothing is downloaded",
+                );
+            }
+        }
         if g.path.is_some() && g.url.is_some() {
             self.error(
                 "settings.geoip.path",
@@ -81,19 +95,47 @@ mod tests {
     fn defaults_and_either_source_are_fine() {
         assert!(paths("{}").is_empty());
         assert!(paths(r#"{ "enabled": false }"#).is_empty());
-        assert!(paths(r#"{ "path": "geo/country.mmdb" }"#).is_empty());
-        assert!(paths(r#"{ "url": "https://example.net/c.mmdb.gz" }"#).is_empty());
+        assert!(paths(r#"{ "enabled": true, "path": "geo/country.mmdb" }"#).is_empty());
+        assert!(paths(r#"{ "enabled": true, "url": "https://example.net/c.mmdb.gz" }"#).is_empty());
+    }
+
+    #[test]
+    fn geoip_is_off_by_default() {
+        let config: crate::Config = serde_json::from_str(r#"{ "version": 1 }"#).expect("model");
+        assert!(!config.settings.geoip.enabled);
+        let text = serde_json::to_string(&config.settings.geoip).expect("json");
+        assert_eq!(text, "{}");
+    }
+
+    #[test]
+    fn a_path_or_url_alone_warns_and_does_not_enable() {
+        assert_eq!(
+            paths(r#"{ "path": "geo/country.mmdb" }"#),
+            ["settings.geoip.path"]
+        );
+        assert_eq!(
+            paths(r#"{ "url": "https://example.net/c.mmdb.gz" }"#),
+            ["settings.geoip.url"]
+        );
+        let config: crate::Config = serde_json::from_str(
+            r#"{ "version": 1, "settings": { "geoip": { "path": "a.mmdb" } } }"#,
+        )
+        .expect("model");
+        assert!(!config.settings.geoip.enabled);
     }
 
     #[test]
     fn bad_values_and_both_sources_are_errors() {
-        assert_eq!(paths(r#"{ "path": " " }"#), ["settings.geoip.path"]);
         assert_eq!(
-            paths(r#"{ "url": "http://example.net/c.mmdb" }"#),
+            paths(r#"{ "enabled": true, "path": " " }"#),
+            ["settings.geoip.path"]
+        );
+        assert_eq!(
+            paths(r#"{ "enabled": true, "url": "http://example.net/c.mmdb" }"#),
             ["settings.geoip.url"]
         );
         assert_eq!(
-            paths(r#"{ "path": "a.mmdb", "url": "https://example.net/c.mmdb" }"#),
+            paths(r#"{ "enabled": true, "path": "a.mmdb", "url": "https://example.net/c.mmdb" }"#),
             ["settings.geoip.path"]
         );
     }
