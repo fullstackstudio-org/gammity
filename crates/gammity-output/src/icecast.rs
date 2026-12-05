@@ -1031,6 +1031,10 @@ impl Output for IcecastTask {
                 }
                 received = ctx.bus.recv() => match received {
                     Ok(chunk) => {
+                        // A packet capture records the TS the audio is taken from.
+                        if ctx.stats.tap.is_active() {
+                            ctx.stats.tap.ts(chunk.data());
+                        }
                         if let Some(status) = source.push(chunk.data()) {
                             ctx.set_status(status);
                         }

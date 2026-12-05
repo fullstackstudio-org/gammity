@@ -47,6 +47,10 @@ All notable changes to gammity are documented in this file. The format is based 
   and (on `udp`) `source` are refused unless an input of the template sets them too, and an `srt` input from an answer
   cannot be bonded. The channel is skipped with a reason that names the field, not its value.
 
+### Fixed
+
+- **Packet captures of HTTP-TS, HLS, DASH, Icecast and preview outputs recorded nothing** ([docs](docs/packet-capture.md#which-outputs-can-be-captured)). Only outputs that read the stream through the generic output path fed the capture; these outputs read it on their own, so their captures ended empty, also while a viewer received the stream. HLS and DASH now record the TS they segment, Icecast and preview the TS they take. An HTTP-TS output is captured once for the output (not per viewer), through its own `filter`, and records with or without viewers; without a capture it still reads nothing extra. The docs list what a capture of each kind of output holds.
+
 ## [0.8.2] - 2026-12-04
 
 A large release: one Nodes page for the whole cluster with a wizard and join codes, hooks round 2 (push output

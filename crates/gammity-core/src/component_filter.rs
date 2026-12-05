@@ -43,7 +43,7 @@ use gammity_ts::section::{SectionAssembler, SectionPacketizer};
 use gammity_ts::{Cat, Codec, Pmt, TsPacket};
 
 use crate::chunk::TsChunk;
-use crate::output::{Output, OutputCtx, OutputError, OutputFactory};
+use crate::output::{CaptureFeed, Output, OutputCtx, OutputError, OutputFactory};
 use crate::stream::stages::InputProgram;
 use crate::stream::stages::layout::{PidRef, matched_pids};
 
@@ -851,6 +851,17 @@ impl OutputFactory for FilteredFactory {
             inner: self.inner.create()?,
             filter: Arc::clone(&self.filter),
         }))
+    }
+
+    fn capture_feed(&self) -> CaptureFeed {
+        match self.inner.capture_feed() {
+            CaptureFeed::Output => CaptureFeed::Output,
+            // This filter comes first, then the inner output's own.
+            CaptureFeed::Bus(inner) => CaptureFeed::Bus(Some(match inner {
+                Some(inner) => Arc::new(ComponentFilter::clone(&self.filter).then(inner)),
+                None => Arc::clone(&self.filter),
+            })),
+        }
     }
 }
 

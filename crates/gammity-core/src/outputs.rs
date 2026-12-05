@@ -15,8 +15,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::bus::StreamBusTx;
-use crate::output::{OutputCtx, OutputId, OutputSpec, OutputStatus};
+use crate::bus::{RecvError, StreamBusTx};
+use crate::component_filter::{ComponentFilter, FilterState};
+use crate::gate::SendGate;
+use crate::output::{CaptureFeed, OutputCtx, OutputId, OutputSpec, OutputStatus};
 use crate::restart::{Backoff, Exit, RestartPolicy, TaskHandle, classify, sleep_or_cancel};
 use crate::stats::OutputStats;
 use crate::stream::StreamId;
@@ -123,6 +125,15 @@ fn spawn(env: &OutputEnv, spec: OutputSpec) -> OutputSlot {
     let (status_tx, status_rx) = watch::channel(OutputStatus::Idle);
     let fingerprint = spec.fingerprint;
     let gate = spec.gate.clone();
+    if let CaptureFeed::Bus(filter) = spec.factory.capture_feed() {
+        env.tracker.spawn(feed_capture(
+            env.bus.clone(),
+            filter,
+            Arc::clone(&stats),
+            gate.clone(),
+            cancel.clone(),
+        ));
+    }
     let runner = OutputRunner {
         stream_id: env.publisher.clone(),
         spec,
@@ -143,6 +154,52 @@ fn spawn(env: &OutputEnv, spec: OutputSpec) -> OutputSlot {
         stats,
         status: status_rx,
         gate,
+    }
+}
+
+/// Feeds the tap of an output that never reads its own bus ([`CaptureFeed::Bus`]): while a
+/// capture is attached, reads the stream bus once for the output, through `filter`, and copies
+/// every chunk to the tap (chunks are skipped while the send gate is closed, as
+/// [`OutputCtx::next`] does). Without a capture it holds no receiver, so it costs nothing.
+async fn feed_capture(
+    bus: StreamBusTx,
+    filter: Option<Arc<ComponentFilter>>,
+    stats: Arc<OutputStats>,
+    gate: SendGate,
+    cancel: CancellationToken,
+) {
+    let tap = &stats.tap;
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            () = tap.wait_active() => {}
+        }
+        let mut rx = bus.subscribe();
+        if let Some(f) = filter.as_ref().filter(|f| !f.is_empty()) {
+            rx = rx.with_filter(FilterState::new(Arc::clone(f)));
+        }
+        loop {
+            let received = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                r = rx.recv() => r,
+            };
+            match received {
+                Ok(chunk) => {
+                    if !tap.is_active() {
+                        // The capture is over: let go of the bus until the next one.
+                        break;
+                    }
+                    if gate.is_open() {
+                        tap.ts(chunk.data());
+                    }
+                }
+                // The receiver's filter learns of the gap itself; a capture counts no lag.
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
+            }
+        }
     }
 }
 
@@ -228,5 +285,67 @@ impl OutputRunner {
             }
         }
         self.status.send_replace(OutputStatus::Stopped);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock;
+    use crate::tap::{TapKind, TapMode, TapSink};
+
+    async fn until(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bus_fed_capture_reads_the_bus_only_while_a_capture_runs() {
+        let bus = StreamBusTx::new(64);
+        let stats = Arc::new(OutputStats::default());
+        let cancel = CancellationToken::new();
+        let feeder = tokio::spawn(feed_capture(
+            bus.clone(),
+            None,
+            Arc::clone(&stats),
+            SendGate::open(),
+            cancel.clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(bus.receiver_count(), 0, "no capture: no reader of the bus");
+
+        let (sink, rx) = TapSink::new(TapMode::Ts, 64);
+        stats.tap.attach(&sink);
+        until("the feeder subscribes", || bus.receiver_count() == 1).await;
+        for n in 0..3 {
+            bus.send(mock::chunk(0x100, n * 7, 7));
+        }
+        until("three chunks are copied", || sink.accepted() == 3).await;
+        for _ in 0..3 {
+            let record = rx.try_recv().unwrap();
+            assert!(matches!(record.kind, TapKind::Ts(ref d) if d.len() == 7 * 188));
+        }
+
+        // A second capture of the same output shares the one reader.
+        let (second, _rx2) = TapSink::new(TapMode::Ts, 64);
+        stats.tap.attach(&second);
+        bus.send(mock::chunk(0x100, 21, 7));
+        until("both captures get the chunk", || second.accepted() == 1).await;
+        assert_eq!(bus.receiver_count(), 1);
+
+        stats.tap.detach(&sink);
+        stats.tap.detach(&second);
+        bus.send(mock::chunk(0x100, 28, 7));
+        until("the feeder lets go of the bus", || {
+            bus.receiver_count() == 0
+        })
+        .await;
+        assert_eq!(sink.accepted(), 4);
+
+        cancel.cancel();
+        feeder.await.unwrap();
     }
 }

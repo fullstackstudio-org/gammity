@@ -21,8 +21,22 @@ receives *before* the stream processes it (descrambling, PID filters, PNR select
 that output takes from the stream, *after* the processing.
 
 A capture of a non-UDP output shows what gammity hands to the output, not the bytes on its wire (HLS segments, SRT
-packets, ...). That is deliberate: it is the TS you can analyse. An output only takes data while it sends: an HTTP-TS output with no
-viewer records nothing (the capture ends empty); a UDP, SRT, RTMP or HLS output records all the time.
+packets, ...). That is deliberate: it is the TS you can analyse.
+
+## Which outputs can be captured
+
+Every output that runs can be captured. What the capture holds, per kind:
+
+| Output | What a capture records |
+|---|---|
+| `udp` (UDP or RTP) | The real datagrams as sent (pcap), or their TS (`.ts`). |
+| `srt` (caller or listener), `rist`, `rtmp` (push and play), `rtsp`, `webrtc`, `http_push`, `modulator` | The TS the output takes from the stream, before it is packed for its protocol (SRT packets, FLV tags, RTP, ...). |
+| `http_ts` | The TS the output serves, through the output's own `filter`, recorded **once for the output**, not per viewer. It records **whether or not anybody watches**: with no viewer it records what a viewer would get. A viewer's own track selection (`?tracks=`) and the PAT/PMT a new viewer gets first are not in it. |
+| `hls`, `dash` | The TS the output segments, all the time (the segments, playlists and manifests are not in it; for fMP4 and DASH it is the TS before it is packed into fragments). An `on_demand` output that is idle records nothing until a player asks for it. |
+| `icecast` | The TS the audio is taken from. |
+| `preview` | The TS the pictures are taken from, while previews can be made. |
+
+A `link` output runs no task of its own (the API serves its peers): a capture of it is `409 output_not_running`.
 
 ## Limits
 

@@ -1052,7 +1052,14 @@ impl Output for DashTask {
                     (Err(RecvError::Closed), _) => break,
                     // Idle: nothing is kept; the chunks are only taken off the bus.
                     (_, None) => {}
-                    (Ok(chunk), Some(p)) => p.push(chunk.data(), chunk.recv()),
+                    (Ok(chunk), Some(p)) => {
+                        // A packet capture records the TS the output segments (it never
+                        // reads through `OutputCtx::next`).
+                        if stats.tap.is_active() {
+                            stats.tap.ts(chunk.data());
+                        }
+                        p.push(chunk.data(), chunk.recv());
+                    }
                     (Err(RecvError::Lagged(n)), Some(p)) => {
                         stats.lag_events.inc();
                         stats.dropped_chunks.add(n);

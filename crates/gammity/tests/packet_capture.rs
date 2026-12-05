@@ -69,7 +69,9 @@ impl Rig {
                                "path": fixture("h264_aac_spts.ts") }],
                   "outputs": [
                       { "type": "http_ts", "id": "http" },
-                      { "type": "udp", "id": "u1", "address": "127.0.0.1", "port": out_port }
+                      { "type": "udp", "id": "u1", "address": "127.0.0.1", "port": out_port },
+                      { "type": "hls", "id": "hls", "segment_s": 1, "window": 4 },
+                      { "type": "dash", "id": "dash", "segment_s": 1, "window": 4 }
                   ] },
                 { "id": "r",
                   "inputs": [{ "type": "udp", "id": "rin", "address": "127.0.0.1",
@@ -332,4 +334,76 @@ async fn limits_mistakes_listing_stopping_and_deleting() {
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
     // The stream was not held back: it is still on air.
     assert_eq!(rig.server.row("a").await["status"], "onair");
+}
+
+/// The TS packets of a `.ts` capture, after checking that it holds nothing but whole packets.
+fn ts_packets(bytes: &[u8]) -> usize {
+    assert!(!bytes.is_empty(), "the capture is empty");
+    assert_eq!(bytes.len() % 188, 0, "whole TS packets only");
+    assert!(
+        bytes.chunks(188).all(|p| p[0] == 0x47),
+        "every packet starts with 0x47"
+    );
+    bytes.len() / 188
+}
+
+/// Captures `target` of stream `a` for two seconds as a plain `.ts` and returns the file.
+async fn capture_ts(rig: &Rig, target: &str) -> Vec<u8> {
+    let c = rig
+        .start_capture(&json!({
+            "stream": "a", "side": "output", "target": target, "format": "ts", "seconds": 2
+        }))
+        .await;
+    let done = rig.finished(c["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["content"], "ts", "{done}");
+    let bytes = rig.download(done["id"].as_str().unwrap()).await;
+    assert_eq!(bytes.len() as u64, done["size_bytes"].as_u64().unwrap());
+    bytes
+}
+
+#[tokio::test]
+async fn an_http_ts_output_with_a_viewer_is_captured_once_for_the_output() {
+    let rig = Rig::start("pc-http-viewer").await;
+    // One viewer that keeps reading.
+    let (_, mut tcp) = rig.server.open_stream("/play/a", 188).await;
+    let viewer = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        while matches!(tcp.read(&mut buf).await, Ok(n) if n > 0) {}
+    });
+    let packets = ts_packets(&capture_ts(&rig, "http").await);
+    viewer.abort();
+    // Two seconds of the fixture: far more than a handful of packets.
+    assert!(packets > 100, "{packets} packets");
+
+    // A pcap of the same output: the TS in synthetic UDP/IP, like any non-UDP output.
+    let c = rig
+        .start_capture(&json!({ "stream": "a", "side": "output", "target": "http", "seconds": 1 }))
+        .await;
+    let done = rig.finished(c["id"].as_str().unwrap()).await;
+    assert_eq!(done["content"], "ts_in_udp", "{done}");
+    let found = datagrams(&rig.download(done["id"].as_str().unwrap()).await);
+    assert!(found.len() > 10, "{} datagrams", found.len());
+    assert!(
+        found
+            .iter()
+            .all(|(_, p)| is_plain_ts(p) && p.len() <= 7 * 188)
+    );
+}
+
+#[tokio::test]
+async fn an_http_ts_output_without_viewers_still_records_what_it_would_send() {
+    let rig = Rig::start("pc-http-idle").await;
+    let packets = ts_packets(&capture_ts(&rig, "http").await);
+    assert!(packets > 100, "{packets} packets");
+}
+
+#[tokio::test]
+async fn hls_and_dash_outputs_are_captured_as_the_ts_they_segment() {
+    let rig = Rig::start("pc-segmented").await;
+    for target in ["hls", "dash"] {
+        let packets = ts_packets(&capture_ts(&rig, target).await);
+        assert!(packets > 100, "{target}: {packets} packets");
+    }
 }

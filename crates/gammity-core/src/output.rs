@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bus::{RecvError, StreamBusRx, TryRecvError};
 use crate::chunk::TsChunk;
+use crate::component_filter::ComponentFilter;
 use crate::gate::SendGate;
 use crate::stats::OutputStats;
 use crate::stream::StreamId;
@@ -213,10 +214,31 @@ pub trait Output: Send + 'static {
     async fn run(self: Box<Self>, ctx: OutputCtx) -> Result<(), OutputError>;
 }
 
+/// How a packet capture of an output is fed (see [`crate::tap`]).
+#[derive(Debug, Clone, Default)]
+pub enum CaptureFeed {
+    /// The output takes its chunks with [`OutputCtx::next`] or [`OutputCtx::try_next`], which
+    /// copy them to its tap, or it feeds its tap itself.
+    #[default]
+    Output,
+    /// The output never reads its own bus: its clients read the stream bus themselves (the
+    /// HTTP-TS output). While a capture runs, the output's runner reads the stream bus once
+    /// for the output, through `filter`, and copies what passes to the tap; so a capture
+    /// records what the output serves whether or not anybody watches, and only once however
+    /// many watch.
+    Bus(Option<Arc<ComponentFilter>>),
+}
+
 /// Creates [`Output`] instances for one output configuration. Called again on every restart.
 pub trait OutputFactory: Send + Sync + fmt::Debug + 'static {
     /// Creates a fresh output instance.
     fn create(&self) -> Result<Box<dyn Output>, OutputError>;
+
+    /// How a capture of this output is fed. A wrapper of another factory passes on what its
+    /// inner factory says.
+    fn capture_feed(&self) -> CaptureFeed {
+        CaptureFeed::Output
+    }
 }
 
 /// Runtime description of one output of a stream.

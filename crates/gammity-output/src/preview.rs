@@ -1283,6 +1283,10 @@ impl Output for PreviewTask {
                 received = bus.recv() => match received {
                     Ok(chunk) => {
                         if available {
+                            // A packet capture records the TS the pictures are taken from.
+                            if stats.tap.is_active() {
+                                stats.tap.ts(chunk.data());
+                            }
                             endpoint.feed(&chunk);
                         }
                     }

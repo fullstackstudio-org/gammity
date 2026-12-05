@@ -91,7 +91,8 @@ pub use component_filter::{
     ComponentFilter, FilterRule, FilterState, Table as FilterTable, filtered_output,
 };
 pub use output::{
-    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec, OutputStatus,
+    CaptureFeed, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec,
+    OutputStatus,
 };
 pub use probe::{ProbeEnd, probe_source};
 pub use psi_snapshot::PsiSnapshot;

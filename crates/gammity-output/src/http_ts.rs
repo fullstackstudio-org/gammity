@@ -21,9 +21,9 @@ use gammity_config::model::HttpTsOutput;
 use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
-    ComponentFilter, FilterState, NewSession, Output, OutputCtx, OutputError, OutputFactory,
-    OutputId, OutputStatus, PsiSnapshot, RecvError, Session, SessionError, SessionProtocol,
-    SessionRegistry, StreamBusTx, StreamId,
+    CaptureFeed, ComponentFilter, FilterState, NewSession, Output, OutputCtx, OutputError,
+    OutputFactory, OutputId, OutputStatus, PsiSnapshot, RecvError, Session, SessionError,
+    SessionProtocol, SessionRegistry, StreamBusTx, StreamId,
 };
 use gammity_ts::packet::TS_PACKET_SIZE;
 use tokio::sync::mpsc;
@@ -755,6 +755,13 @@ impl OutputFactory for HttpTsFactory {
         Ok(Box::new(HttpTsTask {
             factory: self.clone(),
         }))
+    }
+
+    /// The clients read the stream bus themselves, so a capture is fed by the output's runner:
+    /// the stream through the output's `filter`, once for the output, with or without viewers
+    /// (a viewer's own `?tracks=` selection is not applied).
+    fn capture_feed(&self) -> CaptureFeed {
+        CaptureFeed::Bus(self.filter.clone())
     }
 }
 

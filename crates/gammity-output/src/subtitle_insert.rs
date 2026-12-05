@@ -418,6 +418,10 @@ impl OutputFactory for InsertingFactory {
             stream: self.stream.clone(),
         }))
     }
+
+    fn capture_feed(&self) -> gammity_core::CaptureFeed {
+        self.inner.capture_feed()
+    }
 }
 
 struct InsertingOutput {

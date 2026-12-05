@@ -6,7 +6,8 @@
 //! [`TapSink`]; the points then hand it copies of what passes:
 //!
 //! - [`TapPoint::ts`]: the TS chunks of a source (as published on its bus) or of an output (as
-//!   taken from the stream bus);
+//!   taken from the stream bus; an output whose clients read the stream bus themselves is fed
+//!   by its runner, see [`crate::output::CaptureFeed`]);
 //! - [`TapPoint::datagram`]: real UDP datagrams, from the UDP input (as received) and the UDP
 //!   output (as sent). Such a point is marked with [`TapPoint::provides_datagrams`]; sinks that
 //!   want packets then take these instead of the TS chunks.
@@ -150,6 +151,8 @@ pub struct TapPoint {
     datagrams: AtomicBool,
     /// Serialises attach and detach.
     edit: Mutex<()>,
+    /// Woken when a sink is attached ([`TapPoint::wait_active`]).
+    attached: tokio::sync::Notify,
 }
 
 impl TapPoint {
@@ -179,6 +182,22 @@ impl TapPoint {
         list.push(Arc::clone(sink));
         self.sinks.store(Arc::new(list));
         self.active.store(true, Ordering::Relaxed);
+        self.attached.notify_waiters();
+    }
+
+    /// Waits until a sink is attached (returns at once when one is). For owners that only
+    /// read their data while a capture runs (see [`crate::output::CaptureFeed::Bus`]).
+    pub async fn wait_active(&self) {
+        loop {
+            let notified = self.attached.notified();
+            tokio::pin!(notified);
+            // Registered before the check: an attach between the check and the wait wakes it.
+            notified.as_mut().enable();
+            if self.is_active() {
+                return;
+            }
+            notified.await;
+        }
     }
 
     /// Detaches `sink` (and any sink that was closed).

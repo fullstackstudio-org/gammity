@@ -2608,15 +2608,22 @@ impl Output for HlsTask {
                     (Err(RecvError::Closed), _) => break,
                     // Idle: nothing is kept; the chunks are only taken off the bus.
                     (_, None) => {}
-                    (Ok(chunk), Some(r)) => match r.pipeline.as_mut() {
-                        Some(p) => p.push(chunk.data(), chunk.recv()),
-                        None => {
-                            if let Some(a) = r.ads.as_mut() {
-                                a.push(chunk.data(), &mut r.cutter);
-                            }
-                            r.push(chunk.data(), chunk.recv());
+                    (Ok(chunk), Some(r)) => {
+                        // A packet capture records the TS the output segments (it never
+                        // reads through `OutputCtx::next`).
+                        if stats.tap.is_active() {
+                            stats.tap.ts(chunk.data());
                         }
-                    },
+                        match r.pipeline.as_mut() {
+                            Some(p) => p.push(chunk.data(), chunk.recv()),
+                            None => {
+                                if let Some(a) = r.ads.as_mut() {
+                                    a.push(chunk.data(), &mut r.cutter);
+                                }
+                                r.push(chunk.data(), chunk.recv());
+                            }
+                        }
+                    }
                     (Err(RecvError::Lagged(n)), Some(r)) => {
                         stats.lag_events.inc();
                         stats.dropped_chunks.add(n);
