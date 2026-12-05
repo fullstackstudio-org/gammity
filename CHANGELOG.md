@@ -50,6 +50,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
+- The shipped systemd unit sets `MIMALLOC_ARENA_EAGER_COMMIT=0`: gammity holds about a third less memory after streams stop and has a lower peak, at no measurable CPU cost (measured with 20 streams on the Linux test VM, [docs/memory.md](docs/memory.md)). Units installed earlier keep their old settings; `gammity service install --force` replaces it (with a backup).
+
 - **Config files with `align` or `settings.align` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. On a stream with `align`, an unwritten `stable.delay_s` follows `align.min_s` (at least 10 s) and an unwritten `stable.max_delay_s` stays below `align.max_s`; streams without `align` are untouched.
 
 ### Security

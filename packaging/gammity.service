@@ -36,6 +36,10 @@ DeviceAllow=char-drm rw
 DeviceAllow=char-nvidia-frontend rw
 DeviceAllow=char-nvidia-uvm rw
 DeviceAllow=char-nvidia-caps rw
+# mimalloc commits arena memory lazily: about a third less memory held after streams stop and a
+# lower peak, at no measurable CPU cost (docs/memory.md). It must be set before the process
+# starts, so it lives here rather than in the binary.
+Environment=MIMALLOC_ARENA_EAGER_COMMIT=0
 ExecStart=/usr/local/bin/gammity run -c /etc/gammity/gammity.json
 # SIGHUP reloads the config file (the file watcher does that too); running streams that did
 # not change keep running.

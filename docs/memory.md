@@ -18,7 +18,9 @@ committed on demand and handed back when freed. `MIMALLOC_ALLOW_THP=0` gives the
 MIMALLOC_ARENA_EAGER_COMMIT=0 gammity run -c gammity.json
 ```
 
-For systemd, add `Environment=MIMALLOC_ARENA_EAGER_COMMIT=0` to the unit (or `systemctl edit gammity`).
+The systemd unit that gammity ships (`packaging/gammity.service`, also written by `gammity service install`) sets
+`Environment=MIMALLOC_ARENA_EAGER_COMMIT=0` since 0.8.3. A unit installed earlier can get it with `systemctl edit gammity`
+(or `gammity service install --force`, which backs up the old unit).
 Nothing changes in the configuration file or in the behaviour of the streams.
 
 ### Measurements
