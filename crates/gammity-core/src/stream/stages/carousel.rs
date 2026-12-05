@@ -400,6 +400,17 @@ impl Carousel {
         self.seeds.push((key, version));
     }
 
+    /// Makes every part of `key` due at `now`, also when its content did not change since the
+    /// last emission (which leaves the schedule alone). A table whose content is rewritten
+    /// on a clock of its own, such as a custom TDT or TOT, uses this to repeat at that clock.
+    pub fn make_due(&mut self, key: TableKey, now: Instant) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.key == key) {
+            for part in &mut e.parts {
+                part.next_due = part.next_due.min(now);
+            }
+        }
+    }
+
     /// Removes a table. Returns false when it was not present.
     pub fn remove(&mut self, key: TableKey) -> bool {
         let before = self.entries.len();

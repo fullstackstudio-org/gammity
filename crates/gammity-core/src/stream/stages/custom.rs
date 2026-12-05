@@ -261,7 +261,14 @@ impl CustomTables {
             stamp_time(&mut section, utc);
             s.next_time = Some(now + s.spec.interval);
             // The rewrite drives the repetition: the carousel interval is only a fallback.
-            carousel.set_sections(key, pid, s.spec.interval * 2, &[&section], now)
+            let result = carousel.set_sections(key, pid, s.spec.interval * 2, &[&section], now);
+            if result.is_ok() {
+                // The time is written in whole seconds: a rewrite within the same second
+                // leaves the content as it was, and the carousel would only repeat the
+                // table at its fallback interval (twice the interval).
+                carousel.make_due(key, now);
+            }
+            result
         } else {
             let refs: Vec<&[u8]> = s.spec.sections.iter().map(Vec::as_slice).collect();
             carousel.set_sections(key, pid, s.spec.interval, &refs, now)
@@ -456,5 +463,26 @@ mod tests {
         assert!((sent - unix_now()).abs() <= 2, "the TDT carries the clock");
         custom.tick(&mut c, t0 + Duration::from_secs(1));
         assert_eq!(custom.next_due(), Some(t0 + Duration::from_secs(2)));
+    }
+
+    /// The clock has a resolution of one second, the interval can be shorter: every rewrite
+    /// must still go out, also when it falls in the same second as the one before.
+    #[test]
+    fn time_tables_repeat_at_an_interval_shorter_than_a_second() {
+        let t0 = Instant::now();
+        let mut c = Carousel::new();
+        let mut s = spec(vec![vec![0x70, 0x70, 0x05, 0, 0, 0, 0, 0]], 0x14, false);
+        s.extension = 0;
+        s.live_time = true;
+        s.interval = Duration::from_millis(250);
+        let mut custom = CustomTables::new("s", vec![s]);
+        custom.apply(&mut c, &[], t0);
+        for step in 0..8u32 {
+            let at = t0 + Duration::from_millis(250) * step;
+            custom.tick(&mut c, at);
+            let mut b = TsBatch::new();
+            c.emit_due(at, &mut b);
+            assert_eq!(b.iter().count(), 1, "one TDT packet at step {step}");
+        }
     }
 }
