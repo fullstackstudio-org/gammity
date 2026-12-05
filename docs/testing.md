@@ -100,11 +100,17 @@ by a nextest setup script (`.config/nextest-e2e-bin.sh`) into `target/e2e-bin`, 
 needs its own target directory: the integration tests of `crates/gammity` spawn a `gammity` built with test-only
 features (clock-skew and partition hooks), and both builds are written to `target/debug/gammity`, so a shared
 directory made the cluster tests depend on the order in which the tests ran. (A plain `cargo test --workspace`
-has the same overlap, but runs the test binaries one after the other, in an order that happens to work.)
+has the same overlap, but runs the test binaries one after the other, in an order that happens to work.) The
+script hands the tests a snapshot of that build (`GAMMITY_E2E_BIN`) that is never replaced, and the tests no
+longer run cargo themselves: `cargo build` deletes and re-copies `target/<profile>/gammity` on every run, even
+when nothing changed, and on macOS Gatekeeper scans a new executable by path during its first start (2 s or
+more under load). When the file vanished during that scan, Gatekeeper killed the process with SIGKILL
+("Terminating process due to Gatekeeper rejection" in `log show`), so a test failed with "gammity exited during
+startup" and an empty log. The startup failure now names the exit code or the signal.
 
 In CI the e2e tests run as their own job (with ffmpeg installed); the regular Rust job skips them
-(`--exclude gammity-e2e`). The e2e tests build `gammity` themselves (`cargo build -p gammity`, with the same profile as the test) and start
-the result per test as its own process with a temporary directory for config and log. Each test picks its own
+(`--exclude gammity-e2e`). Outside nextest (or in a release-profile run) the e2e tests build `gammity` themselves
+(`cargo build -p gammity`, with the same profile as the test) and start a snapshot of the result. They start it per test as its own process with a temporary directory for config and log. Each test picks its own
 free ports and cleans up its process, even on a panic, so the tests can run in parallel. When a
 test fails, the gammity log is in the output.
 

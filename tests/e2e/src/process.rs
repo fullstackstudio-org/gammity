@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,39 +26,90 @@ pub fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(fixture_path(name)).unwrap_or_else(|e| panic!("fixture {name}: {e}"))
 }
 
-/// Builds the `gammity` binary once per test process (with the profile of the test run) and
-/// returns its path. Parallel tests wait for the first build.
+/// The `gammity` binary the tests start: the one the nextest setup script built (a debug build,
+/// in `GAMMITY_E2E_BIN`), or else built once per test process with the profile of the test run.
+///
+/// The returned file is never written again (see [`snapshot`]). `cargo build` deletes and
+/// re-copies `target/<profile>/gammity` on every run, even when nothing changed, and on macOS
+/// Gatekeeper scans every new executable by path during its first `exec` (2 s or more under
+/// load). When each test process ran `cargo build` itself, a build in one test made the scan of
+/// another test's gammity fail to read the file, and Gatekeeper killed that gammity with SIGKILL
+/// before it logged a line ("Terminating process due to Gatekeeper rejection").
 pub fn gammity_binary() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let mut cmd = Command::new(cargo);
-        cmd.current_dir(workspace_root()).args([
-            "build",
-            "-p",
-            "gammity",
-            "--message-format=json-render-diagnostics",
-        ]);
-        if !cfg!(debug_assertions) {
-            cmd.arg("--release");
+        if let Some(bin) = std::env::var_os("GAMMITY_E2E_BIN").filter(|_| cfg!(debug_assertions)) {
+            return PathBuf::from(bin);
         }
-        let out = cmd
-            .stderr(Stdio::inherit())
-            .output()
-            .expect("run cargo build -p gammity");
-        assert!(out.status.success(), "cargo build -p gammity failed");
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == "gammity")
-            .filter(|v| {
-                v["target"]["kind"]
-                    .as_array()
-                    .is_some_and(|k| k.iter().any(|k| k == "bin"))
-            })
-            .find_map(|v| v["executable"].as_str().map(PathBuf::from))
-            .expect("cargo did not report the gammity executable")
+        let built = build_gammity();
+        snapshot(&built).unwrap_or_else(|e| panic!("snapshot of {}: {e}", built.display()))
     })
+}
+
+/// Runs `cargo build -p gammity` (with the profile of the test run) and returns the executable
+/// cargo reports.
+fn build_gammity() -> PathBuf {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = Command::new(cargo);
+    cmd.current_dir(workspace_root()).args([
+        "build",
+        "-p",
+        "gammity",
+        "--message-format=json-render-diagnostics",
+    ]);
+    if !cfg!(debug_assertions) {
+        cmd.arg("--release");
+    }
+    let out = cmd
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run cargo build -p gammity");
+    assert!(out.status.success(), "cargo build -p gammity failed");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == "gammity")
+        .filter(|v| {
+            v["target"]["kind"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "bin"))
+        })
+        .find_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .expect("cargo did not report the gammity executable")
+}
+
+/// A copy of `exe` next to it that is created once and never replaced: its name carries the
+/// size and modification time of `exe`, and an existing snapshot is reused as it is.
+///
+/// The copy is written under a temporary name and hard-linked into place, which fails instead of
+/// replacing when another process got there first, so a snapshot that is running (or still being
+/// scanned) is never deleted or rewritten under a test (`.config/nextest-e2e-bin.sh` does the
+/// same for the nextest runs).
+pub fn snapshot(exe: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(exe)?;
+    let file_name = exe
+        .file_name()
+        .map_or_else(|| "bin".into(), |n| n.to_string_lossy());
+    let name = format!(
+        "{file_name}-e2e-{}-{}.{:09}",
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec()
+    );
+    let target = exe.with_file_name(&name);
+    if target.exists() {
+        return Ok(target);
+    }
+    let tmp = exe.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    std::fs::copy(exe, &tmp)?;
+    let linked = std::fs::hard_link(&tmp, &target);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(target),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(target),
+        Err(e) => Err(e),
+    }
 }
 
 /// Hands out loopback ports that no other test of this process got before.
@@ -131,7 +182,37 @@ pub struct ChildGuard(pub Child);
 impl ChildGuard {
     /// Whether the process already exited.
     pub fn exited(&mut self) -> bool {
-        self.0.try_wait().ok().flatten().is_some()
+        self.exit_status().is_some()
+    }
+
+    /// The exit status if the process already exited (reaping it), `None` while it runs.
+    pub fn exit_status(&mut self) -> Option<ExitStatus> {
+        self.0.try_wait().ok().flatten()
+    }
+}
+
+/// How a process ended, in words: the exit code, or the signal that killed it (a process killed
+/// by a signal writes nothing, so an empty log alone does not say what happened).
+pub fn describe_exit(status: ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit code {code}"),
+        (None, Some(signal)) => format!(
+            "killed by signal {signal}{}{}",
+            match signal {
+                6 => " (SIGABRT)",
+                9 => " (SIGKILL)",
+                11 => " (SIGSEGV)",
+                15 => " (SIGTERM)",
+                _ => "",
+            },
+            if status.core_dumped() {
+                ", core dumped"
+            } else {
+                ""
+            }
+        ),
+        (None, None) => format!("{status:?}"),
     }
 }
 
@@ -225,8 +306,19 @@ impl Gammity {
     fn wait_listening(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            if self.child.exited() {
-                panic!("gammity exited during startup:\n{}", self.log());
+            if let Some(status) = self.child.exit_status() {
+                panic!(
+                    "gammity ({}) exited during startup: {}{}\n{}",
+                    gammity_binary().display(),
+                    describe_exit(status),
+                    // A SIGKILL before the first log line on macOS is usually Gatekeeper.
+                    if cfg!(target_os = "macos") && status.code().is_none() {
+                        " (macOS: `log show --last 1h --predicate 'eventMessage CONTAINS \"Gatekeeper rejection\"'`)"
+                    } else {
+                        ""
+                    },
+                    self.log()
+                );
             }
             if std::net::TcpStream::connect(("127.0.0.1", self.http_port)).is_ok() {
                 return;
@@ -262,11 +354,13 @@ impl Gammity {
 
     /// Fails with the gammity log attached if the process died.
     pub fn assert_alive(&mut self) {
-        assert!(
-            !self.child.exited(),
-            "gammity exited unexpectedly:\n{}",
-            self.log()
-        );
+        if let Some(status) = self.child.exit_status() {
+            panic!(
+                "gammity exited unexpectedly: {}\n{}",
+                describe_exit(status),
+                self.log()
+            );
+        }
     }
 }
 
@@ -275,5 +369,55 @@ impl Drop for Gammity {
         if std::thread::panicking() {
             eprintln!("--- gammity log ---\n{}", self.log());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn a_snapshot_is_made_once_and_never_replaced() {
+        let dir = TempDir::new("snapshot");
+        let exe = dir.path().join("tool");
+        std::fs::write(&exe, b"first build").unwrap();
+        let first = snapshot(&exe).unwrap();
+        assert_ne!(first, exe);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first build");
+        let inode = std::fs::metadata(&first).unwrap().ino();
+
+        // What `cargo build` does on every run: delete the output and copy it in again, with
+        // the same contents and modification time. The snapshot stays the same file.
+        let mtime = std::fs::metadata(&exe).unwrap().modified().unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::write(&exe, b"first build").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&exe)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let again = snapshot(&exe).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(std::fs::metadata(&again).unwrap().ino(), inode);
+
+        // A real rebuild gets a snapshot of its own; the old one is left alone.
+        std::fs::write(&exe, b"second build, longer").unwrap();
+        let rebuilt = snapshot(&exe).unwrap();
+        assert_ne!(rebuilt, first);
+        assert_eq!(std::fs::read(&rebuilt).unwrap(), b"second build, longer");
+        assert_eq!(std::fs::read(&first).unwrap(), b"first build");
+        assert_eq!(std::fs::metadata(&first).unwrap().ino(), inode);
+    }
+
+    #[test]
+    fn the_exit_code_or_the_killing_signal_is_named() {
+        assert_eq!(describe_exit(ExitStatus::from_raw(3 << 8)), "exit code 3");
+        assert_eq!(
+            describe_exit(ExitStatus::from_raw(9)),
+            "killed by signal 9 (SIGKILL)"
+        );
     }
 }
