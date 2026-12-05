@@ -342,6 +342,10 @@ pub struct Candidate {
     /// Whether a status of the node was received: its load and capacity are known. A node
     /// that is `up` without one is only used when no node with a status can serve.
     pub status_known: bool,
+    /// Whether the node's stream holds the alignment plan of its group: `Some(false)` while it
+    /// is `behind` or `ahead`. `None` when the request names no stream or the stream says
+    /// nothing about alignment.
+    pub aligned: Option<bool>,
 }
 
 /// Why a node is not a candidate.
@@ -409,6 +413,9 @@ pub enum Reason {
     Zone,
     /// Narrowed to the nodes whose archive covers the requested time.
     DvrRange,
+    /// Narrowed to the nodes whose stream holds the alignment plan of its group: the others
+    /// are `behind` or `ahead` and show a viewer another moment.
+    Unaligned,
     /// Every node was over the mark; this one was `up`.
     Overloaded,
     /// Every other node was over the mark or gone; this one was draining.
@@ -425,6 +432,7 @@ impl Reason {
             Self::Weighted => "weighted",
             Self::Zone => "zone",
             Self::DvrRange => "dvr_range",
+            Self::Unaligned => "unaligned",
             Self::Overloaded => "overloaded",
             Self::Draining => "draining",
             Self::NoCandidate => "no_candidate",
@@ -567,6 +575,15 @@ pub fn choose(
             reason = Reason::DvrRange;
         }
     }
+    // Viewers of an aligned channel go to the servers that hold the plan first; the others stay
+    // candidates (never excluded) and take the viewers when no aligned node has room.
+    let unaligned = |i: usize| cands[i].aligned == Some(false);
+    if pool.iter().any(|&i| unaligned(i)) && pool.iter().any(|&i| !unaligned(i)) {
+        pool.retain(|&i| !unaligned(i));
+        if reason == Reason::Weighted {
+            reason = Reason::Unaligned;
+        }
+    }
     if let Some(zone) = client_zone(settings, client) {
         let in_zone = |i: usize| cands[i].zone.as_deref() == Some(zone);
         if pool.iter().any(|&i| in_zone(i)) && pool.iter().any(|&i| !in_zone(i)) {
@@ -701,7 +718,7 @@ impl ClusterService {
                     .collect()
             })
             .unwrap_or_default();
-        let (own_status, own_entry, own_covers) = {
+        let (own_status, own_entry, own_aligned, own_covers) = {
             let local = self
                 .inner
                 .local
@@ -709,6 +726,7 @@ impl ClusterService {
                 .unwrap_or_else(PoisonError::into_inner);
             let entry =
                 stream.map(|s| local.catalogue.entry(s).is_some_and(|e| e.state != "error"));
+            let aligned = stream.and_then(|s| local.catalogue.entry(s)?.aligned);
             let covers = wants_range.map(|(s, (a, b))| {
                 let from = u64::try_from(a).unwrap_or(0);
                 let to = u64::try_from(b).unwrap_or(0).max(from.saturating_add(1));
@@ -721,7 +739,7 @@ impl ClusterService {
                 )
                 .is_empty()
             });
-            (std::sync::Arc::clone(&local.status), entry, covers)
+            (std::sync::Arc::clone(&local.status), entry, aligned, covers)
         };
         let draining = self.inner.placement.draining();
         self.with_view(|view| {
@@ -730,13 +748,13 @@ impl ClusterService {
                 .iter()
                 .map(|n| {
                     let is_self = n.id == self.inner.own_id;
-                    let (state, status, has_stream) = if is_self {
+                    let (state, status, has_stream, aligned) = if is_self {
                         let state = if draining {
                             NodeState::Draining
                         } else {
                             NodeState::Up
                         };
-                        (state, Some(&*own_status), own_entry)
+                        (state, Some(&*own_status), own_entry, own_aligned)
                     } else {
                         let peer = view.peer(&n.id);
                         (
@@ -746,6 +764,7 @@ impl ClusterService {
                                 peer.and_then(|p| p.catalogue_entry(s))
                                     .is_some_and(|e| e.state != "error")
                             }),
+                            stream.and_then(|s| peer?.catalogue_entry(s)?.aligned),
                         )
                     };
                     Candidate {
@@ -759,6 +778,7 @@ impl ClusterService {
                         sessions: status.and_then(|s| s.capacity.sessions.map(f64::from)),
                         is_self,
                         has_stream,
+                        aligned,
                         status_known: status.is_some(),
                         holds_range: if is_self {
                             own_covers
@@ -783,6 +803,36 @@ impl ClusterService {
     pub fn balancer_overview(&self) -> ClusterBalancer {
         let cluster = self.current();
         let cands = self.balancer_candidates(None, None, 0);
+        let unaligned: std::collections::HashMap<String, u32> = {
+            let own = {
+                let local = self
+                    .inner
+                    .local
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let n = local
+                    .catalogue
+                    .current()
+                    .streams
+                    .iter()
+                    .filter(|e| e.aligned == Some(false))
+                    .count();
+                u32::try_from(n).unwrap_or(u32::MAX)
+            };
+            self.with_view(|view| {
+                cands
+                    .iter()
+                    .map(|c| {
+                        let n = if c.is_self {
+                            own
+                        } else {
+                            view.peer(&c.id).map_or(0, |p| p.unaligned_streams())
+                        };
+                        (c.id.clone(), n)
+                    })
+                    .collect()
+            })
+        };
         let w = weights(&cands, &cluster.balancer);
         let eligible: Vec<usize> = (0..cands.len())
             .filter(|&i| cands[i].exclusion().is_none())
@@ -822,6 +872,7 @@ impl ClusterService {
                         (None, Some(1)) => "overloaded".to_owned(),
                         (None, _) => "draining".to_owned(),
                     },
+                    unaligned_streams: unaligned.get(&c.id).copied().unwrap_or(0),
                 }
             })
             .collect();
@@ -1207,6 +1258,7 @@ mod tests {
             has_stream: Some(true),
             holds_range: None,
             status_known: true,
+            aligned: None,
         }
     }
 
@@ -1404,6 +1456,80 @@ mod tests {
         cands[2].state = NodeState::Down;
         let c = choose(&cands, &settings, Some(east), "ch1").unwrap();
         assert_eq!(cands[c.index].zone.as_deref(), Some("west"));
+    }
+
+    #[test]
+    fn an_aligned_channel_goes_to_aligned_nodes_first() {
+        let settings = BalancerSettings::default();
+        let mut cands = vec![
+            node("a", 0.1),
+            node("b", 0.1),
+            node("c", 0.1),
+            node("d", 0.1),
+        ];
+        cands[0].aligned = Some(false); // behind
+        cands[1].aligned = Some(true);
+        cands[2].aligned = None; // no `align` information: not ranked down
+        cands[3].aligned = Some(false); // ahead
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..500 {
+            let c = choose(&cands, &settings, Some(client(i)), "ch1").unwrap();
+            assert_eq!(c.reason, Reason::Unaligned);
+            seen.insert(cands[c.index].id.clone());
+        }
+        let expected: std::collections::BTreeSet<String> =
+            ["b", "c"].iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(seen, expected, "only the aligned and the unknown share");
+    }
+
+    #[test]
+    fn unaligned_nodes_stay_candidates() {
+        let settings = BalancerSettings::default();
+        // Every node unaligned: nobody is ranked down, the plain weighted choice stands.
+        let mut cands = vec![node("a", 0.1), node("b", 0.1)];
+        cands[0].aligned = Some(false);
+        cands[1].aligned = Some(false);
+        let c = choose(&cands, &settings, Some(client(1)), "ch1").unwrap();
+        assert_eq!(c.reason, Reason::Weighted);
+        // The aligned node is over the mark: the unaligned one still serves.
+        let mut cands = vec![node("a", 0.1), node("b", 0.95)];
+        cands[0].aligned = Some(false);
+        cands[1].aligned = Some(true);
+        for i in 0..50 {
+            let c = choose(&cands, &settings, Some(client(i)), "ch1").unwrap();
+            assert_eq!(cands[c.index].id, "a");
+            assert_eq!(c.reason, Reason::Weighted);
+        }
+        // An unaligned node is no exclusion.
+        assert_eq!(cands[0].exclusion(), None);
+        // The aligned node is draining: the unaligned one with room serves first.
+        let mut cands = vec![node("a", 0.1), node("b", 0.1)];
+        cands[0].aligned = Some(false);
+        cands[1].aligned = Some(true);
+        cands[1].state = NodeState::Draining;
+        let c = choose(&cands, &settings, Some(client(3)), "ch1").unwrap();
+        assert_eq!(cands[c.index].id, "a");
+    }
+
+    #[test]
+    fn alignment_narrows_before_the_zone_and_keeps_the_archive_label() {
+        let settings: BalancerSettings = serde_json::from_value(serde_json::json!({
+            "zones": [{ "cidr": "10.0.0.0/16", "zone": "west" }]
+        }))
+        .unwrap();
+        let mut cands = vec![node("w", 0.1), node("e", 0.1)];
+        cands[0].zone = Some("west".to_owned());
+        cands[1].zone = Some("east".to_owned());
+        cands[0].aligned = Some(false);
+        let west: IpAddr = "10.0.4.4".parse().unwrap();
+        let c = choose(&cands, &settings, Some(west), "ch1").unwrap();
+        assert_eq!(cands[c.index].id, "e", "aligned beats the client's zone");
+        assert_eq!(c.reason, Reason::Unaligned);
+        // An archive range keeps its own label.
+        cands[1].holds_range = Some(true);
+        cands[0].holds_range = Some(false);
+        let c = choose(&cands, &settings, Some(west), "ch1").unwrap();
+        assert_eq!(c.reason, Reason::DvrRange);
     }
 
     #[test]

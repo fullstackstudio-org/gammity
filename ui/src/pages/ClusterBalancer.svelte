@@ -24,6 +24,7 @@
     weighted: 'By weight',
     zone: 'By zone',
     dvr_range: 'Holds the archive range',
+    unaligned: 'Aligned nodes first',
     overloaded: 'All full',
     draining: 'Only draining nodes',
     no_candidate: 'No node could serve',
@@ -50,7 +51,7 @@
               {#each lb.nodes as n (n.id)}
                 <tr data-node={n.id}>
                   <td class="first"><strong class="mono">{n.id}</strong>{#if n.is_self} <span class="tag">this node</span>{/if}{#if n.zone} <span class="tag zone" title="Zone (location)">{n.zone}</span>{/if}</td>
-                  <td data-label="Status"><span class:cl-bad={n.status === 'unavailable'} class:cl-warn={n.status === 'overloaded' || n.status === 'draining'}>{STATUS[n.status] ?? n.status}</span><span class="t-small"> · {NODE_STATE_TEXT[n.state]}</span></td>
+                  <td data-label="Status"><span class:cl-bad={n.status === 'unavailable'} class:cl-warn={n.status === 'overloaded' || n.status === 'draining'}>{STATUS[n.status] ?? n.status}</span><span class="t-small"> · {NODE_STATE_TEXT[n.state]}</span>{#if (n.unaligned_streams ?? 0) > 0} <span class="tag cl-warn" title="Aligned streams of this node that are behind or ahead of their group. Viewers of those streams go to aligned nodes first.">{n.unaligned_streams} not aligned</span>{/if}</td>
                   <td data-label="Load"><Meter fraction={Math.min(1, n.load)} text="{Math.round(n.load * 100)} %" label="Load of {n.id}" tone={n.load >= lb.max_load ? 'bad' : n.load >= lb.max_load - 0.15 ? 'warn' : 'ok'} width={90} /></td>
                   <td data-label="Weight"><Meter fraction={n.weight / maxWeight} text={n.weight.toFixed(2)} label="Weight of {n.id}" width={90} /></td>
                   <td class="r num" data-label="Share">{n.share > 0 ? `${Math.round(n.share * 100)} %` : '-'}</td>

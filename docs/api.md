@@ -1788,7 +1788,7 @@ range tables this node holds: `enabled`, `streams` (per stream `nodes`, this nod
 
 Any dashboard role. The balancer of this node (see [cluster.md](cluster.md#the-balancer)): `enabled` (the node has the
 `balancer` role), `max_load`, `nodes` (every node: `id`, `is_self`, `zone`, `state`, `load`, `weight`, `share`,
-`status`), `counters` (`node`, `reason`, `count`) and `decisions` (the last 32, newest first: `at_ms`, `family`,
+`status`, `unaligned_streams`: how many of its aligned streams are `behind` or `ahead`), `counters` (`node`, `reason`, `count`) and `decisions` (the last 32, newest first: `at_ms`, `family`,
 `stream`, `client_zone`, `node`, `reason`). `404` without a `cluster` section.
 
 #### Cluster alignment

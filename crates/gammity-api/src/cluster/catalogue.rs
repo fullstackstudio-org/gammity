@@ -26,7 +26,8 @@ fn state_name(state: StreamState) -> &'static str {
 /// The catalogue entries of `rows`; `link_generation` and `codecs` tell the descriptor
 /// generation and the codecs of a stream, `records` whether this node records it, `stage`
 /// the stage it runs as here (task 15.7: `ingest`, `transcode`, `dvr` or `deliver` for a
-/// placed stream, else `None`: `local`).
+/// placed stream, else `None`: `local`), `aligned` whether a stream holds its alignment plan
+/// (see [`aligned_flag`]).
 #[must_use]
 pub fn entries(
     rows: &[StreamRow],
@@ -34,6 +35,7 @@ pub fn entries(
     codecs: impl Fn(&str) -> Vec<String>,
     records: impl Fn(&str) -> bool,
     stage: impl Fn(&str) -> Option<String>,
+    aligned: impl Fn(&str) -> Option<bool>,
 ) -> Vec<CatalogueEntry> {
     rows.iter()
         .filter(|r| r.enabled)
@@ -48,8 +50,22 @@ pub fn entries(
             has_dvr: records(&r.id),
             link_generation: link_generation(&r.id),
             codecs: codecs(&r.id),
+            aligned: aligned(&r.id),
         })
         .collect()
+}
+
+/// The catalogue's `aligned` flag of an alignment state: `Some(false)` when the stream is `behind`
+/// or `ahead` (its viewers see another moment than those of the aligned servers),
+/// `Some(true)` when it is `aligned` or `converging`, `None` for every other state.
+#[must_use]
+pub fn aligned_flag(state: gammity_core::align::AlignState) -> Option<bool> {
+    use gammity_core::align::AlignState as S;
+    match state {
+        S::Aligned | S::Converging => Some(true),
+        S::Behind | S::Ahead => Some(false),
+        _ => None,
+    }
 }
 
 fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
@@ -64,6 +80,7 @@ fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
         e.has_dvr.hash(&mut h);
         e.link_generation.hash(&mut h);
         e.codecs.hash(&mut h);
+        e.aligned.hash(&mut h);
     }
     h.finish()
 }
@@ -138,6 +155,18 @@ mod tests {
     }
 
     #[test]
+    fn aligned_flag_follows_the_state() {
+        use gammity_core::align::AlignState as S;
+        assert_eq!(aligned_flag(S::Aligned), Some(true));
+        assert_eq!(aligned_flag(S::Converging), Some(true));
+        assert_eq!(aligned_flag(S::Behind), Some(false));
+        assert_eq!(aligned_flag(S::Ahead), Some(false));
+        assert_eq!(aligned_flag(S::NoPlan), None);
+        assert_eq!(aligned_flag(S::Alone), None);
+        assert_eq!(aligned_flag(S::Off), None);
+    }
+
+    #[test]
     fn the_generation_moves_only_on_relevant_changes() {
         let mut s = CatalogueState::default();
         assert_eq!(s.generation(), 0);
@@ -151,5 +180,8 @@ mod tests {
             "new stream"
         );
         assert_eq!(s.update(vec![entry("b", true, 5)]), 4, "removed stream");
+        let mut flagged = entry("b", true, 5);
+        flagged.aligned = Some(false);
+        assert_eq!(s.update(vec![flagged]), 5, "alignment flag");
     }
 }

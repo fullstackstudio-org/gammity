@@ -3701,6 +3701,13 @@
           "description": "`available`, `overloaded` (chosen only when no node has room), `draining` (last\nresort), or why it is excluded: `not_deliver`, `unavailable`, `no_stream`,\n`no_play_url`.",
           "type": "string"
         },
+        "unaligned_streams": {
+          "default": 0,
+          "description": "How many aligned streams of the node are `behind` or `ahead` of their group (the\nbalancer ranks the node after the aligned ones for those streams).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "weight": {
           "description": "Its weight (size times headroom below `max_load`); 0 for a node that cannot be chosen.",
           "format": "double",
@@ -3739,7 +3746,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "`weighted`, `zone`, `dvr_range`, `overloaded`, `draining` or `no_candidate`.",
+          "description": "`weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining` or `no_candidate`.",
           "type": "string"
         }
       },

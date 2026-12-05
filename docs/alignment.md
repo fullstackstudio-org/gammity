@@ -264,6 +264,25 @@ tab shows. The full description is in [api.md](api.md#cluster-alignment); the me
 (`gammity_stream_align_*`, `gammity_cluster_align_clock_bound_seconds`) are in
 [operations.md](operations.md#prometheus-metrics-get-metrics).
 
+## The balancer
+
+A viewer that is sent from one server to another by the cluster balancer ([cluster.md](cluster.md#the-balancer)) should
+not see another moment of the channel. Every server publishes in its stream catalogue whether each aligned stream
+holds its plan (`aligned` in the catalogue entry): `true` while the state is `aligned` or `converging`, `false` while
+it is `behind` or `ahead`, absent for every other state and for streams without `align`.
+
+For a request that names a stream, the balancer ranks the nodes whose stream is `behind` or `ahead` **after** the
+others: when at least one node that can serve holds the plan, the viewer goes to one of those, and the redirect is
+counted with the reason `unaligned`. A node that is not aligned is never excluded. If every node is unaligned, or
+the aligned nodes are all full (over `max_load`) or draining, the unaligned nodes serve as usual, so alignment never
+turns a viewer away. The load tiers come first: an aligned node over `max_load` ranks below an unaligned node with
+room. Alignment narrows the candidates before the client's zone does and the zone narrowing then works among the
+aligned nodes; an archive request keeps its reason `dvr_range`.
+
+In the dashboard the Balancer tab shows, per node, how many of its aligned streams are `behind` or `ahead`
+(`unaligned_streams` in `GET /api/v1/cluster/balancer`). The flag moves with the catalogue, so a change of state
+reaches the balancer within a poll of the catalogue (the cluster heartbeat).
+
 ## Limits of stage 1
 
 Stage 1 aligns channels that come from **the same source**: the servers must cut at the same keyframes with the same
@@ -279,8 +298,8 @@ timeline by a run of keyframes with the same PTS and the same digest of their pi
 - **The hot-standby pair** (`cluster.standby`) has no controller and no alignment yet.
 - **Failover between inputs** of one stream is a wait or a skip at the next keyframe, not seamless in content.
 - **HLS and DASH segments** are not interchangeable between servers; only the moment of the content is aligned.
-- **The balancer and the link** do not use alignment yet: a viewer that is moved between servers lands at the same
-  moment of the content, but nothing chooses the server by its alignment state.
+- **The link** does not use alignment yet: a viewer that is moved between servers lands at the same moment of the
+  content, but a link pull does not choose its source by alignment state. The [balancer](#the-balancer) does.
 - The memory of all aligned channels on a node is checked per stream and warned about; a node-wide budget comes later.
 
 ## Measured

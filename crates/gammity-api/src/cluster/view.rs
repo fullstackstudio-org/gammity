@@ -152,6 +152,18 @@ impl PeerView {
         self.catalogue.as_ref()?.streams.get(i)
     }
 
+    /// How many streams of the catalogue are `behind` or `ahead` of their alignment plan.
+    #[must_use]
+    pub fn unaligned_streams(&self) -> u32 {
+        let n = self.catalogue.as_ref().map_or(0, |c| {
+            c.streams
+                .iter()
+                .filter(|e| e.aligned == Some(false))
+                .count()
+        });
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
     fn set_state(&mut self, state: NodeState, now: Instant) {
         if self.state != state {
             self.state = state;

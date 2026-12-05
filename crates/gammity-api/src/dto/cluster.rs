@@ -452,6 +452,12 @@ pub struct CatalogueEntry {
     /// Codecs of the video and audio tracks (for stream pickers).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub codecs: Vec<String>,
+    /// Whether the stream holds the alignment plan of its group on that node: `false` while it
+    /// is `behind` or `ahead`, `true` while `aligned` or `converging`, absent for a stream
+    /// without `align` or in another state (`alone`, `no_plan`, ...). The balancer ranks a
+    /// node with `false` after the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aligned: Option<bool>,
 }
 
 /// The DVR range table of a node (`GET /cluster/v1/dvr/ranges`).
@@ -975,6 +981,10 @@ pub struct ClusterBalancerNode {
     /// resort), or why it is excluded: `not_deliver`, `unavailable`, `no_stream`,
     /// `no_play_url`.
     pub status: String,
+    /// How many aligned streams of the node are `behind` or `ahead` of their group (the
+    /// balancer ranks the node after the aligned ones for those streams).
+    #[serde(default)]
+    pub unaligned_streams: u32,
 }
 
 /// Redirects of one node for one reason.
@@ -982,7 +992,7 @@ pub struct ClusterBalancerNode {
 pub struct ClusterBalancerSample {
     /// The target node, or `none`.
     pub node: String,
-    /// `weighted`, `zone`, `dvr_range`, `overloaded`, `draining` or `no_candidate`.
+    /// `weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining` or `no_candidate`.
     pub reason: String,
     /// How many requests.
     pub count: u64,

@@ -1200,6 +1200,9 @@ export interface ClusterBalancerNode {
    * resort), or why it is excluded: `not_deliver`, `unavailable`, `no_stream`,
    * `no_play_url`. */
   status: string;
+  /** How many aligned streams of the node are `behind` or `ahead` of their group (the
+   * balancer ranks the node after the aligned ones for those streams). */
+  unaligned_streams?: number;
   /** Its weight (size times headroom below `max_load`); 0 for a node that cannot be chosen. */
   weight: number;
   /** The node's zone. */
@@ -1212,7 +1215,7 @@ export interface ClusterBalancerSample {
   count: number;
   /** The target node, or `none`. */
   node: string;
-  /** `weighted`, `zone`, `dvr_range`, `overloaded`, `draining` or `no_candidate`. */
+  /** `weighted`, `zone`, `dvr_range`, `unaligned`, `overloaded`, `draining` or `no_candidate`. */
   reason: string;
 }
 

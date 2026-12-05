@@ -896,6 +896,21 @@ impl ClusterService {
         }
         let stages = self.inner.placement.stages();
         let effective = api.config().effective();
+        // Whether each aligned stream here holds its plan, for the balancer of the others.
+        let aligned: std::collections::HashMap<String, bool> = self
+            .inner
+            .align
+            .local()
+            .map(|s| s.streams())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|l| {
+                Some((
+                    l.stream.clone(),
+                    catalogue::aligned_flag(l.status.facts.state)?,
+                ))
+            })
+            .collect();
         let entries = catalogue::entries(
             &rows,
             |id| api.link().generation_of(id),
@@ -908,6 +923,7 @@ impl ClusterService {
                     .is_some_and(|d| d.records())
             },
             |id| stages.get(id).cloned(),
+            |id| aligned.get(id).copied(),
         );
         let archives = local_archives(api, &config);
         let revision = api.config().revision();

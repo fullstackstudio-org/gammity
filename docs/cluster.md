@@ -1471,7 +1471,9 @@ redirect needs one), when no node has the `deliver` role, and when a zone names 
   A node that is `up` but has sent no status yet is only used when no node with a status can serve.
 - **Choice.** Among the candidates, an archive request (`/dvr/...` with a time in it) keeps the nodes whose DVR range
   table covers the time (the lookup of [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range)),
-  then the nodes of the client's zone are kept, and a weighted rendezvous hash picks one: each node scores
+  then the nodes whose stream is `behind` or `ahead` of its alignment plan are left out of the choice while another
+  node holds it ([alignment.md](alignment.md#the-balancer); they stay candidates), then the nodes of the client's zone
+  are kept, and a weighted rendezvous hash picks one: each node scores
   `-ln(h) / weight` for a hash `h` of the client address, the stream and the node id, and the lowest score wins. The
   weight is the node's size times its headroom below `max_load`; the size is the declared or detected outgoing
   bandwidth of the node when every candidate has one, else the viewer session capacity when every one has it, else
@@ -1483,9 +1485,10 @@ redirect needs one), when no node has the `deliver` role, and when a zone names 
 - **Cost.** Everything reads the in-memory cluster view: O(nodes) per request, no I/O.
 - **Observing.** `GET /api/v1/cluster/balancer` shows every node with its weight, share and status (`available`,
   `overloaded`, `draining`, or why it is left out: `not_deliver`, `unavailable`, `no_stream`, `no_play_url`), the counters
-  per target node and reason and the last 32 decisions (no client addresses and no paths). The counter
+  per target node and reason, how many aligned streams of each node are `behind` or `ahead` (`unaligned_streams`) and the
+  last 32 decisions (no client addresses and no paths). The counter
   `gammity_cluster_balancer_redirects_total{node,reason}` counts decisions (reasons `weighted`, `zone`, `dvr_range`,
-  `overloaded`, `draining`, `no_candidate`; node `none` when nothing could serve).
+  `unaligned`, `overloaded`, `draining`, `no_candidate`; node `none` when nothing could serve).
 ## Maintenance
 
 Putting a node in maintenance (the dashboard's **Maintenance** action, the drain flag in the API) moves everything
