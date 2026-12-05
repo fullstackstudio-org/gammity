@@ -92,7 +92,8 @@ pub use drm::{
     WidevineDrmProvider,
 };
 pub use dvr::{
-    DvrOnFull, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode, StreamDvr,
+    DvrOnFull, DvrProgrammeFiles, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode,
+    ProgrammeFileFormat, StreamDvr,
 };
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,

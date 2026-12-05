@@ -19,6 +19,7 @@
   import ArchiveAddresses from '../../lib/components/ArchiveAddresses.svelte';
   import ArchiveExport from '../../lib/components/ArchiveExport.svelte';
   import ArchivePlayer from '../../lib/components/ArchivePlayer.svelte';
+  import ArchiveProgrammes from '../../lib/components/ArchiveProgrammes.svelte';
   import ArchiveTimeline, { type TimelineProgramme } from '../../lib/components/ArchiveTimeline.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import DvrSync from '../../lib/components/DvrSync.svelte';
@@ -104,6 +105,8 @@
           recorded: p.recorded,
         }));
         guideData = new Map(body.programmes.map((p) => [`${p.start}`, p]));
+        guideRows = body.programmes;
+        guidePadding = { before: body.padding_s, after: body.padding_after_s };
         guide = 'ok';
         guideFailure = null;
       } catch (e) {
@@ -114,6 +117,12 @@
     return () => clearTimeout(guideTimer);
   });
   let guideData = new Map<string, DvrProgrammes['programmes'][number]>();
+  let guideRows = $state<DvrProgrammes['programmes']>([]);
+  let guidePadding = $state({ before: 0, after: 0 });
+  function playProgramme(p: DvrProgrammes['programmes'][number]) {
+    const row = programmes.find((t) => t.key === `${p.start}`);
+    if (row) onProgramme(row);
+  }
 
   // ---- playing ----
   let playlist = $state<string | null>(null);
@@ -325,6 +334,20 @@
           </p>
         {/if}
       </section>
+
+      {#if guide === 'ok'}
+        <section class="panel" aria-label="Programmes">
+          <ArchiveProgrammes
+            stream={id}
+            {base}
+            programmes={guideRows}
+            paddingS={guidePadding.before}
+            paddingAfterS={guidePadding.after}
+            activeKey={active}
+            onplay={playProgramme}
+          />
+        </section>
+      {/if}
 
       <div class="cols">
         <section class="panel" aria-label="Player">

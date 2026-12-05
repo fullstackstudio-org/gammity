@@ -1384,6 +1384,27 @@ export interface DvrPlacement {
   replicas?: number;
 }
 
+/** `streams[].dvr.programme_files`: one file per finished programme of the guide.
+ * 
+ * A programme is written once its end (with padding) is a minute in the past, from what the
+ * archive holds at that moment: a partly recorded programme gives a shorter file, a programme
+ * of which nothing is recorded gives none. Files are named
+ * `<dir>/<stream>/<YYYY-MM-DD>/<HHMMSS>-<title>.<ts|mp4>` (UTC start of the programme). */
+export interface DvrProgrammeFiles {
+  /** Directory of the files; a relative path is resolved against the directory of the config
+   * file. Default: `programmes` inside `settings.data_dir`. It must not lie inside the DVR
+   * directory (`settings.dvr.dir`). */
+  dir?: string | null;
+  /** Write programme files. Turning it off keeps the files already written until their
+   * retention removes them. */
+  enabled?: boolean;
+  /** Container of the files: `ts` (the recorded transport stream as it is) or `mp4` (H.264,
+   * HEVC and AAC only; an archive in other codecs gives no files). */
+  format?: ProgrammeFileFormat;
+  /** Keep the files this many hours; older files are deleted. */
+  retention_h?: number;
+}
+
 /** `settings.dvr`: where the archives live and the limits that apply to all of them. These
  * settings are read when gammity starts; a change shows up in `restart_required` and takes
  * effect after a restart. */
@@ -2649,8 +2670,9 @@ export type HookEndpoint = {
   timeout_ms?: number;
   type: "record_done";
   /** Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and
-   * `programme` (a finished per-programme file). Empty (default): `programme` when this
-   * build has per-programme files, else `extent`. */
+   * `programme` (a finished per-programme file, `streams[].dvr.programme_files`). Empty
+   * (default): `programme` for the streams that write programme files, `extent` for the
+   * others. */
   units?: RecordUnit[];
   /** `http://` or `https://` URL that receives the batches. Exactly one of `url` and
    * `exec`. Redirects are never followed. */
@@ -5445,6 +5467,9 @@ export interface Processing {
   timestamps?: Timestamps;
 }
 
+/** Container of a programme file. */
+export type ProgrammeFileFormat = "ts" | "mp4";
+
 /** TLS of the connection to a key server: an extra trust anchor and a client certificate
  * (mutual TLS). File paths (PEM). */
 export interface ProviderTls {
@@ -6479,6 +6504,9 @@ export interface StreamDvr {
    * disk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and
    * every segment carries its own IV in the playlist. */
   encryption?: HlsEncryption | null;
+  /** Seconds added after the end of a programme instead of `epg_padding_s`, for guides whose
+   * programmes tend to run late. Default: `epg_padding_s`. */
+  epg_padding_after_s?: number | null;
   /** Seconds added on both sides of a programme when the guide offers it for catch-up
    * (`GET /streams/{id}/dvr/programmes` and `programme-{unix}.m3u8`), so a programme that
    * starts a little early or runs a little late is still fully inside the range. Needs
@@ -6496,6 +6524,11 @@ export interface StreamDvr {
    * the stream (`streams[].play`, then `auth.play`). Changing it never restarts the
    * recorder. */
   play?: PlayPolicy | null;
+  /** Write a file per finished programme of the guide (`streams[].epg`) into a directory,
+   * cut from the archive with the padding of `epg_padding_s`. Every file that is written
+   * fires the `record.done` hook with unit `programme`. Off by default. See
+   * `docs/dvr-programmes.md`. */
+  programme_files?: DvrProgrammeFiles | null;
   /** Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,
    * oldest first. */
   retention_h?: number | null;

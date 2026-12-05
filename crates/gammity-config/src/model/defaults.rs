@@ -174,6 +174,7 @@ default_value!(image_video_bitrate_kbps: u32 = 300);
 default_value!(dvr_segment_s: u32 = 6);
 default_value!(dvr_min_free_gb: u32 = 5);
 default_value!(dvr_max_clip_h: u32 = 6);
+default_value!(programme_retention_h: u32 = 168);
 default_value!(dvr_max_event_h: u32 = 6);
 default_value!(dvr_max_exports: u32 = 4);
 

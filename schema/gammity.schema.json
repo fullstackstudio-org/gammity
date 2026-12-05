@@ -4519,6 +4519,37 @@
       ],
       "type": "object"
     },
+    "DvrProgrammeFiles": {
+      "additionalProperties": false,
+      "description": "`streams[].dvr.programme_files`: one file per finished programme of the guide.\n\nA programme is written once its end (with padding) is a minute in the past, from what the\narchive holds at that moment: a partly recorded programme gives a shorter file, a programme\nof which nothing is recorded gives none. Files are named\n`<dir>/<stream>/<YYYY-MM-DD>/<HHMMSS>-<title>.<ts|mp4>` (UTC start of the programme).",
+      "properties": {
+        "dir": {
+          "description": "Directory of the files; a relative path is resolved against the directory of the config\nfile. Default: `programmes` inside `settings.data_dir`. It must not lie inside the DVR\ndirectory (`settings.dvr.dir`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "Write programme files. Turning it off keeps the files already written until their\nretention removes them.",
+          "type": "boolean"
+        },
+        "format": {
+          "$ref": "#/$defs/ProgrammeFileFormat",
+          "description": "Container of the files: `ts` (the recorded transport stream as it is) or `mp4` (H.264,\nHEVC and AAC only; an archive in other codecs gives no files)."
+        },
+        "retention_h": {
+          "default": 168,
+          "description": "Keep the files this many hours; older files are deleted.",
+          "format": "uint32",
+          "maximum": 87600,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "DvrSettings": {
       "additionalProperties": false,
       "description": "`settings.dvr`: where the archives live and the limits that apply to all of them. These\nsettings are read when gammity starts; a change shows up in `restart_required` and takes\neffect after a restart.",
@@ -8485,7 +8516,7 @@
               "type": "string"
             },
             "units": {
-              "description": "Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and\n`programme` (a finished per-programme file). Empty (default): `programme` when this\nbuild has per-programme files, else `extent`.",
+              "description": "Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and\n`programme` (a finished per-programme file, `streams[].dvr.programme_files`). Empty\n(default): `programme` for the streams that write programme files, `extent` for the\nothers.",
               "items": {
                 "$ref": "#/$defs/RecordUnit"
               },
@@ -16291,6 +16322,21 @@
       },
       "type": "object"
     },
+    "ProgrammeFileFormat": {
+      "description": "Container of a programme file.",
+      "oneOf": [
+        {
+          "const": "ts",
+          "description": "MPEG-TS, the recorded stream as it is.",
+          "type": "string"
+        },
+        {
+          "const": "mp4",
+          "description": "MP4 (fragmented), remuxed from the archive.",
+          "type": "string"
+        }
+      ]
+    },
     "ProviderTls": {
       "additionalProperties": false,
       "description": "TLS of the connection to a key server: an extra trust anchor and a client certificate\n(mutual TLS). File paths (PEM).",
@@ -19233,6 +19279,16 @@
           ],
           "description": "Encrypt archived segments with AES-128 when they are served over HLS. The archive on\ndisk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and\nevery segment carries its own IV in the playlist."
         },
+        "epg_padding_after_s": {
+          "description": "Seconds added after the end of a programme instead of `epg_padding_s`, for guides whose\nprogrammes tend to run late. Default: `epg_padding_s`.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "epg_padding_s": {
           "description": "Seconds added on both sides of a programme when the guide offers it for catch-up\n(`GET /streams/{id}/dvr/programmes` and `programme-{unix}.m3u8`), so a programme that\nstarts a little early or runs a little late is still fully inside the range. Needs\n`streams[].epg`.",
           "format": "uint32",
@@ -19275,6 +19331,17 @@
             }
           ],
           "description": "Who may play the archive (catch-up and timeshift). Default: the normal precedence of\nthe stream (`streams[].play`, then `auth.play`). Changing it never restarts the\nrecorder."
+        },
+        "programme_files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrProgrammeFiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write a file per finished programme of the guide (`streams[].epg`) into a directory,\ncut from the archive with the padding of `epg_padding_s`. Every file that is written\nfires the `record.done` hook with unit `programme`. Off by default. See\n`docs/dvr-programmes.md`."
         },
         "retention_h": {
           "description": "Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,\noldest first.",

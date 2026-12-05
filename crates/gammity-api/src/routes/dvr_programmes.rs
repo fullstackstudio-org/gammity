@@ -12,7 +12,7 @@ use gammity_dvr::TimeRange;
 use super::dvr_urls::{now_s, parse_from};
 use crate::ApiState;
 use crate::dto::DvrProgrammes;
-use crate::dvr_programmes::{JoinOptions, MAX_PROGRAMMES, join};
+use crate::dvr_programmes::{JoinOptions, MAX_PROGRAMMES, Padding, join};
 use crate::router::{fail, ok};
 
 /// Default window: this long before `to`.
@@ -139,7 +139,7 @@ pub(crate) async fn get(
         ranges,
         &JoinOptions {
             dir: &dir,
-            padding_s: dvr.epg_padding_s,
+            padding: Padding::of(dvr),
             max_clip_h: dvr.max_clip_h,
             language: epg.language.as_deref(),
         },
@@ -151,6 +151,7 @@ pub(crate) async fn get(
             from,
             to,
             padding_s: dvr.epg_padding_s,
+            padding_after_s: dvr.padding_after_s(),
             programmes: rows,
         },
     )

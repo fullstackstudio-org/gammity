@@ -69,6 +69,17 @@ pub struct StreamDvr {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(range(max = 3600))]
     pub epg_padding_s: u32,
+    /// Seconds added after the end of a programme instead of `epg_padding_s`, for guides whose
+    /// programmes tend to run late. Default: `epg_padding_s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 3600))]
+    pub epg_padding_after_s: Option<u32>,
+    /// Write a file per finished programme of the guide (`streams[].epg`) into a directory,
+    /// cut from the archive with the padding of `epg_padding_s`. Every file that is written
+    /// fires the `record.done` hook with unit `programme`. Off by default. See
+    /// `docs/dvr-programmes.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programme_files: Option<DvrProgrammeFiles>,
     /// Encrypt archived segments with AES-128 when they are served over HLS. The archive on
     /// disk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and
     /// every segment carries its own IV in the playlist.
@@ -90,6 +101,72 @@ pub struct StreamDvr {
     /// Cannot be combined with `encryption` in `proxy` mode (use `mirror`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<DvrSync>,
+}
+
+/// `streams[].dvr.programme_files`: one file per finished programme of the guide.
+///
+/// A programme is written once its end (with padding) is a minute in the past, from what the
+/// archive holds at that moment: a partly recorded programme gives a shorter file, a programme
+/// of which nothing is recorded gives none. Files are named
+/// `<dir>/<stream>/<YYYY-MM-DD>/<HHMMSS>-<title>.<ts|mp4>` (UTC start of the programme).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvrProgrammeFiles {
+    /// Write programme files. Turning it off keeps the files already written until their
+    /// retention removes them.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Container of the files: `ts` (the recorded transport stream as it is) or `mp4` (H.264,
+    /// HEVC and AAC only; an archive in other codecs gives no files).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub format: ProgrammeFileFormat,
+    /// Directory of the files; a relative path is resolved against the directory of the config
+    /// file. Default: `programmes` inside `settings.data_dir`. It must not lie inside the DVR
+    /// directory (`settings.dvr.dir`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// Keep the files this many hours; older files are deleted.
+    #[serde(
+        default = "d::programme_retention_h::get",
+        skip_serializing_if = "d::programme_retention_h::is"
+    )]
+    #[schemars(transform = d::programme_retention_h::schema)]
+    #[schemars(range(min = 1, max = 87600))]
+    pub retention_h: u32,
+}
+
+impl Default for DvrProgrammeFiles {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            format: ProgrammeFileFormat::default(),
+            dir: None,
+            retention_h: d::programme_retention_h::get(),
+        }
+    }
+}
+
+/// Container of a programme file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgrammeFileFormat {
+    /// MPEG-TS, the recorded stream as it is.
+    #[default]
+    Ts,
+    /// MP4 (fragmented), remuxed from the archive.
+    Mp4,
+}
+
+impl ProgrammeFileFormat {
+    /// The file extension.
+    #[must_use]
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Ts => "ts",
+            Self::Mp4 => "mp4",
+        }
+    }
 }
 
 /// `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how.
@@ -218,6 +295,18 @@ impl StreamDvr {
     pub fn serves(&self) -> bool {
         self.enabled || self.proxies()
     }
+
+    /// Seconds added after a programme: `epg_padding_after_s`, else `epg_padding_s`.
+    #[must_use]
+    pub fn padding_after_s(&self) -> u32 {
+        self.epg_padding_after_s.unwrap_or(self.epg_padding_s)
+    }
+
+    /// The programme files, when they are switched on.
+    #[must_use]
+    pub fn programme_files(&self) -> Option<&DvrProgrammeFiles> {
+        self.programme_files.as_ref().filter(|p| p.enabled)
+    }
 }
 
 impl Default for StreamDvr {
@@ -231,6 +320,8 @@ impl Default for StreamDvr {
             max_clip_h: d::dvr_max_clip_h::get(),
             max_event_h: d::dvr_max_event_h::get(),
             epg_padding_s: 0,
+            epg_padding_after_s: None,
+            programme_files: None,
             encryption: None,
             allow_clear: false,
             sync: None,

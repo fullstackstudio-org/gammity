@@ -51,6 +51,24 @@
   const globalOnFull = $derived(global.on_full === 'pause' ? 'pause the recording' : 'delete the oldest recordings');
   const unbounded = $derived(recording && !hasValue(dvr?.retention_h) && !hasValue(dvr?.max_size_gb) && globalMaxSize === null);
   const guideOn = $derived(!!s.draft?.epg);
+
+  // ---- programme files ----
+  const filesProps = $derived<Record<string, Node>>(model && dvrProps.programme_files ? (model.shape(dvrProps.programme_files).node.properties ?? {}) : {});
+  const files = $derived(dvr?.programme_files as Record<string, unknown> | undefined);
+  const filesOn = $derived(!!files && files.enabled !== false);
+  /** On starts a section with the defaults (TS, a week); off keeps a stored section but switches it off. */
+  function setFiles(on: boolean) {
+    if (!s.loaded || !s.editable || !dvr || on === filesOn) return;
+    if (on) {
+      if (files) s.draft.dvr.programme_files.enabled = undefined;
+      else s.draft.dvr.programme_files = {};
+    } else if ((st.cfg?.dvr as Record<string, unknown> | undefined)?.programme_files) {
+      s.draft.dvr.programme_files.enabled = false;
+    } else {
+      s.draft.dvr.programme_files = undefined;
+    }
+  }
+  const filesSet = (keys: string[]) => keys.filter((k) => hasValue(files?.[k])).length;
 </script>
 
 <SettingsBoundary {s}>
@@ -106,8 +124,8 @@
         <FormSection
           title="Catch-up"
           intro="How far back viewers may go and how long a stretch they may play or export in one go. Applies from the next request; the recorder keeps running."
-          moreChanged={setCount(['epg_padding_s', 'play'])}
-          moreProblems={problems('dvr.epg_padding_s', 'dvr.play')}
+          moreChanged={setCount(['epg_padding_s', 'epg_padding_after_s', 'play'])}
+          moreProblems={problems('dvr.epg_padding_s', 'dvr.epg_padding_after_s', 'dvr.play')}
           moreKey="dvr-catchup"
         >
           <div class="fs-grid">
@@ -120,10 +138,48 @@
                 <Field node={dvrProps.epg_padding_s} bind:value={s.draft.dvr.epg_padding_s} path="dvr.epg_padding_s" />
                 {#if !guideOn}<p class="help">Needs the programme guide of this stream (Settings, Guide).</p>{/if}
               </div>
+              {#if dvrProps.epg_padding_after_s}
+                <div><Field node={dvrProps.epg_padding_after_s} bind:value={s.draft.dvr.epg_padding_after_s} path="dvr.epg_padding_after_s" /></div>
+              {/if}
               <div class="fs-wide"><Field node={dvrProps.play} bind:value={s.draft.dvr.play} path="dvr.play" /></div>
             </div>
           {/snippet}
         </FormSection>
+
+        {#if dvrProps.programme_files}
+          <FormSection
+            title="Programme files"
+            intro="Writes every finished programme of the guide to a file of its own, cut from the archive with the padding set under Catch-up. Each new file is announced to the record.done hooks."
+            moreChanged={filesSet(['dir', 'retention_h'])}
+            moreProblems={problems('dvr.programme_files.dir', 'dvr.programme_files.retention_h')}
+            moreKey="dvr-programme-files"
+          >
+            <div class="fs-grid" data-setting="programme_files">
+              <div class="fs-wide">
+                <Toggle
+                  checked={filesOn}
+                  disabled={!s.editable}
+                  onchange={setFiles}
+                  label="Write a file per programme"
+                  help={guideOn ? undefined : 'Needs the programme guide of this stream (Settings, Guide).'}
+                />
+              </div>
+              {#if filesOn && filesProps.format}
+                <div><Field node={filesProps.format} bind:value={s.draft.dvr.programme_files.format} path="dvr.programme_files.format" /></div>
+              {/if}
+            </div>
+            {#snippet more()}
+              {#if files}
+                <div class="fs-grid">
+                  <div><Field node={filesProps.retention_h} bind:value={s.draft.dvr.programme_files.retention_h} path="dvr.programme_files.retention_h" /></div>
+                  <div class="fs-wide"><Field node={filesProps.dir} bind:value={s.draft.dvr.programme_files.dir} path="dvr.programme_files.dir" /></div>
+                </div>
+              {:else}
+                <p class="help">Turn on the programme files first.</p>
+              {/if}
+            {/snippet}
+          </FormSection>
+        {/if}
 
         <FormSection
           title="Protection"

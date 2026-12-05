@@ -9,13 +9,14 @@
 //!   from several sources (the local archive, a remote one over the gammity link): the caller
 //!   concatenates them and [`merge_ranges`] makes them one sorted list.
 //! - [`catchup_range`] is the range a programme is played over: the programme with
-//!   `streams[].dvr.epg_padding_s` on both sides, cut to `max_clip_h`.
+//!   `streams[].dvr.epg_padding_s` before and `epg_padding_after_s` (default the same) after
+//!   it, cut to `max_clip_h`.
 
 use gammity_config::model::Stream;
 use gammity_dvr::TimeRange;
 use gammity_epg::{ChannelSnapshot, EpgStore, LangText, Programme};
 
-use crate::dto::{DvrCoverage, DvrProgramme};
+use crate::dto::{DvrCoverage, DvrGap, DvrProgramme};
 
 /// Most programmes one answer lists.
 pub(crate) const MAX_PROGRAMMES: usize = 5000;
@@ -55,6 +56,37 @@ pub(crate) fn covered_ms(ranges: &[TimeRange], start_ms: i64, end_ms: i64) -> i6
         .sum()
 }
 
+/// The parts of `[start_ms, end_ms)` that `ranges` (merged and sorted) do not cover, in whole
+/// seconds (rounded outward); gaps shorter than [`FULL_TOLERANCE_MS`] are left out.
+pub(crate) fn gaps(ranges: &[TimeRange], start_ms: i64, end_ms: i64) -> Vec<DvrGap> {
+    let mut out = Vec::new();
+    let mut at = start_ms;
+    let mut push = |from_ms: i64, to_ms: i64| {
+        if to_ms - from_ms > FULL_TOLERANCE_MS {
+            out.push(DvrGap {
+                from: from_ms.div_euclid(1000),
+                to: (to_ms + 999).div_euclid(1000),
+            });
+        }
+    };
+    for r in ranges {
+        if r.end_ms <= at {
+            continue;
+        }
+        if r.start_ms >= end_ms {
+            break;
+        }
+        if r.start_ms > at {
+            push(at, r.start_ms);
+        }
+        at = r.end_ms;
+    }
+    if at < end_ms {
+        push(at, end_ms);
+    }
+    out
+}
+
 /// How much of a programme of `len_ms` is covered.
 fn coverage(covered_ms: i64, len_ms: i64) -> DvrCoverage {
     if covered_ms <= 0 {
@@ -75,12 +107,31 @@ pub(crate) struct CatchupRange {
     pub duration_s: i64,
 }
 
-/// The programme with `padding_s` on both sides; a programme (with padding) longer than
+/// Seconds added before and after a programme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Padding {
+    /// Before the start.
+    pub before_s: u32,
+    /// After the end.
+    pub after_s: u32,
+}
+
+impl Padding {
+    /// The padding of `streams[].dvr`.
+    pub(crate) fn of(dvr: &gammity_config::model::StreamDvr) -> Self {
+        Self {
+            before_s: dvr.epg_padding_s,
+            after_s: dvr.padding_after_s(),
+        }
+    }
+}
+
+/// The programme with `padding` around it; a programme (with padding) longer than
 /// `max_clip_h` hours is cut at that length, since the play routes refuse longer ranges.
-pub(crate) fn catchup_range(p: &Programme, padding_s: u32, max_clip_h: u32) -> CatchupRange {
-    let pad = i64::from(padding_s);
-    let from_s = p.start - pad;
-    let duration_s = (p.stop - p.start + 2 * pad).clamp(1, i64::from(max_clip_h) * 3600);
+pub(crate) fn catchup_range(p: &Programme, padding: Padding, max_clip_h: u32) -> CatchupRange {
+    let from_s = p.start - i64::from(padding.before_s);
+    let duration_s = (p.stop - p.start + i64::from(padding.before_s) + i64::from(padding.after_s))
+        .clamp(1, i64::from(max_clip_h) * 3600);
     CatchupRange { from_s, duration_s }
 }
 
@@ -94,8 +145,13 @@ pub(crate) fn clip_file(range: CatchupRange) -> String {
     format!("archive-{}-{}.ts", range.from_s, range.duration_s)
 }
 
+/// `archive-{from}-{duration}.mp4` of `range`.
+pub(crate) fn mp4_file(range: CatchupRange) -> String {
+    format!("archive-{}-{}.mp4", range.from_s, range.duration_s)
+}
+
 /// The first text in `language` when there is one, else the first text.
-fn pick(texts: &[LangText], language: Option<&str>) -> Option<String> {
+pub(crate) fn pick(texts: &[LangText], language: Option<&str>) -> Option<String> {
     language
         .and_then(|l| texts.iter().find(|t| t.lang.as_deref() == Some(l)))
         .or_else(|| texts.first())
@@ -107,8 +163,8 @@ fn pick(texts: &[LangText], language: Option<&str>) -> Option<String> {
 pub(crate) struct JoinOptions<'a> {
     /// URL directory of the archive (`/dvr/{stream}/`).
     pub dir: &'a str,
-    /// `streams[].dvr.epg_padding_s`.
-    pub padding_s: u32,
+    /// `streams[].dvr.epg_padding_s` and `epg_padding_after_s`.
+    pub padding: Padding,
     /// `streams[].dvr.max_clip_h`.
     pub max_clip_h: u32,
     /// `streams[].epg.language`.
@@ -130,7 +186,7 @@ pub(crate) fn join(
             let len_ms = (p.stop - p.start) * 1000;
             let covered = covered_ms(&ranges, p.start * 1000, p.stop * 1000);
             let recorded = coverage(covered, len_ms);
-            let range = catchup_range(p, opts.padding_s, opts.max_clip_h);
+            let range = catchup_range(p, opts.padding, opts.max_clip_h);
             let playable = recorded != DvrCoverage::Nothing;
             DvrProgramme {
                 start: p.start,
@@ -143,6 +199,12 @@ pub(crate) fn join(
                 recorded_s: u32::try_from(covered / 1000).unwrap_or(u32::MAX),
                 url: playable.then(|| format!("{}{}", opts.dir, vod_file(range))),
                 clip_url: playable.then(|| format!("{}{}", opts.dir, clip_file(range))),
+                mp4_url: playable.then(|| format!("{}{}", opts.dir, mp4_file(range))),
+                gaps: if playable {
+                    gaps(&ranges, p.start * 1000, p.stop * 1000)
+                } else {
+                    Vec::new()
+                },
             }
         })
         .collect()
@@ -193,7 +255,10 @@ mod tests {
     fn opts(padding_s: u32) -> JoinOptions<'static> {
         JoinOptions {
             dir: "/dvr/news/",
-            padding_s,
+            padding: Padding {
+                before_s: padding_s,
+                after_s: padding_s,
+            },
             max_clip_h: 6,
             language: Some("nl"),
         }
@@ -250,6 +315,69 @@ mod tests {
         );
         assert_eq!(rows[0].recorded, DvrCoverage::Partial);
         assert_eq!(rows[0].recorded_s, 400);
+        assert_eq!(
+            rows[0].gaps,
+            [DvrGap {
+                from: T + 200,
+                to: T + 400
+            }]
+        );
+    }
+
+    #[test]
+    fn gaps_cover_the_start_the_middle_and_the_end() {
+        let ranges = merge_ranges(vec![range(T + 100, T + 200), range(T + 300, T + 400)]);
+        assert_eq!(
+            gaps(&ranges, T * 1000, (T + 600) * 1000),
+            [
+                DvrGap {
+                    from: T,
+                    to: T + 100
+                },
+                DvrGap {
+                    from: T + 200,
+                    to: T + 300
+                },
+                DvrGap {
+                    from: T + 400,
+                    to: T + 600
+                },
+            ]
+        );
+        // Fully covered, or missing less than the tolerance: no gaps.
+        assert!(gaps(&ranges, (T + 100) * 1000, (T + 200) * 1000).is_empty());
+        let nearly = [TimeRange {
+            start_ms: T * 1000 + 500,
+            end_ms: (T + 600) * 1000,
+        }];
+        assert!(gaps(&nearly, T * 1000, (T + 600) * 1000).is_empty());
+    }
+
+    #[test]
+    fn padding_after_can_differ_from_padding_before() {
+        let p = programme(T, T + 600, "p");
+        let r = catchup_range(
+            &p,
+            Padding {
+                before_s: 60,
+                after_s: 300,
+            },
+            6,
+        );
+        assert_eq!((r.from_s, r.duration_s), (T - 60, 960));
+        let mut dvr = gammity_config::model::StreamDvr {
+            epg_padding_s: 30,
+            ..Default::default()
+        };
+        assert_eq!(Padding::of(&dvr).after_s, 30);
+        dvr.epg_padding_after_s = Some(120);
+        assert_eq!(
+            Padding::of(&dvr),
+            Padding {
+                before_s: 30,
+                after_s: 120
+            }
+        );
     }
 
     #[test]
@@ -270,7 +398,14 @@ mod tests {
     #[test]
     fn a_long_programme_is_cut_at_max_clip() {
         let p = programme(T, T + 8 * 3600, "marathon");
-        let r = catchup_range(&p, 60, 6);
+        let r = catchup_range(
+            &p,
+            Padding {
+                before_s: 60,
+                after_s: 60,
+            },
+            6,
+        );
         assert_eq!(r.from_s, T - 60);
         assert_eq!(r.duration_s, 6 * 3600);
     }
@@ -327,6 +462,13 @@ mod tests {
         assert!(matches!(
             crate::play::dvr_parse_file(&clip_file(r)),
             Some(crate::play::DvrFile::Export { .. })
+        ));
+        assert!(matches!(
+            crate::play::dvr_parse_file(&mp4_file(r)),
+            Some(crate::play::DvrFile::Mp4 {
+                faststart: false,
+                ..
+            })
         ));
     }
 }

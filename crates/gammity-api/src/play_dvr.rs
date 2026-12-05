@@ -192,13 +192,13 @@ pub enum DvrFile {
         /// Length in seconds.
         duration_s: i64,
     },
-    /// `programme-{unix}.m3u8` (`ts: false`) and `programme-{unix}.ts` (`ts: true`): redirects
+    /// `programme-{unix}.m3u8`, `programme-{unix}.ts` and `programme-{unix}.mp4`: redirects
     /// to the programme on air at `unix`.
     Programme {
         /// A moment inside the programme, Unix seconds.
         at_s: i64,
-        /// The download form (`archive-...ts`) instead of the playlist.
-        ts: bool,
+        /// The playlist, or one of the downloads.
+        form: ProgrammeForm,
     },
     /// `recording_status.json` below `/dvr/{stream}/`: the state and the recorded ranges.
     Status,
@@ -254,6 +254,17 @@ pub enum DvrFile {
         /// A progressive file (`moov` first).
         faststart: bool,
     },
+}
+
+/// What a programme redirect points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgrammeForm {
+    /// The VOD playlist (`index-...m3u8`).
+    Playlist,
+    /// The TS download (`archive-...ts`).
+    Ts,
+    /// The MP4 download (`archive-...mp4`).
+    Mp4,
 }
 
 /// The time window of a playlist or manifest.
@@ -434,7 +445,7 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
         if let Some(at) = name.strip_prefix("programme-") {
             return Some(DvrFile::Programme {
                 at_s: unix_s(at)?,
-                ts: true,
+                form: ProgrammeForm::Ts,
             });
         }
         let (from, duration) = name.strip_prefix("archive-")?.split_once('-')?;
@@ -468,6 +479,12 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
         return parse_window(name).map(DvrFile::Dash);
     }
     if let Some(name) = file.strip_suffix(".mp4") {
+        if let Some(at) = name.strip_prefix("programme-") {
+            return Some(DvrFile::Programme {
+                at_s: unix_s(at)?,
+                form: ProgrammeForm::Mp4,
+            });
+        }
         let (name, faststart) = match name.strip_suffix(".faststart") {
             Some(n) => (n, true),
             None => (name, false),
@@ -486,7 +503,7 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
     if let Some(at) = name.strip_prefix("programme-") {
         return Some(DvrFile::Programme {
             at_s: unix_s(at)?,
-            ts: false,
+            form: ProgrammeForm::Playlist,
         });
     }
     parse_window(name).map(Window::ts_file)
@@ -1277,7 +1294,7 @@ async fn serve_file(
     // A programme redirect plays nothing itself: it is admitted for the protocol of the file it
     // points to, as a probe, and the redirect target is admitted again when it is fetched.
     let programme = match file {
-        DvrFile::Programme { at_s, ts } => Some((at_s, ts)),
+        DvrFile::Programme { at_s, form } => Some((at_s, form)),
         _ => None,
     };
     let client = match mode {
@@ -1289,8 +1306,8 @@ async fn serve_file(
             &stream_id,
             &OutputId::new(DVR_OUTPUT),
             match programme {
-                Some((_, true)) => AccessProtocol::HttpTs,
-                Some((_, false)) => AccessProtocol::Hls,
+                Some((_, ProgrammeForm::Ts | ProgrammeForm::Mp4)) => AccessProtocol::HttpTs,
+                Some((_, ProgrammeForm::Playlist)) => AccessProtocol::Hls,
                 None => file.access_protocol(),
             },
             (is_ts && head) || programme.is_some(),
@@ -1373,7 +1390,7 @@ async fn serve_file(
             plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
         });
     }
-    if let Some((at_s, ts)) = programme {
+    if let Some((at_s, form)) = programme {
         // The ranges of the local archive and, for a stream that relays from link upstreams,
         // those of the upstreams.
         let ranges = match &reader {
@@ -1401,7 +1418,7 @@ async fn serve_file(
                         }
                     }));
                 }
-                programme_redirect(state, stream, stream_dvr, ranges, at_s, ts, uri)
+                programme_redirect(state, stream, stream_dvr, ranges, at_s, form, uri)
             }
             Err(e) => {
                 tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
@@ -1569,7 +1586,7 @@ fn programme_redirect(
     stream_dvr: &StreamDvr,
     ranges: Vec<gammity_dvr::TimeRange>,
     at_s: i64,
-    ts: bool,
+    form: ProgrammeForm,
     uri: &Uri,
 ) -> Response {
     let Some(snapshot) = state
@@ -1589,12 +1606,15 @@ fn programme_redirect(
             "nothing recorded for this programme\n",
         );
     }
-    let range =
-        dvr_programmes::catchup_range(&programme, stream_dvr.epg_padding_s, stream_dvr.max_clip_h);
-    let file = if ts {
-        dvr_programmes::clip_file(range)
-    } else {
-        dvr_programmes::vod_file(range)
+    let range = dvr_programmes::catchup_range(
+        &programme,
+        dvr_programmes::Padding::of(stream_dvr),
+        stream_dvr.max_clip_h,
+    );
+    let file = match form {
+        ProgrammeForm::Ts => dvr_programmes::clip_file(range),
+        ProgrammeForm::Mp4 => dvr_programmes::mp4_file(range),
+        ProgrammeForm::Playlist => dvr_programmes::vod_file(range),
     };
     // The directory the request came in at (`/dvr/{stream}/` or the Flussonic `/{stream}/`).
     let path = uri.path();
@@ -2097,14 +2117,21 @@ mod tests {
             parse_file("programme-1796040000.m3u8"),
             Some(DvrFile::Programme {
                 at_s: 1_796_040_000,
-                ts: false
+                form: ProgrammeForm::Playlist
             })
         );
         assert_eq!(
             parse_file("programme-1796040000.ts"),
             Some(DvrFile::Programme {
                 at_s: 1_796_040_000,
-                ts: true
+                form: ProgrammeForm::Ts
+            })
+        );
+        assert_eq!(
+            parse_file("programme-1796040000.mp4"),
+            Some(DvrFile::Programme {
+                at_s: 1_796_040_000,
+                form: ProgrammeForm::Mp4
             })
         );
         // Not a stream: the redirect opens no session.
@@ -2119,7 +2146,7 @@ mod tests {
             "programme-17960400001.ts",
             "programme-1796040000-60.m3u8",
             "programme-12x.ts",
-            "programme-1796040000.mp4",
+            "programme-1796040000.faststart.mp4",
         ] {
             assert_eq!(parse_file(bad), None, "{bad}");
         }

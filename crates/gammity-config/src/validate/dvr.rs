@@ -27,7 +27,72 @@ fn state_dir_of(dir: &str, data_dir: Option<&str>) -> Option<&'static str> {
     })
 }
 
+/// `settings.dvr.dir` as written, or its default (`dvr` in the data directory).
+fn dvr_dir_of(c: &Config) -> String {
+    c.settings
+        .dvr
+        .dir
+        .clone()
+        .unwrap_or_else(|| format!("{}/dvr", c.settings.data_dir.as_deref().unwrap_or("data")))
+}
+
+/// Whether `dir` lies inside `parent` (lexically; an empty `parent` is never matched).
+fn inside(dir: &str, parent: &str) -> bool {
+    let parent = components(parent);
+    let dir = components(dir);
+    !parent.is_empty() && dir.len() >= parent.len() && dir[..parent.len()] == parent[..]
+}
+
 impl Validator {
+    /// `streams[].dvr.programme_files`: needs a guide, a sane directory and retention.
+    fn programme_files(&mut self, c: &Config, base: &str, stream: &Stream, dvr: &StreamDvr) {
+        let Some(p) = &dvr.programme_files else {
+            return;
+        };
+        let at = format!("{base}.programme_files");
+        self.range(
+            &format!("{at}.retention_h"),
+            p.retention_h.into(),
+            1,
+            87_600,
+        );
+        if let Some(dir) = &p.dir {
+            if dir.is_empty() || dir.chars().any(char::is_control) {
+                self.error(
+                    &format!("{at}.dir"),
+                    "must be a path without control characters",
+                );
+            } else if let Some(name) = state_dir_of(dir, c.settings.data_dir.as_deref()) {
+                self.error(
+                    &format!("{at}.dir"),
+                    format!("must not lie inside the {name}/ directory of the data directory"),
+                );
+            } else if inside(dir, &dvr_dir_of(c)) {
+                self.error(
+                    &format!("{at}.dir"),
+                    "must not lie inside the DVR directory (settings.dvr.dir): the archive \
+                     janitor owns everything there",
+                );
+            }
+        }
+        if !p.enabled {
+            return;
+        }
+        if stream.epg.is_none() {
+            self.error(
+                &at,
+                "needs the programme guide of the stream (streams[].epg): programmes are cut \
+                 at the times of the guide",
+            );
+        }
+        if !dvr.serves() {
+            self.warn(
+                &at,
+                "the stream keeps no archive, so no programme files can be written",
+            );
+        }
+    }
+
     /// The output id `dvr` belongs to the recorder of the stream.
     fn reserved_output_id(&mut self, stream_index: usize, stream: &Stream) {
         for (j, output) in stream.outputs.iter().enumerate() {
@@ -102,6 +167,10 @@ impl Validator {
                 0,
                 3600,
             );
+            if let Some(n) = dvr.epg_padding_after_s {
+                self.range(&format!("{base}.epg_padding_after_s"), n.into(), 0, 3600);
+            }
+            self.programme_files(c, &base, stream, dvr);
             if let Some(play) = &dvr.play {
                 self.play_policy(&format!("{base}.play"), play);
             }

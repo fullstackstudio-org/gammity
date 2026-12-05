@@ -2456,6 +2456,14 @@ export interface DvrDeleted {
   extents: number;
 }
 
+/** A part of a programme that is not recorded. */
+export interface DvrGap {
+  /** Start, Unix seconds. */
+  from: number;
+  /** End, Unix seconds. */
+  to: number;
+}
+
 /** Answer of `GET /dvr`. */
 export interface DvrOverview {
   /** Every archive on disk, configured or not. */
@@ -2483,6 +2491,11 @@ export interface DvrProgramme {
   clip_url?: string | null;
   /** Description. */
   description?: string | null;
+  /** The parts of the programme (without padding) that are not recorded, when some of it is. */
+  gaps?: DvrGap[];
+  /** MP4 download of the same range (`archive-{from}-{duration}.mp4`; H.264, HEVC and AAC
+   * only); absent when nothing is recorded. */
+  mp4_url?: string | null;
   /** How much of the programme (without padding) is recorded. */
   recorded: DvrCoverage;
   /** Seconds of the programme that are recorded. */
@@ -2495,7 +2508,7 @@ export interface DvrProgramme {
   sub_title?: string | null;
   /** Title (in `streams[].epg.language` when the guide has it, else the first one). */
   title?: string | null;
-  /** VOD playlist of the programme with `epg_padding_s` on both sides
+  /** VOD playlist of the programme with the padding of `streams[].dvr` around it
    * (`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded. */
   url?: string | null;
 }
@@ -2504,7 +2517,10 @@ export interface DvrProgramme {
 export interface DvrProgrammes {
   /** Start of the asked window, Unix seconds. */
   from: number;
-  /** Seconds added on both sides of a programme in `url` and `clip_url`
+  /** Seconds added after a programme (`streams[].dvr.epg_padding_after_s`, default
+   * `padding_s`). */
+  padding_after_s: number;
+  /** Seconds added before a programme in `url`, `clip_url` and `mp4_url`
    * (`streams[].dvr.epg_padding_s`). */
   padding_s: number;
   /** The programmes that overlap the window, in start order (at most 5000). */

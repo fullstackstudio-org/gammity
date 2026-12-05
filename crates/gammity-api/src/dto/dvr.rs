@@ -339,7 +339,7 @@ pub struct DvrProgramme {
     pub recorded: DvrCoverage,
     /// Seconds of the programme that are recorded.
     pub recorded_s: u32,
-    /// VOD playlist of the programme with `epg_padding_s` on both sides
+    /// VOD playlist of the programme with the padding of `streams[].dvr` around it
     /// (`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -347,6 +347,22 @@ pub struct DvrProgramme {
     /// is recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip_url: Option<String>,
+    /// MP4 download of the same range (`archive-{from}-{duration}.mp4`; H.264, HEVC and AAC
+    /// only); absent when nothing is recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mp4_url: Option<String>,
+    /// The parts of the programme (without padding) that are not recorded, when some of it is.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub gaps: Vec<DvrGap>,
+}
+
+/// A part of a programme that is not recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DvrGap {
+    /// Start, Unix seconds.
+    pub from: i64,
+    /// End, Unix seconds.
+    pub to: i64,
 }
 
 /// Answer of `GET /streams/{id}/dvr/programmes`.
@@ -358,9 +374,12 @@ pub struct DvrProgrammes {
     pub from: i64,
     /// End of the asked window, Unix seconds.
     pub to: i64,
-    /// Seconds added on both sides of a programme in `url` and `clip_url`
+    /// Seconds added before a programme in `url`, `clip_url` and `mp4_url`
     /// (`streams[].dvr.epg_padding_s`).
     pub padding_s: u32,
+    /// Seconds added after a programme (`streams[].dvr.epg_padding_after_s`, default
+    /// `padding_s`).
+    pub padding_after_s: u32,
     /// The programmes that overlap the window, in start order (at most 5000).
     pub programmes: Vec<DvrProgramme>,
 }

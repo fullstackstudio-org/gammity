@@ -43,6 +43,11 @@ const EXEMPT: &[(&str, &str)] = &[
     ("Exporter.port", "depends on the TLS mode (587, 465 or 25)"),
     ("Link.id", "the cluster id, else a generated instance id"),
     ("Stream.tvg_id", "the EPG channel id, else the stream id"),
+    (
+        "DvrProgrammeFiles.dir",
+        "a directory inside settings.data_dir",
+    ),
+    ("StreamDvr.epg_padding_after_s", "follows `epg_padding_s`"),
     ("StreamQuality.audio", "follows `settings.quality.audio`"),
     (
         "StreamQuality.enabled",

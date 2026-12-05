@@ -1101,8 +1101,9 @@ pub struct RecordDoneHook {
     #[schemars(skip)]
     pub max_concurrency: Option<u32>,
     /// Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and
-    /// `programme` (a finished per-programme file). Empty (default): `programme` when this
-    /// build has per-programme files, else `extent`.
+    /// `programme` (a finished per-programme file, `streams[].dvr.programme_files`). Empty
+    /// (default): `programme` for the streams that write programme files, `extent` for the
+    /// others.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub units: Vec<RecordUnit>,
     /// Only the recordings of these streams: stream ids or `tag:<tag>`. Empty (default):

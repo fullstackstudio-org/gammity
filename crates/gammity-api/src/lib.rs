@@ -21,6 +21,7 @@ pub mod cors;
 pub mod doctor;
 pub mod dto;
 pub mod dvr;
+pub mod dvr_programme_files;
 mod dvr_programmes;
 mod epg_http;
 pub mod geoip;

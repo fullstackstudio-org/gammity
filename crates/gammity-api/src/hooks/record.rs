@@ -7,8 +7,9 @@
 //! `units` filters match, with [`NotifySender::try_send`]: queued on disk by the notify engine,
 //! delivered in order, at least once.
 //!
-//! Only extents are announced for now. `programme` is accepted in `units` (the config format is
-//! final) but nothing produces such events until the release that has per-programme files.
+//! Finished per-programme files (`streams[].dvr.programme_files`) are announced with unit
+//! `programme` by the programme writer ([`crate::dvr_programme_files`]) through
+//! [`deliver_programme`].
 
 use std::sync::Arc;
 
@@ -24,12 +25,22 @@ use crate::session_stats::record::rfc3339_ms;
 /// Notifications that can wait for this task before the DVR starts dropping them.
 const CHANNEL: usize = 1024;
 
-/// The units an endpoint wants: its `units`, or by default the units this build produces.
-fn wanted_units(e: &RecordDoneHook) -> Vec<RecordUnit> {
+/// Whether an endpoint wants `unit` of `stream`: its `units`, or by default `programme` for a
+/// stream that writes programme files and `extent` for any other.
+fn wants(e: &RecordDoneHook, cfg: &Config, stream: &str, unit: RecordUnit) -> bool {
     if e.units.is_empty() {
-        vec![RecordUnit::Extent]
+        let programmes = cfg
+            .stream(stream)
+            .and_then(|s| s.dvr.as_ref())
+            .and_then(|d| d.programme_files())
+            .is_some();
+        unit == if programmes {
+            RecordUnit::Programme
+        } else {
+            RecordUnit::Extent
+        }
     } else {
-        e.units.clone()
+        e.units.contains(&unit)
     }
 }
 
@@ -60,26 +71,49 @@ pub(crate) fn extent_event(sealed: &SealedExtent) -> Value {
     })
 }
 
-/// Queues the event of `sealed` for every endpoint that wants it; returns how many it reached.
-fn deliver(registry: &NotifyRegistry, cfg: &Config, sealed: &SealedExtent) -> usize {
+/// Queues the event `make` builds for every endpoint that wants `unit` of `stream`; returns
+/// how many it reached.
+fn deliver_unit(
+    registry: &NotifyRegistry,
+    cfg: &Config,
+    stream: &str,
+    unit: RecordUnit,
+    make: impl FnOnce() -> Value,
+) -> usize {
+    let mut make = Some(make);
     let mut event = None;
     let mut queued = 0;
     for def in &cfg.hooks.endpoints {
         let HookEndpoint::RecordDone(e) = def else {
             continue;
         };
-        if !e.enabled
-            || !wanted_units(e).contains(&RecordUnit::Extent)
-            || !stream_matches(&e.streams, cfg, &sealed.archive)
-        {
+        if !e.enabled || !wants(e, cfg, stream, unit) || !stream_matches(&e.streams, cfg, stream) {
             continue;
         }
-        let event = event.get_or_insert_with(|| extent_event(sealed));
+        let event = event.get_or_insert_with(|| make.take().map_or(Value::Null, |f| f()));
         if registry.sender(&e.id).try_send(event.clone()) {
             queued += 1;
         }
     }
     queued
+}
+
+/// Queues the event of `sealed` for every endpoint that wants it; returns how many it reached.
+fn deliver(registry: &NotifyRegistry, cfg: &Config, sealed: &SealedExtent) -> usize {
+    deliver_unit(registry, cfg, &sealed.archive, RecordUnit::Extent, || {
+        extent_event(sealed)
+    })
+}
+
+/// Queues `event` (a `record.done` event with unit `programme`, built by the programme writer)
+/// for every endpoint that wants the programmes of `stream`; returns how many it reached.
+pub(crate) fn deliver_programme(
+    registry: &NotifyRegistry,
+    cfg: &Config,
+    stream: &str,
+    event: Value,
+) -> usize {
+    deliver_unit(registry, cfg, stream, RecordUnit::Programme, || event)
 }
 
 /// Starts the delivery of `record.done` events to the `record_done` endpoints of the running
@@ -136,12 +170,44 @@ mod tests {
         assert_eq!(e["to"], "2025-12-03T18:10:00.000Z");
     }
 
+    fn config() -> Config {
+        serde_json::from_value(json!({
+            "version": 1,
+            "epg": { "sources": [{ "id": "g", "type": "xmltv", "path": "/x.xml" }] },
+            "streams": [
+                { "id": "plain", "dvr": { "retention_h": 1 },
+                  "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] },
+                { "id": "files", "dvr": { "retention_h": 1, "programme_files": {} },
+                  "epg": { "source": "g", "channel": "c" },
+                  "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5001 }] },
+                { "id": "off", "dvr": { "retention_h": 1, "programme_files": { "enabled": false } },
+                  "epg": { "source": "g", "channel": "c" },
+                  "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5002 }] }
+            ]
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn the_default_units_are_the_ones_this_build_produces() {
+    fn the_default_unit_is_the_programme_where_programme_files_are_written() {
+        let cfg = config();
         let hook: RecordDoneHook = serde_json::from_value(json!({
             "id": "r", "url": "http://127.0.0.1:1/x"
         }))
         .unwrap();
-        assert_eq!(wanted_units(&hook), vec![RecordUnit::Extent]);
+        assert!(wants(&hook, &cfg, "plain", RecordUnit::Extent));
+        assert!(!wants(&hook, &cfg, "plain", RecordUnit::Programme));
+        assert!(wants(&hook, &cfg, "files", RecordUnit::Programme));
+        assert!(!wants(&hook, &cfg, "files", RecordUnit::Extent));
+        assert!(wants(&hook, &cfg, "off", RecordUnit::Extent));
+        // Explicit units are taken as they are.
+        let both: RecordDoneHook = serde_json::from_value(json!({
+            "id": "r", "url": "http://127.0.0.1:1/x", "units": ["extent", "programme"]
+        }))
+        .unwrap();
+        for stream in ["plain", "files"] {
+            assert!(wants(&both, &cfg, stream, RecordUnit::Extent));
+            assert!(wants(&both, &cfg, stream, RecordUnit::Programme));
+        }
     }
 }

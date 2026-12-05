@@ -38,11 +38,13 @@ it. Catch-up is single bit rate.
 | `play` | none | Access policy of the archive (same fields as `streams[].play`). Default: the normal precedence, `streams[].play`, then `auth.play`. See [access](#access). |
 | `max_clip_h` | `6` | Longest range of a catch-up playlist and of a clip export, 1 to 168 hours. |
 | `max_event_h` | `6` | How far back a growing (`index-{from}-now`) playlist or a `timeshift_abs-{from}.ts` stream may start, 1 to 168 hours. |
-| `epg_padding_s` | `0` | Seconds added on both sides of a programme when the guide offers it for catch-up (`GET /streams/{id}/dvr/programmes`, `programme-{unix}.m3u8`), 0 to 3600. Needs `streams[].epg`. See [catch-up by programme](#catch-up-by-programme). |
+| `epg_padding_s` | `0` | Seconds added before a programme (and after it, unless `epg_padding_after_s` is set) when the guide offers it for catch-up (`GET /streams/{id}/dvr/programmes`, `programme-{unix}.m3u8`) and in programme files, 0 to 3600. Needs `streams[].epg`. See [catch-up by programme](#catch-up-by-programme). |
+| `epg_padding_after_s` | `epg_padding_s` | Seconds added after a programme, 0 to 3600. See [DVR programmes](dvr-programmes.md#padding). |
+| `programme_files` | none | Write a file per finished programme of the guide into a directory, with its own retention, and fire `record.done` with unit `programme` for each. See [DVR programmes](dvr-programmes.md#programme-files). |
 | `encryption` | none | `{ "method": "aes-128", "rotate_s": 3600 }`: archived segments are encrypted with AES-128 when they are served over HLS (the archive on disk stays clear). See [encryption](#encryption). |
 | `allow_clear` | `false` | For a stream with a `dash` or `hls` output that has `drm`: also serve the clear forms of the archive (HLS with TS segments without `encryption`, timeshift and clip TS, the MP4 export, and their relays). Without it they answer 403 `drm_protected`. See [DRM and the archive](#drm-and-the-archive). |
 
-Changing `play`, `max_clip_h`, `max_event_h`, `epg_padding_s` or `encryption` never restarts the recorder; they apply to the next
+Changing `play`, `max_clip_h`, `max_event_h`, `epg_padding_s`, `epg_padding_after_s`, `programme_files` or `encryption` never restarts the recorder; they apply to the next
 request. While a stream records, `retention_h` or `max_size_gb` must be set, unless `settings.dvr.max_size_gb` bounds all
 archives (validation refuses an archive without any limit). The output id `dvr` is reserved for the recorder: no other
 output of the stream may use it. A stream with `on_demand` records only while it runs (a warning says so).
@@ -446,7 +448,8 @@ default: the last `duration_s` of the recording), `duration_s` (default 3600) an
 ### Catch-up by programme
 
 A stream with both `dvr` and `epg` (a guide channel, see [epg.md](epg.md)) can be replayed by programme. Nothing is
-stored with the archive: the guide and the recorded ranges are joined when asked.
+stored with the archive: the guide and the recorded ranges are joined when asked. Exporting a programme as TS or MP4
+and writing a file per programme are described in [DVR programmes](dvr-programmes.md).
 
 `GET /api/v1/streams/{id}/dvr/programmes?from=&to=` (any dashboard role) lists the programmes of the channel that
 overlap the window (`from` and `to` in Unix seconds or RFC 3339; default: the 24 hours until now; at most 14 days; at
@@ -457,7 +460,8 @@ most 5000 programmes). Every row has `start`, `stop`, `title`, `sub_title`, `des
 |---|---|
 | `recorded` | `full` (at most a second of the programme missing), `partial` (it started before the recording, ended after it, still runs, or the recording has a gap) or `none`. |
 | `recorded_s` | Seconds of the programme that are recorded. |
-| `url`, `clip_url` | The VOD playlist (`/dvr/{id}/index-{from}-{duration}.m3u8`) and the clip download (`archive-{from}-{duration}.ts`) of the programme with `epg_padding_s` seconds on both sides, cut to `max_clip_h`. Absent when `recorded` is `none`. |
+| `url`, `clip_url`, `mp4_url` | The VOD playlist (`/dvr/{id}/index-{from}-{duration}.m3u8`), the clip download (`archive-{from}-{duration}.ts`) and the MP4 download (`archive-{from}-{duration}.mp4`) of the programme with `epg_padding_s` seconds before and `epg_padding_after_s` after it, cut to `max_clip_h`. Absent when `recorded` is `none`. |
+| `gaps` | The parts of the programme that are not recorded (`from`, `to` in Unix seconds), when it is partly recorded. |
 
 The guide is read from the EPG store as it is. To make past programmes available, a stream that uses a guide channel
 makes its source keep the programmes that have already ended for as long as the archive reaches back: the retention of
@@ -473,11 +477,11 @@ The padding only widens the URLs; `recorded` is judged on the programme itself. 
 source that has not delivered the channel yet) give an empty list. A stream without `dvr` is a 404 `dvr_not_found`,
 one without `epg` a 404 `epg_not_found`.
 
-`programme-{unix}.m3u8` (and `.ts`) below `/dvr/{stream}/` (or the Flussonic alias) answers a `302` to the playlist
-(or the clip download) of the programme on air at `unix`, with the padding and the query string of the request, so a
+`programme-{unix}.m3u8` (and `.ts`, `.mp4`) below `/dvr/{stream}/` (or the Flussonic alias) answers a `302` to the
+playlist (or the TS or MP4 download) of the programme on air at `unix`, with the padding and the query string of the request, so a
 token survives the redirect. It is a `404` without a guide, without a programme at that time, or when none of the
 programme is recorded. The redirect is admitted like the file it points to (output id `dvr`, protocol `hls`, or
-`http_ts` for the `.ts` form) and opens no session; the target is admitted again when it is fetched.
+`http_ts` for the `.ts` and `.mp4` forms) and opens no session; the target is admitted again when it is fetched.
 
 The M3U playlist (`/playlist.m3u8`, see [operations.md](operations.md#m3u-playlists)) adds `catchup="default"`,
 `catchup-days` and `catchup-source` to the entries of streams with a `dvr` section, which is what IPTV players use to
@@ -580,8 +584,8 @@ reaches (`Archive from ...`), or muted *Archive disabled* for a stream without D
 **DVR tab.** Every stream has a *DVR* tab (between Transcoding and Outputs); the old `/archive` address opens it. It has
 two parts. On top the recording settings as form sections: *Recording* (on or off, the segment length under More
 options), *Archive depth* (`retention_h`, `max_size_gb`), *Storage* (the server's folder and disk limits, read-only
-here, with a link to Settings, Storage & DVR), *Catch-up* (`max_event_h`, `max_clip_h`; `epg_padding_s` and `play`
-under More options), *Protection* (`encryption`; `allow_clear` under More options) and *Replication* (`sync`). Below
+here, with a link to Settings, Storage & DVR), *Catch-up* (`max_event_h`, `max_clip_h`; `epg_padding_s`, `epg_padding_after_s` and `play`
+under More options), *Programme files* (see [DVR programmes](dvr-programmes.md#in-the-dashboard)), *Protection* (`encryption`; `allow_clear` under More options) and *Replication* (`sync`). Below
 them the archive. Everyone who can see the stream can use it; operators get the address builder and administrators the
 trimming.
 

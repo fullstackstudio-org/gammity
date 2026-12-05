@@ -7676,6 +7676,26 @@
       ],
       "type": "object"
     },
+    "DvrGap": {
+      "description": "A part of a programme that is not recorded.",
+      "properties": {
+        "from": {
+          "description": "Start, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "to": {
+          "description": "End, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "DvrOverview": {
       "description": "Answer of `GET /dvr`.",
       "properties": {
@@ -7756,6 +7776,20 @@
             "null"
           ]
         },
+        "gaps": {
+          "description": "The parts of the programme (without padding) that are not recorded, when some of it is.",
+          "items": {
+            "$ref": "#/$defs/DvrGap"
+          },
+          "type": "array"
+        },
+        "mp4_url": {
+          "description": "MP4 download of the same range (`archive-{from}-{duration}.mp4`; H.264, HEVC and AAC\nonly); absent when nothing is recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "recorded": {
           "$ref": "#/$defs/DvrCoverage",
           "description": "How much of the programme (without padding) is recorded."
@@ -7791,7 +7825,7 @@
           ]
         },
         "url": {
-          "description": "VOD playlist of the programme with `epg_padding_s` on both sides\n(`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded.",
+          "description": "VOD playlist of the programme with the padding of `streams[].dvr` around it\n(`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded.",
           "type": [
             "string",
             "null"
@@ -7814,8 +7848,14 @@
           "format": "int64",
           "type": "integer"
         },
+        "padding_after_s": {
+          "description": "Seconds added after a programme (`streams[].dvr.epg_padding_after_s`, default\n`padding_s`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "padding_s": {
-          "description": "Seconds added on both sides of a programme in `url` and `clip_url`\n(`streams[].dvr.epg_padding_s`).",
+          "description": "Seconds added before a programme in `url`, `clip_url` and `mp4_url`\n(`streams[].dvr.epg_padding_s`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -7842,6 +7882,7 @@
         "from",
         "to",
         "padding_s",
+        "padding_after_s",
         "programmes"
       ],
       "type": "object"
