@@ -47,7 +47,7 @@
   }
 
   const clocks = $derived(clockBounds(sets));
-  const clusterNodes = $derived((live.cluster?.overview?.nodes ?? []).map((n) => n.id));
+  const clusterNodes = $derived(live.cluster?.overview?.nodes ?? []);
   const left = $derived(unsupportedServers(sets, clusterNodes));
   const tighten = $derived(tightenSelection(selection));
 
@@ -195,7 +195,7 @@
 
     {#if left.length > 0}
       <p class="cl-note" role="note" data-align="unsupported">
-        {left.join(', ')} {left.length === 1 ? 'takes' : 'take'} part in none of these channels. A server that runs an older version than this one does not know alignment yet and is left out until it is updated.
+        {left.join(', ')} {left.length === 1 ? 'does' : 'do'} not support alignment: {left.length === 1 ? 'it runs' : 'they run'} an older version than this one and {left.length === 1 ? 'is' : 'are'} left out until updated.
       </p>
     {/if}
   </div>

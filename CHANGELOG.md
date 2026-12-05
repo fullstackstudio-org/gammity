@@ -45,6 +45,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- **"Servers without alignment" no longer lists capable servers that run no aligned channel.** Each node now says in its cluster status whether it supports alignment (`align`); the cluster alignment page lists only nodes that report no support (older versions send no flag) or members reported `unsupported`, and nothing for a node whose status is not known yet.
 - **The open files limit is raised at start.** `gammity run` raises the soft `RLIMIT_NOFILE` to the hard limit (capped at `fs.nr_open` on Linux and `OPEN_MAX` on macOS) and logs the old and new value, so a manual run from a shell with a soft limit of 1024 no longer hits `EMFILE` with many SRT callers. A failed raise is logged as a warning.
 - **A cluster node that starts before its witnesses have answered is no longer "Isolated".** Its standby reason is now `waiting_for_witness` ("Waiting for the witness"); `isolated` is kept for a node whose witnesses were probed and did not answer. The role stays passive.
 - Cluster alignment: the first target of a channel no longer leaves out the slowest server. When the servers started with their inputs already running (or the slowest one was briefly slow to answer the controller), the first plan could be made from the two faster servers alone, and the slowest stayed `behind` until a later move of the target. The first plan now waits until every server it has heard from is matched (at most `max_s` plus 10 seconds), so all of them are in it.

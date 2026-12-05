@@ -217,6 +217,7 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         // Filled in when the status is sent (the key ring lives in the cluster service).
         key_epoch: 0,
         key_env: false,
+        align: true,
     }
 }
 
@@ -302,6 +303,7 @@ mod tests {
         assert_eq!(s.load.streams, 2);
         assert_eq!(s.load.streams_onair, 1);
         assert_eq!(s.catalogue_gen, 3);
+        assert!(s.align, "this build advertises alignment support");
         let stamped = stamp(s, 99, 7);
         assert_eq!((stamped.now_ms, stamped.uptime_s), (99, 7));
     }
@@ -363,5 +365,22 @@ mod tests {
             transcode: None,
         });
         assert!(fits(&capacity_of(&s.capacity), &load, &demand(1e9)));
+    }
+}
+
+#[cfg(test)]
+mod align_flag_tests {
+    use crate::dto::NodeStatus;
+
+    #[test]
+    fn align_flag_defaults_to_false_for_older_nodes_and_is_omitted_when_false() {
+        // An older node sends no `align` key: it counts as not supporting alignment.
+        let mut json = serde_json::to_value(NodeStatus::default()).unwrap();
+        assert!(json.get("align").is_none());
+        let back: NodeStatus = serde_json::from_value(json.clone()).unwrap();
+        assert!(!back.align);
+        json["align"] = serde_json::json!(true);
+        let back: NodeStatus = serde_json::from_value(json).unwrap();
+        assert!(back.align);
     }
 }

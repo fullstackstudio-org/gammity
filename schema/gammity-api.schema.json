@@ -16471,6 +16471,10 @@
     "NodeStatus": {
       "description": "The status document of a node (`GET /cluster/v1/status`), polled by every other node once\na second. Small by design: the catalogue and the DVR ranges are fetched separately and\nonly when their generation changed.",
       "properties": {
+        "align": {
+          "description": "The node speaks stream alignment (`/cluster/v1/align`). Absent (so `false`) on nodes of\nan older version, which is how a peer tells \"no alignment\" from \"alignment, but no\naligned streams here\".",
+          "type": "boolean"
+        },
         "assignments": {
           "anyOf": [
             {

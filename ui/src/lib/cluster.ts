@@ -432,21 +432,18 @@ export function clockBounds(sets: AlignSetView[]): ClockBound[] {
 }
 
 /**
- * Servers of the cluster that take part in no set while sets exist: they run none of the aligned
- * channels or, being an older version, do not know alignment yet (the decider leaves such a server
- * out). A member reported `unsupported` counts too.
+ * Servers of the cluster that do not support alignment: a node whose status says so (an older
+ * version sends no `align` flag) or a set member reported `unsupported`. A capable node that
+ * merely runs no aligned channel is not listed, and neither is a node whose status is not known
+ * yet (never reached): its support is unknown, not absent. Nothing is listed while no set exists.
  */
-export function unsupportedServers(sets: AlignSetView[], clusterNodes: string[]): string[] {
+export function unsupportedServers(sets: AlignSetView[], clusterNodes: { id: string; status?: { align?: boolean } | null }[]): string[] {
   if (sets.length === 0) return [];
-  const inSets = new Set<string>();
   const flagged = new Set<string>();
   for (const s of sets) {
-    for (const m of s.members) {
-      inSets.add(m.node);
-      if (m.state === 'unsupported') flagged.add(m.node);
-    }
+    for (const m of s.members) if (m.state === 'unsupported') flagged.add(m.node);
   }
-  for (const n of clusterNodes) if (!inSets.has(n)) flagged.add(n);
+  for (const n of clusterNodes) if (n.status && !n.status.align) flagged.add(n.id);
   return [...flagged].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 }
 

@@ -120,6 +120,11 @@ pub struct NodeStatus {
     /// is not rotated automatically.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub key_env: bool,
+    /// The node speaks stream alignment (`/cluster/v1/align`). Absent (so `false`) on nodes of
+    /// an older version, which is how a peer tells "no alignment" from "alignment, but no
+    /// aligned streams here".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub align: bool,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]

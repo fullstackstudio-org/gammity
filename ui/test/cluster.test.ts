@@ -2,7 +2,7 @@
 // switch rules, replication lag and the sync words.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bandwidthPair, capacityPlaceholder, encodingText, gpuLines, groupHint, lagTone, lagWord, loadBars, maintenanceConfirm, maintenanceProgress, nodeUiBase, skewWord, streamHrefOn, switchPlan, syncWord, toneOf, witnessText } from '../src/lib/cluster.ts';
+import { bandwidthPair, capacityPlaceholder, encodingText, gpuLines, groupHint, lagTone, lagWord, loadBars, maintenanceConfirm, maintenanceProgress, nodeUiBase, skewWord, streamHrefOn, switchPlan, syncWord, toneOf, unsupportedServers, witnessText } from '../src/lib/cluster.ts';
 
 const status = (extra: object = {}) => ({
   load: { cpu_percent: 42, mbps_out: 800, sessions: 90 },
@@ -152,10 +152,15 @@ test('clock bounds: the highest per server, marked above 100 ms', async () => {
   assert.deepEqual(c.map((x) => [x.node, x.boundMs, x.high]), [['n2', 140, true], ['n3', 8, false], ['n1', 3, false]]);
 });
 
-test('servers left out: members reported unsupported and cluster nodes in no set', async () => {
-  const { unsupportedServers } = await import('../src/lib/cluster.ts');
-  assert.deepEqual(unsupportedServers(sets, ['n1', 'n2', 'n3', 'n4']), ['n4']);
-  assert.deepEqual(unsupportedServers([], ['n4']), []);
+test('servers left out: members reported unsupported, and nodes that report no alignment support', () => {
+  const nodes = [
+    { id: 'n1', status: { align: true } },
+    { id: 'n2', status: { align: true } },
+    { id: 'n3', status: { align: true } },
+    { id: 'n4', status: {} },
+  ];
+  assert.deepEqual(unsupportedServers(sets, nodes), ['n4']);
+  assert.deepEqual(unsupportedServers([], nodes), []);
 });
 
 test('tighten for a selection names the channels that skip picture', async () => {
@@ -177,4 +182,19 @@ test('encoding of a GPU ladder: on the CPU, partly, on a GPU, moved to a GPU', (
   assert.equal(encodingText(job({ encoding: 'gpu' }) as never), 'On a GPU');
   assert.equal(encodingText(job({ encoding: 'gpu', cause: 'gpu_upgrade' }) as never), 'Moved to GPU on n2');
   assert.equal(encodingText(job({ state: 'moving', cause: 'gpu_upgrade' }) as never), 'Moving to GPU on n2');
+});
+
+test('servers without alignment: only nodes that really lack support, not idle capable ones', () => {
+  const sets = [{ members: [{ node: 'a', state: 'aligned' }] }] as never;
+  const nodes = [
+    { id: 'a', status: { align: true } },
+    { id: 'idle', status: { align: true } }, // capable, runs no aligned channel
+    { id: 'old', status: {} }, // older version: no flag
+    { id: 'unknown', status: null }, // never reached: unknown, not unsupported
+    { id: 'gone' },
+  ];
+  assert.deepEqual(unsupportedServers(sets, nodes), ['old']);
+  assert.deepEqual(unsupportedServers([], nodes), [], 'nothing while no set exists');
+  const flagged = [{ members: [{ node: 'x', state: 'unsupported' }] }] as never;
+  assert.deepEqual(unsupportedServers(flagged, [{ id: 'x', status: null }]), ['x'], 'a member reported unsupported counts');
 });

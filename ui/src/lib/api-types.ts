@@ -5277,6 +5277,10 @@ export type NodeState = "up" | "suspect" | "down" | "draining" | "incompatible" 
  * a second. Small by design: the catalogue and the DVR ranges are fetched separately and
  * only when their generation changed. */
 export interface NodeStatus {
+  /** The node speaks stream alignment (`/cluster/v1/align`). Absent (so `false`) on nodes of
+   * an older version, which is how a peer tells "no alignment" from "alignment, but no
+   * aligned streams here". */
+  align?: boolean;
   /** The assignment table the node's `jobs` were read from, from the same
    * snapshot. */
   assignments?: AssignmentsRef | null;
