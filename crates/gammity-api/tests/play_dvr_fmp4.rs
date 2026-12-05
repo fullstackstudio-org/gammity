@@ -644,13 +644,18 @@ async fn growing_manifests_are_dynamic_and_keep_their_periods() {
     );
 
     // A sliding window: five segments, the first period named by the start of its run.
-    let delay = (now_ms() - f.live[18]) / 1000;
+    // The window follows the clock, so it moves on between the requests below (by seconds on
+    // a loaded machine). It ends in segment 13 at first: segments 9 to 13, one period of the
+    // run that starts at segment 8 (after the hole). Until it reaches segment 18 (segments
+    // 14 to 20 have another decoder configuration, a period of their own), its first period
+    // is still that run's, named by segment 8: about four seconds of slack.
+    let delay = (now_ms() - f.live[13]) / 1000;
     let path = format!("/dvr/live/timeshift_rel-{delay}.mpd");
     let a = get(f.addr, &path).await.text();
     let media = attrs(&a, "media");
     assert_eq!(media.len(), 2 * 5, "{a}");
     let ids = attrs(&a, "id");
-    assert!(ids.contains(&format!("p{}", f.live[14])), "{ids:?}");
+    assert!(ids.contains(&format!("p{}", f.live[8])), "{ids:?}");
     assert!(a.contains(&format!(
         "availabilityStartTime=\"{}",
         start_of_epoch_plus(delay)
@@ -670,7 +675,7 @@ async fn growing_manifests_are_dynamic_and_keep_their_periods() {
     let vt = v.text();
     assert!(!vt.contains("ENDLIST"));
     assert!(
-        vt.contains(&format!("#EXT-X-MAP:URI=\"init-{}.mp4\"", f.live[14])),
+        vt.contains(&format!("#EXT-X-MAP:URI=\"init-{}.mp4\"", f.live[8])),
         "{vt}"
     );
 }

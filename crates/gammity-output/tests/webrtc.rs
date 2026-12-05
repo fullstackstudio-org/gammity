@@ -270,36 +270,67 @@ async fn a_keyframe_request_pauses_the_video_until_the_next_idr_picture() {
     let feed = env.feed(FIXTURE, FIXTURE_KBPS);
     env.running().await;
     let (target, _) = env.registry.lookup("/webrtc/news/whep").unwrap();
-    let (mut client, offer) = WhepClient::new(true, true).await.unwrap();
-    let answer = env
-        .registry
-        .offer(&target, Env::offer(offer))
-        .await
-        .unwrap();
-    client.accept(&answer.sdp).unwrap();
-    let viewed = client
-        .watch(Duration::from_secs(4), Some(Duration::from_millis(300)))
-        .await;
-    let pli = viewed.pli_at.expect("a PLI was sent");
-    // What was already on the way may still arrive; after that, the first picture is a
-    // keyframe, within about a GOP.
-    let after: Vec<_> = viewed
-        .frames
-        .iter()
-        .filter(|f| f.video && f.arrived > pli + Duration::from_millis(30))
-        .collect();
-    assert!(!after.is_empty());
-    assert!(after[0].keyframe, "the video resumed at a keyframe");
-    assert!(after[0].arrived - pli < Duration::from_millis(1300));
-    assert!(wait_until(WAIT, || env.stats.keyframe_requests.get() >= 1).await);
-    // Audio went on meanwhile.
-    assert!(
-        viewed
-            .frames
+    // When the server handles the PLI is not when the viewer sent it: on a loaded machine
+    // pictures written before the request was handled arrive well after it. So the check
+    // reads what the server sent, on the RTP timeline: up to the request every picture
+    // follows the one before (3600 ticks a picture); from it on, pictures are dropped until
+    // the next IDR picture, so the first picture after the PLI that does not follow its
+    // predecessor is that keyframe. A request handled just as an IDR picture went out leaves
+    // no gap to see; the viewer then asks again (a new session), a few times at most.
+    let mut paused = false;
+    for attempt in 1..=4 {
+        let (mut client, offer) = WhepClient::new(true, true).await.unwrap();
+        let answer = env
+            .registry
+            .offer(&target, Env::offer(offer))
+            .await
+            .unwrap();
+        client.accept(&answer.sdp).unwrap();
+        let viewed = client
+            .watch(Duration::from_secs(4), Some(Duration::from_millis(300)))
+            .await;
+        let pli = viewed.pli_at.expect("a PLI was sent");
+        assert!(wait_until(WAIT, || env.stats.keyframe_requests.get() >= attempt).await);
+        let video: Vec<_> = viewed.frames.iter().filter(|f| f.video).collect();
+        let first_after = video
             .iter()
-            .any(|f| !f.video && f.arrived > pli && f.arrived < after[0].arrived)
-            || after[0].arrived - pli < Duration::from_millis(60)
-    );
+            .position(|f| f.arrived > pli)
+            .expect("video after the PLI")
+            .max(1);
+        // The first picture after the PLI that does not continue the run: the video resumed
+        // there.
+        let resumed = (first_after..video.len())
+            .find(|&i| video[i].keyframe || video[i].rtp_time != video[i - 1].rtp_time + 3600)
+            .expect("the video resumed after the PLI");
+        let (before, at) = (video[resumed - 1], video[resumed]);
+        let step = at.rtp_time as i64 - before.rtp_time as i64;
+        assert!(
+            at.keyframe,
+            "the video resumed at a keyframe (attempt {attempt}: {step} ticks after the last picture)"
+        );
+        // No gap (the request met an IDR picture), or the feed looped back to the start of
+        // the fixture right there: nothing to see, ask again.
+        if step <= 3600 {
+            continue;
+        }
+        let skipped = step / 3600 - 1;
+        // At the next IDR picture: at most a GOP (25 pictures) left out.
+        assert!(skipped < 25, "{skipped} pictures left out");
+        // Audio went on meanwhile (written between the two pictures, so it arrived between
+        // them).
+        if skipped >= 3 {
+            assert!(
+                viewed
+                    .frames
+                    .iter()
+                    .any(|f| !f.video && f.arrived >= before.arrived && f.arrived <= at.arrived),
+                "no audio while the video waited for a keyframe"
+            );
+        }
+        paused = true;
+        break;
+    }
+    assert!(paused, "a keyframe request never paused the video");
     feed.abort();
     env.stop().await;
 }

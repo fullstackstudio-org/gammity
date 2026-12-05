@@ -478,8 +478,13 @@ async fn auto_mode_applies_and_is_held_by_its_guards() {
     s.wait_until("the automatic apply", async |s| ids(s).len() == 4)
         .await;
     assert_eq!(ids(&s), ["tpl", "p-news", "p-sport", "p-music"]);
+    // The store shows a change before it saved its version in the history (a file of its
+    // own): wait for that version like for the audit record below.
+    s.wait_until("the version in the history", async |s| {
+        latest_version(s).await["source"] == "provision"
+    })
+    .await;
     let version = latest_version(&s).await;
-    assert_eq!(version["source"], "provision", "{version}");
     assert_eq!(version["actor"], "hook:prov", "{version}");
     s.wait_until("the audit record", async |s| {
         audit_record(s, "provisioning.apply").await.is_some()

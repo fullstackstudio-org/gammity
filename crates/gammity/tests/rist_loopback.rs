@@ -168,20 +168,32 @@ async fn gammity_to_gammity_over_a_lossy_encrypted_rist_link() {
     // The join may count a few continuity errors; after it, the losses must all be repaired.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let joined = seen.lock().unwrap().cc_errors;
-    let deadline = Instant::now() + Duration::from_secs(25);
+    // The proxy drops one data packet in 40: about one a second for this fixture, so the 20
+    // drops the checks need take some 20 s, and longer on a busy machine (a fixed 25 s wait
+    // after the join was just enough alone). The wait follows the proxy rather than a fixed
+    // time: first until it dropped enough, then until the receiver has settled every drop it
+    // saw (a missing packet is recovered or lost within the 500 ms buffer; the status follows
+    // within a stats interval).
+    let drops = Instant::now() + Duration::from_secs(120);
+    while dropped.load(Ordering::Relaxed) < 21 {
+        assert!(
+            Instant::now() < drops,
+            "the proxy dropped only {} packets in 120 s",
+            dropped.load(Ordering::Relaxed)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
     let input = loop {
         let st = status(&server, "dst").await;
         let input = st["inputs"][0].clone();
-        if input["transport"]["recovered"].as_u64().unwrap_or(0) >= 20 || Instant::now() > deadline
-        {
+        let t = &input["transport"];
+        let settled = t["recovered"].as_u64().unwrap_or(0) + t["lost"].as_u64().unwrap_or(0);
+        if settled >= 20 || Instant::now() > deadline {
             break input;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
-    assert!(
-        dropped.load(Ordering::Relaxed) >= 20,
-        "the proxy dropped too little"
-    );
     let t = &input["transport"];
     assert_eq!(t["protocol"], "rist", "{input:#}");
     assert!(t["recovered"].as_u64().unwrap() >= 20, "{input:#}");
