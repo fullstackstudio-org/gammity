@@ -21,13 +21,23 @@
 //!
 //! Every `unsafe` block states why it is sound. libsrt is thread-safe; socket ids are plain
 //! integers, so a stale id at worst yields an error from libsrt, never memory unsafety.
+//!
+//! # Process exit
+//!
+//! libsrt keeps all its state (sockets, epoll containers) in a C++ function-local static,
+//! created by `srt_startup` and destroyed by `exit()` together with the other static
+//! destructors. The epoll thread is never joined during normal operation, so without care
+//! it would still be inside `srt_epoll_uwait` while that state is freed, and the process
+//! would die with SIGSEGV on its way out. An `atexit` hook, registered right after
+//! `srt_startup` and therefore run before libsrt's destructor, stops the epoll thread and
+//! waits until it has left libsrt for good (see [`stop_before_libsrt_exit`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
@@ -37,6 +47,12 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 /// How long the epoll thread waits at most; also the period of the listener housekeeping.
 const TICK: Duration = Duration::from_millis(100);
+/// How long one `srt_epoll_uwait` call waits at most. libsrt polls in 10 ms steps inside the
+/// call anyway, so a short wait costs nothing extra; it bounds how long process exit waits
+/// for the epoll thread to see the stop request.
+const WAIT: Duration = Duration::from_millis(20);
+/// The longest process exit waits for the epoll thread to leave libsrt.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// Events taken from libsrt per wait.
 const EVENTS: usize = 64;
 /// Handshakes passed by the listen callback that neither connected nor failed within this
@@ -589,6 +605,48 @@ impl CallerGroup {
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 static THREAD: OnceLock<Result<(), String>> = OnceLock::new();
 static THREAD_START: Once = Once::new();
+/// The epoll thread's `pthread_t`, so the exit hook never waits for itself. Not a Rust
+/// `ThreadId`: `std::thread::current()` panics in an exit handler once the exiting thread's
+/// thread-locals are gone.
+static THREAD_ID: OnceLock<libc::pthread_t> = OnceLock::new();
+/// True from just before the epoll thread is spawned (false again if spawning fails).
+static SPAWNED: AtomicBool = AtomicBool::new(false);
+/// Set by the exit hook: the epoll thread makes no further libsrt call.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+/// True once the epoll thread has made its last libsrt call; signalled on `STOPPED_CV`.
+static STOPPED: Mutex<bool> = Mutex::new(false);
+static STOPPED_CV: Condvar = Condvar::new();
+
+/// The `atexit` hook: stops the epoll thread before libsrt's static state is destroyed.
+///
+/// Registered right after `srt_startup`, which constructs libsrt's global state and with
+/// it registers that state's destructor. `exit()` runs handlers in reverse order of
+/// registration, so this one runs first. It waits (bounded) until the epoll thread is out
+/// of libsrt; if `exit()` is called on the epoll thread itself, nothing needs waiting for.
+extern "C" fn stop_before_libsrt_exit() {
+    STOPPING.store(true, Ordering::SeqCst);
+    if let Some(&epoll_thread) = THREAD_ID.get() {
+        // SAFETY: `pthread_self` has no preconditions; `pthread_equal` compares two ids.
+        let on_epoll_thread = unsafe { libc::pthread_equal(epoll_thread, libc::pthread_self()) };
+        if on_epoll_thread != 0 {
+            return;
+        }
+    }
+    if !SPAWNED.load(Ordering::SeqCst) {
+        return; // The epoll thread never ran.
+    }
+    let deadline = Instant::now() + EXIT_WAIT;
+    let mut stopped = lock(&STOPPED);
+    while !*stopped {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return;
+        };
+        stopped = STOPPED_CV
+            .wait_timeout(stopped, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
 
 /// The process-wide SRT runtime, started on first use.
 pub(crate) fn runtime() -> Result<&'static Runtime, String> {
@@ -597,11 +655,21 @@ pub(crate) fn runtime() -> Result<&'static Runtime, String> {
         .as_ref()
         .map_err(Clone::clone)?;
     THREAD_START.call_once(|| {
+        SPAWNED.store(true, Ordering::SeqCst);
         let started = std::thread::Builder::new()
             .name("gammity-srt".into())
-            .spawn(move || rt.run())
+            .spawn(move || {
+                // SAFETY: `pthread_self` has no preconditions.
+                let _ = THREAD_ID.set(unsafe { libc::pthread_self() });
+                rt.run();
+                *lock(&STOPPED) = true;
+                STOPPED_CV.notify_all();
+            })
             .map(|_| ())
-            .map_err(|e| format!("cannot start the SRT thread: {e}"));
+            .map_err(|e| {
+                SPAWNED.store(false, Ordering::SeqCst);
+                format!("cannot start the SRT thread: {e}")
+            });
         let _ = THREAD.set(started);
     });
     match THREAD.get() {
@@ -613,11 +681,17 @@ pub(crate) fn runtime() -> Result<&'static Runtime, String> {
 
 impl Runtime {
     fn init() -> Result<Self, String> {
-        // SAFETY: library setup calls without pointers, except the log handler, which is a
-        // valid `extern "C"` function for the whole process lifetime (opaque unused).
+        // SAFETY: library setup calls without pointers, except the log handler and the exit
+        // hook, which are valid `extern "C"` functions for the whole process lifetime
+        // (opaque unused); the exit hook takes no arguments and cannot unwind.
         unsafe {
             if ffi::srt_startup() < 0 {
                 return Err(format!("srt_startup failed: {}", last_error()));
+            }
+            // libsrt's global state exists now, and so does its destructor's registration:
+            // a hook registered after it runs before it (see the module docs).
+            if libc::atexit(stop_before_libsrt_exit) != 0 {
+                return Err("cannot register the SRT exit hook".into());
             }
             ffi::srt_setlogflags(
                 ffi::SRT_LOGF_DISABLE_TIME
@@ -667,19 +741,24 @@ impl Runtime {
         lock(&self.entries).remove(&s);
     }
 
+    /// The epoll loop; returns once process exit asked it to stop (see
+    /// [`stop_before_libsrt_exit`]), after its last libsrt call.
     fn run(&'static self) {
         let mut events = [ffi::SRT_EPOLL_EVENT::default(); EVENTS];
         let mut last_tick = Instant::now();
-        loop {
+        while !STOPPING.load(Ordering::SeqCst) {
             // SAFETY: events is a writable array of EVENTS entries.
             let n = unsafe {
                 ffi::srt_epoll_uwait(
                     self.eid,
                     events.as_mut_ptr(),
                     EVENTS as c_int,
-                    TICK.as_millis() as i64,
+                    WAIT.as_millis() as i64,
                 )
             };
+            if STOPPING.load(Ordering::SeqCst) {
+                break;
+            }
             if n < 0 {
                 let _ = last_error();
                 std::thread::sleep(Duration::from_millis(10));
