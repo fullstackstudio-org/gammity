@@ -506,6 +506,7 @@ fn plans_and_facts_convert_between_the_clocks() {
             generation: 9,
             anchor: a,
             next: None,
+            pts_shift: -77,
         }),
         policy: WirePolicy {
             retarget: RetargetWire::Manual,
@@ -513,8 +514,12 @@ fn plans_and_facts_convert_between_the_clocks() {
             tolerance_ms: 100,
         },
         counters: WireCounters::default(),
+        applies_pts_shift: true,
     };
     let m = member_facts("n1", &clock, &facts);
+    // The shift it applies and that it applies shifts at all come through (stage 3a).
+    assert_eq!(m.applied.unwrap().pts_shift, -77);
+    assert!(m.applies_pts_shift);
     let back = m.applied.unwrap().anchor;
     assert!((back.at_us - 1_010_000_000).abs() <= 1, "{back:?}");
     assert!((back.rate_ppb + 50_000).abs() <= 1, "{back:?}");

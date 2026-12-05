@@ -31,6 +31,14 @@ struct Fake {
     /// lagging member whose input was already flowing has content the others never saw.
     /// `None`: it reports content from the start of the source on.
     from: Option<i64>,
+    /// Added to its PTS: the same encode restamped on the way (stage 3a).
+    pts_offset: i64,
+    /// Every keyframe has the same digest (a picture that does not change).
+    still: bool,
+    /// Its pictures repeat every this many keyframes (a loop); 0: they never do.
+    period: u64,
+    /// It applies PTS shifts.
+    shifts: bool,
 }
 
 impl Fake {
@@ -38,7 +46,7 @@ impl Fake {
     fn pts(&self, c: i64) -> u64 {
         gammity_core::align::schedule::pts_add(
             pts_of(c),
-            (self.timeline as i64 - 1) * 3_000_000_000,
+            (self.timeline as i64 - 1) * 3_000_000_000 + self.pts_offset,
         )
     }
 
@@ -54,6 +62,10 @@ impl Fake {
             fed: false,
             kind: SampleKind::Keyframe,
             from: None,
+            pts_offset: 0,
+            still: false,
+            period: 0,
+            shifts: true,
         }
     }
 
@@ -68,7 +80,15 @@ impl Fake {
             .map(|k| Sample {
                 kind: self.kind,
                 pts: self.pts(k * S),
-                digest: (k as u64).wrapping_mul(31) ^ (self.timeline << 40),
+                digest: if self.still {
+                    7
+                } else if self.period > 0 {
+                    k as u64 % self.period
+                } else {
+                    k as u64
+                }
+                .wrapping_mul(31)
+                    ^ (self.timeline << 40),
                 arrival_us: k * S + self.lag,
             })
             .collect();
@@ -90,6 +110,7 @@ impl Fake {
             applied: self.applied,
             policy: Policy::default(),
             clock_drift_err_ppb: self.drift_err,
+            applies_pts_shift: self.shifts,
             ..MemberFacts::default()
         }
     }
@@ -112,7 +133,8 @@ fn steps(d: &mut Decider, from: i64, to: i64, fakes: &[Fake]) -> BTreeMap<String
 /// The delay a plan asks of a member: its send moment of the newest content minus arrival.
 fn delay_of(plan: &Plan, fake: &Fake, now: i64) -> i64 {
     let c = (now - fake.lag).div_euclid(S) * S;
-    plan.anchor.unwrap().time_of(fake.pts(c)) - (c + fake.lag)
+    let pts = gammity_core::align::schedule::pts_add(fake.pts(c), plan.pts_shift);
+    plan.anchor.unwrap().time_of(pts) - (c + fake.lag)
 }
 
 fn close(a: i64, b: i64, within: i64) -> bool {
@@ -234,6 +256,7 @@ fn a_new_decider_adopts_the_plan_the_members_apply() {
             generation: p.generation,
             anchor: p.anchor.unwrap(),
             next: None,
+            pts_shift: 0,
         });
     }
     let mut new = Decider::new();
@@ -306,6 +329,7 @@ fn a_restored_table_brings_an_absent_member_back_with_its_lag() {
             generation: p.generation,
             anchor: p.anchor.unwrap(),
             next: None,
+            pts_shift: 0,
         });
     }
     // The slowest member is away when the new decider starts: it knows it from the table.
@@ -378,6 +402,7 @@ fn a_takeover_waits_for_the_clocks_and_sends_nothing_meanwhile() {
             generation: p.generation,
             anchor: p.anchor.unwrap(),
             next: None,
+            pts_shift: 0,
         });
         f.drift_err = ADOPT_DRIFT_PPB * 10;
     }
@@ -551,6 +576,174 @@ fn a_change_of_sample_kind_is_a_new_timeline_that_keeps_every_delay() {
     for (f, before) in fakes.iter().zip(delays) {
         assert_eq!(after[f.node].state, AlignState::Aligned);
         assert!(close(delay_of(&after[f.node], f, 99 * S), before, 1_000));
+    }
+}
+
+/// Near half the 33-bit space: the shift is taken the short way around the wrap.
+const RESTAMP: i64 = (1 << 32) + 4_321;
+
+fn same_pts_shift(a: i64, b: i64) -> bool {
+    gammity_core::align::schedule::pts_add(0, a) == gammity_core::align::schedule::pts_add(0, b)
+}
+
+#[test]
+fn a_restamped_member_is_matched_on_its_digests_and_given_its_shift() {
+    let mut hop = Fake::new("n1", 4, 2, 30);
+    hop.pts_offset = RESTAMP;
+    let fakes = [Fake::new("n0", 0, 2, 30), hop, Fake::new("n2", 9, 2, 30)];
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 0, 60, &fakes);
+    assert!(close(d.target(KEY).unwrap().0, 11 * S, 1_000));
+    assert_eq!(plans["n0"].pts_shift, 0);
+    assert_eq!(plans["n2"].pts_shift, 0);
+    assert!(
+        same_pts_shift(plans["n1"].pts_shift, -RESTAMP),
+        "{}",
+        plans["n1"].pts_shift
+    );
+    for (f, want) in fakes.iter().zip([11, 7, 2]) {
+        let p = &plans[f.node];
+        assert_eq!(p.state, AlignState::Aligned, "{p:?}");
+        assert!(close(delay_of(p, f, 59 * S), want * S, 1_000));
+    }
+}
+
+#[test]
+fn a_picture_that_does_not_change_is_no_match_on_its_digests_alone() {
+    // Every keyframe has the same digest: any PTS difference fits, so none is taken.
+    let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 4, 2, 30)];
+    fakes[1].pts_offset = RESTAMP;
+    for f in &mut fakes {
+        f.still = true;
+    }
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 0, 60, &fakes);
+    assert!(d.target(KEY).is_none());
+    assert_ne!(plans["n1"].state, AlignState::Aligned);
+    // With equal PTS the same still picture matches (stage 1).
+    fakes[1].pts_offset = 0;
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 0, 60, &fakes);
+    assert_eq!(plans["n1"].state, AlignState::Aligned);
+}
+
+#[test]
+fn a_shift_found_before_the_picture_stood_still_is_kept() {
+    let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 4, 2, 30)];
+    fakes[1].pts_offset = RESTAMP;
+    let mut d = Decider::new();
+    steps(&mut d, 0, 60, &fakes);
+    let (target, generation) = d.target(KEY).unwrap();
+    for f in &mut fakes {
+        f.still = true;
+    }
+    let plans = steps(&mut d, 60, 120, &fakes);
+    let (t, g) = d.target(KEY).unwrap();
+    assert_eq!(g, generation);
+    assert!(close(t, target, 1_000));
+    assert_eq!(plans["n1"].state, AlignState::Aligned);
+}
+
+#[test]
+fn a_new_shift_is_a_new_generation_and_keeps_the_target() {
+    let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 4, 2, 30)];
+    fakes[1].pts_offset = RESTAMP;
+    let mut d = Decider::new();
+    let before = steps(&mut d, 0, 60, &fakes);
+    let (target, generation) = d.target(KEY).unwrap();
+    let delay = delay_of(&before["n1"], &fakes[1], 59 * S);
+    // The hop restarts with another offset.
+    fakes[1].pts_offset = -123_456_789;
+    let after = steps(&mut d, 60, 90, &fakes);
+    let (t, g) = d.target(KEY).unwrap();
+    assert!(g > generation);
+    assert!(close(t, target, 1_000));
+    assert_eq!(after["n1"].state, AlignState::Aligned);
+    assert!(same_pts_shift(after["n1"].pts_shift, 123_456_789));
+    assert!(close(
+        delay_of(&after["n1"], &fakes[1], 89 * S),
+        delay,
+        1_000
+    ));
+    // No further generations once the shift is known.
+    let later = steps(&mut d, 90, 100, &fakes);
+    assert_eq!(later["n1"].generation, g);
+}
+
+#[test]
+fn repeating_content_is_no_restamp() {
+    // The pictures repeat every 8 s, and the fastest server starts after the others: its
+    // first keyframes are newer than anything they recorded, so no run matches with equal
+    // PTS yet, while the same pictures 8 s earlier are in their history. That is the loop,
+    // not a hop 8 s off: nobody gets a shift.
+    let mut fakes = vec![
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 4, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    for f in &mut fakes {
+        f.period = 8;
+    }
+    fakes[0].from = Some(40 * S);
+    let mut d = Decider::new();
+    for s in 0..80 {
+        let present: Vec<Fake> = fakes
+            .iter()
+            .filter(|f| f.from.is_none_or(|from| s * S >= from))
+            .cloned()
+            .collect();
+        for (_, p) in step(&mut d, s * S, &present) {
+            assert_eq!(p.pts_shift, 0, "second {s}: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_member_that_applies_no_shifts_gets_none() {
+    // Two older members on different timestamps: the plan is on those of the first.
+    let mut old_hop = Fake::new("n1", 4, 2, 30);
+    old_hop.pts_offset = RESTAMP;
+    old_hop.shifts = false;
+    let mut old = Fake::new("n0", 0, 2, 30);
+    old.shifts = false;
+    let fakes = [old, old_hop, Fake::new("n2", 9, 2, 30)];
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 0, 60, &fakes);
+    assert_eq!(plans["n1"].pts_shift, 0);
+    assert_eq!(plans["n1"].state, AlignState::DifferentSource);
+    assert_eq!(plans["n0"].state, AlignState::Aligned);
+    assert_eq!(plans["n2"].state, AlignState::Aligned);
+    assert!(close(d.target(KEY).unwrap().0, 11 * S, 1_000));
+}
+
+#[test]
+fn a_new_decider_keeps_the_shifts_the_members_apply() {
+    let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 6, 2, 30)];
+    fakes[0].pts_offset = RESTAMP;
+    let mut old = Decider::new();
+    let plans = steps(&mut old, 0, 100, &fakes);
+    let (target, generation) = old.target(KEY).unwrap();
+    for f in &mut fakes {
+        let p = &plans[f.node];
+        f.applied = Some(Applied {
+            generation: p.generation,
+            anchor: p.anchor.unwrap(),
+            next: None,
+            pts_shift: p.pts_shift,
+        });
+    }
+    let mut new = Decider::new();
+    let after = steps(&mut new, 100, 110, &fakes);
+    let (t, g) = new.target(KEY).unwrap();
+    assert_eq!(g, generation);
+    assert!(close(t, target, 1_000));
+    for f in &fakes {
+        assert_eq!(after[f.node].pts_shift, plans[f.node].pts_shift);
+        assert!(close(
+            delay_of(&after[f.node], f, 109 * S),
+            delay_of(&plans[f.node], f, 109 * S),
+            1_000
+        ));
     }
 }
 

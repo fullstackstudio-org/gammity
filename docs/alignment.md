@@ -162,6 +162,43 @@ their minimum, and video channels align as before. A server of stage 1 under a n
 `unsupported` (`no_video`, shown as such) and is left out of the plan. Once every server runs the new version,
 including the controller, radio and scrambled channels align.
 
+## The same encode with other timestamps
+
+A server may receive the same encode through a hop that **restamps** it: another gammity with `continuous` timestamps,
+a provider's remux, a relay that rebases PTS and PCR. The pictures are the same, but every timestamp is moved by a
+constant. Such a server is aligned too:
+
+- When no run of keyframes matches with equal PTS, the decider matches on the **digest of the picture data alone**: a
+  run of four consecutive keyframes found in another server's history with the same digests, one lag and one PTS
+  difference (within two ticks of the 90 kHz clock, taken around the 33-bit wrap, so a hop whose timestamps wrap at
+  another moment is no problem).
+- The server then gets a **PTS shift** with its plan (`pts_shift` of the exchange): its buffer adds it to every PTS
+  before it places content, so it plays to the same schedule as the others. Nothing changes in its output timestamps.
+- Which timestamps the plan is on is chosen once: the servers that are already on the plan keep their shift, otherwise
+  the most servers keep their own timestamps. When the hop restarts with another offset the server is matched again
+  and gets its new shift in a new generation of the plan; the target and every other server's delay stay.
+- A picture that does not change (a test card, black) has the same digest at every keyframe, so any PTS difference
+  would fit: that is **no match**, and a restamped server stays `different_source` until the picture moves again. A
+  shift found before the picture stood still is kept. With equal PTS a still picture matches as before.
+- Content that **repeats** (a loop, a clip played twice, a test pattern) would match itself a few seconds or minutes
+  off. A PTS difference found this way is therefore only taken when it is at least five minutes away from zero and
+  from the difference the two servers already had; a hop that restamps moves the timestamps by an arbitrary 33-bit
+  value, almost never by less. A hop that moves them by less than five minutes is not recognised (the server stays
+  `different_source`).
+- **Radio and scrambled channels** are matched on their PCR grid, whose digest contains the PCR itself; a restamped
+  one stays `different_source`.
+- **Another encode** of the programme has other picture data, so other digests: it stays `different_source`.
+
+Measured in the integration test (three processes on one machine, lags of 0, 4 and 9 s, the middle server behind a hop
+whose timestamps wrap 15 s after it starts): all three aligned 6 s after the last source started, held 11, 7 and 2 s,
+and sent every keyframe after the wrap within 5.5 ms of each other (two runs).
+
+**Mixed versions.** A server reports in its facts that it applies shifts (`applies_pts_shift`). The decider never
+gives a shift to a server that does not (an older version): the plan may still be on that server's timestamps, with the
+others shifted onto them, but a server that would need a shift itself stays `different_source`, exactly as before. An
+older controller sends no shifts at all, so under it a restamped server stays `different_source` too. The fields are
+additive; nothing else in the exchange changes.
+
 ## States and reasons
 
 The state of a stream on one server (`align.state` in the API, the first word on the stream page):
@@ -174,7 +211,7 @@ The state of a stream on one server (`align.state` in the API, the first word on
 | `ahead` | Too early for the group: holds its maximum. Reason `max_reached` (the seconds it would still need) or `byte_cap` (the `max_bitrate_mbps` cap leaves less room than the maximum). |
 | `alone` | Alone in its set, or no cluster: plays with its minimum. |
 | `no_plan` | No plan yet (a first start, or no decider): holds the output back for up to 8 s after the start, then plays with its minimum. |
-| `different_source` | The content is not on the timeline of the plan (another encoder, a jump of the source). Reason `timeline_jump`. The server plays on without a step until the decider has a plan for the new timeline. |
+| `different_source` | The content is not on the timeline of the plan (another encoder, a jump of the source, a restamped picture that does not change; see [the same encode with other timestamps](#the-same-encode-with-other-timestamps)). Reason `timeline_jump`. The server plays on without a step until the decider has a plan for the new timeline. |
 | `unsupported` | The stream has no clear video and no PCR to sample: reason `no_pcr`. A server of stage 1 says `no_video` for every stream without video. |
 | `fed_by_member` | The input on air pulls the channel from another member of the set. |
 | `off` | `align` is off. |
@@ -399,20 +436,21 @@ In the dashboard the Balancer tab shows, per node, how many of its aligned strea
 (`unaligned_streams` in `GET /api/v1/cluster/balancer`). The flag moves with the catalogue, so a change of state
 reaches the balancer within a poll of the catalogue (the cluster heartbeat).
 
-## Limits of stage 1
+## Limits
 
-Stage 1 aligns channels that come from **the same source**: the servers must cut at the same keyframes with the same
-timestamps, as when one encoder feeds several receivers, or one CDN several servers. A server recognises a member's
-timeline by a run of keyframes with the same PTS and the same digest of their picture data, at one constant lag.
+Alignment needs channels that come from **the same encode**: the servers must cut at the same keyframes, as when one
+encoder feeds several receivers, or one CDN several servers. A server recognises a member's timeline by a run of
+keyframes with the same PTS and the same digest of their picture data, at one constant lag; or, for a hop that restamps
+the stream, by the digests alone with one PTS difference ([the same encode with other
+timestamps](#the-same-encode-with-other-timestamps)).
 
 - **Radio and scrambled channels** are identified by their PCR (see [Radio and scrambled
   channels](#radio-and-scrambled-channels)), so the servers must receive the same transport stream with the same PCR;
   a server that restamps the PCR is `different_source`. Their steps move content in half-second units of the PCR grid
   instead of whole GOPs.
 - **One program** per stream.
-- **Same encode.** A server that restamps or remuxes the stream on the way (another gammity with continuous
-  timestamps, a provider's remux), or another encoding of the same programme, is `different_source` until a later stage
-  matches by content digest alone or by an operator offset.
+- **Same encode.** Another encoding of the same programme is `different_source` until a later stage matches it by an
+  operator offset. A restamped stream aligns by its keyframe digests, except while its picture does not change.
 - **Failover between inputs** of one stream joins the content only while the input on air still delivers (a manual
   switch, a return, a switch for low bit rate or a stalling source); after an input stopped the switch can skip up to
   the rest of a GOP. A switch to a lagging input pauses for its lag unless `cover_backups` holds it.

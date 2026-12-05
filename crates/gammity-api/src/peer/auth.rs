@@ -1449,6 +1449,7 @@ mod tests {
                         rate_ppb: -1200,
                     },
                     next: None,
+                    pts_shift: 0,
                 }),
                 policy: WirePolicy {
                     retarget: RetargetWire::Auto,
@@ -1460,6 +1461,7 @@ mod tests {
                     steps_drop: 0,
                     gaps: 2,
                 },
+                applies_pts_shift: false,
             }],
             more: false,
         };

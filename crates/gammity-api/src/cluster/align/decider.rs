@@ -10,6 +10,30 @@
 //! with the same digest and one lag (within [`MATCH_SPREAD_US`]). The matched members form
 //! components; the largest carries the plan, the others are `different_source`.
 //!
+//! # The same encode with other timestamps (stage 3a)
+//!
+//! When no run matches with equal PTS, keyframes are matched on their digest alone: a run of
+//! [`MATCH_RUN`] consecutive keyframes of one member found in the other's history with the
+//! same digests, one lag and one PTS difference (within [`SHIFT_TOL_TICKS`], taken around the
+//! 33-bit wrap). That is the same encode passed through a hop that restamped it (another
+//! gammity with `continuous` timestamps, a provider's remux). Every member then has a
+//! **shift**: added to its PTS it gives the PTS of the plan's timeline, and the plan it is
+//! sent carries it (`pts_shift`), so its buffer places content by the plan's PTS. Only
+//! keyframe digests count (the digest of a PCR grid packet contains the PCR, which a restamp
+//! changes). A run that fits more than one difference (a picture that does not change, so
+//! every keyframe has the same digest) is no match, unless one of them is the difference the
+//! two members already had. A difference closer than [`SHIFT_MIN_TICKS`] to zero or to the
+//! difference two members had is content that repeats within the history (a loop, a clip
+//! played twice), not a restamp, and is not taken. Members of different encodes have
+//! different digests and stay `different_source`.
+//!
+//! The shifts of a component are fixed up to one constant, the timeline of the plan. It is
+//! chosen so the most members are consistent with the plan, then so the most keep the shift
+//! they had, then so the most have none. A member that does not say it applies shifts
+//! (`applies_pts_shift`, an older version) is only ever given a shift of zero: when the plan's
+//! timeline needs another one for it, it is `different_source`, as before stage 3a. A change
+//! of a member's shift is a new generation (it moves where its content belongs).
+//!
 //! A channel without clear video (radio, passed on scrambled) is sampled on its PCR grid
 //! instead of at keyframes. Samples match only samples of their kind, and a plan is in the
 //! space of one kind: a member whose latest sample is of another kind is not on it, so a
@@ -60,7 +84,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use gammity_core::align::schedule::pts_diff;
+use gammity_core::align::schedule::{pts_add, pts_diff};
 use gammity_core::align::{AlignReason, AlignState, SampleKind};
 
 use super::plan::{Anchor, MemberFacts, MemberRow, Plan, Sample, US_PER_S, ticks_us, us_ticks};
@@ -71,6 +95,17 @@ pub const MATCH_RUN: usize = 4;
 pub const MATCH_SPREAD_US: i64 = 20_000;
 /// Keyframes of a member looked up in the history of another.
 const MATCH_RECENT: usize = 16;
+/// PTS differences of a run matched on the digest alone agree within this (90 kHz ticks).
+pub const SHIFT_TOL_TICKS: i64 = 2;
+/// A recent run whose digests point to more PTS differences than this is a picture that does
+/// not change: it matches nothing on its digest alone.
+const MAX_SHIFT_CANDIDATES: usize = 64;
+/// A PTS difference matched on the digest alone is taken only this far (or further) from
+/// zero and from the difference two members already had (90 kHz ticks: five minutes, twice
+/// the history). Content that repeats within the history (a loop, a test pattern, a
+/// repeated clip) would otherwise match itself a few seconds or minutes off; a hop that
+/// restamps moves the timestamps by an arbitrary 33-bit value, almost never this little.
+pub const SHIFT_MIN_TICKS: i64 = 2 * HISTORY_US / 1000 * 90;
 /// The current target counts an interval it misses by at most this.
 pub const MARGIN_US: i64 = 250_000;
 /// At most one automatic move of the target per this long (per key).
@@ -220,11 +255,38 @@ struct Member {
     /// Its offset when it was first measured against the current base (on this input): how
     /// far its offset moved since says how far the base drifted from the arrivals.
     phase_ref: Option<i64>,
+    /// Added to its PTS, the PTS of the plan's timeline (stage 3a); `None` until it was on a
+    /// timeline with others.
+    shift: Option<i64>,
 }
 
 impl Member {
-    fn latest(&self) -> Option<&Sample> {
-        self.history.back()
+    /// Its newest sample, its PTS on the plan's timeline.
+    fn latest(&self) -> Option<Sample> {
+        self.latest_shifted(self.shift.unwrap_or(0))
+    }
+
+    /// Its newest sample with its PTS shifted by `shift`.
+    fn latest_shifted(&self, shift: i64) -> Option<Sample> {
+        let s = self.history.back()?;
+        Some(Sample {
+            pts: pts_add(s.pts, shift),
+            ..*s
+        })
+    }
+
+    /// Whether it applies a shift (stage 3a).
+    fn can_shift(&self) -> bool {
+        self.facts.as_ref().is_some_and(|f| f.applies_pts_shift)
+    }
+
+    /// The shift its plan carries.
+    fn plan_shift(&self) -> i64 {
+        if self.can_shift() {
+            self.shift.unwrap_or(0)
+        } else {
+            0
+        }
     }
 
     fn fed(&self) -> bool {
@@ -379,26 +441,42 @@ fn median(mut v: Vec<i64>) -> Option<i64> {
     Some(v[(v.len() - 1) / 2])
 }
 
-/// The lag of `x` behind `y` when a run of [`MATCH_RUN`] consecutive recent keyframes of `x`
-/// is in `y`'s history with the same digests and one lag.
-/// Samples match only samples of their kind.
-fn match_lag(x: &Member, y: &HashMap<(SampleKind, u64), (u64, i64)>) -> Option<i64> {
+/// The samples of a member by kind and PTS: `(digest, arrival)`.
+type PtsMap = HashMap<(SampleKind, u64), (u64, i64)>;
+/// The keyframes of a member by digest: `(PTS, arrival)` (stage 3a).
+type DigestMap = HashMap<u64, Vec<(u64, i64)>>;
+
+/// A PTS difference (90 kHz ticks) the short way around the 33-bit wrap.
+fn norm(ticks: i64) -> i64 {
+    pts_diff(pts_add(0, ticks), 0)
+}
+
+fn same_shift(a: i64, b: i64) -> bool {
+    norm(a - b).abs() <= SHIFT_TOL_TICKS
+}
+
+/// Pushes a lag onto a run, dropping its oldest lags while they spread more than
+/// [`MATCH_SPREAD_US`]; whether the run is long enough.
+fn extend_run(run: &mut VecDeque<i64>, lag: i64) -> bool {
+    run.push_back(lag);
+    while run.len() > 1
+        && run.iter().max().unwrap_or(&0) - run.iter().min().unwrap_or(&0) > MATCH_SPREAD_US
+    {
+        run.pop_front();
+    }
+    run.len() >= MATCH_RUN
+}
+
+/// Whether a run of [`MATCH_RUN`] consecutive recent keyframes of `x` is in `y`'s history with
+/// the same PTS and digests and one lag. Samples match only samples of their kind.
+fn match_exact(x: &Member, y: &PtsMap) -> bool {
     let skip = x.history.len().saturating_sub(MATCH_RECENT);
     let mut run: VecDeque<i64> = VecDeque::new();
-    let mut found = None;
+    let mut found = false;
     for s in x.history.iter().skip(skip) {
         match y.get(&(s.kind, s.pts)) {
             Some(&(digest, arrival)) if digest == s.digest => {
-                run.push_back(s.arrival_us - arrival);
-                while run.len() > 1
-                    && run.iter().max().unwrap_or(&0) - run.iter().min().unwrap_or(&0)
-                        > MATCH_SPREAD_US
-                {
-                    run.pop_front();
-                }
-                if run.len() >= MATCH_RUN {
-                    found = median(run.iter().copied().collect());
-                }
+                found |= extend_run(&mut run, s.arrival_us - arrival);
             }
             _ => run.clear(),
         }
@@ -406,13 +484,98 @@ fn match_lag(x: &Member, y: &HashMap<(SampleKind, u64), (u64, i64)>) -> Option<i
     found
 }
 
-fn find(parent: &mut [usize], i: usize) -> usize {
-    let mut i = i;
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
+/// The PTS differences (ticks added to `x`'s PTS give `y`'s) at which a run of [`MATCH_RUN`]
+/// consecutive recent keyframes of `x` is in `y`'s history with the same digests, one lag
+/// and that difference (stage 3a). When the digests point to too many differences only
+/// `known` (the difference the two had) is tried.
+fn match_shifted(x: &Member, y: &DigestMap, known: Option<i64>) -> Vec<i64> {
+    let skip = x.history.len().saturating_sub(MATCH_RECENT);
+    let recent: Vec<&Sample> = x.history.iter().skip(skip).collect();
+    let mut candidates: Vec<i64> = known.into_iter().collect();
+    'collect: for s in recent.iter().filter(|s| s.kind == SampleKind::Keyframe) {
+        for &(pts, _) in y.get(&s.digest).map_or(&[][..], Vec::as_slice) {
+            let d = pts_diff(pts, s.pts);
+            if !candidates.contains(&d) {
+                candidates.push(d);
+            }
+            if candidates.len() > MAX_SHIFT_CANDIDATES {
+                candidates = known.into_iter().collect();
+                break 'collect;
+            }
+        }
     }
-    i
+    // Near zero or near the known difference: content that repeats, not a restamp.
+    let repeat = |d: i64| {
+        d.abs() < SHIFT_MIN_TICKS
+            || known.is_some_and(|k| !same_shift(d, k) && norm(d - k).abs() < SHIFT_MIN_TICKS)
+    };
+    let mut found: Vec<i64> = Vec::new();
+    for delta in candidates {
+        if repeat(delta) || found.iter().any(|f| same_shift(*f, delta)) {
+            continue;
+        }
+        let mut run: VecDeque<i64> = VecDeque::new();
+        let mut ok = false;
+        for s in &recent {
+            let hit = (s.kind == SampleKind::Keyframe)
+                .then(|| y.get(&s.digest))
+                .flatten()
+                .and_then(|list| {
+                    list.iter()
+                        .find(|(pts, _)| same_shift(pts_diff(*pts, s.pts), delta))
+                });
+            match hit {
+                Some(&(_, arrival)) => ok |= extend_run(&mut run, s.arrival_us - arrival),
+                None => run.clear(),
+            }
+        }
+        if ok {
+            found.push(delta);
+        }
+    }
+    found
+}
+
+/// The PTS difference from `a` to `b` (ticks added to `a`'s PTS give `b`'s) when they are on
+/// one timeline: zero for equal PTS (stage 1), else the one difference their digests fit
+/// (stage 3a), or of several the one they had.
+fn link(
+    a: &Member,
+    b: &Member,
+    maps: (&PtsMap, &PtsMap),
+    digests: (&DigestMap, &DigestMap),
+) -> Option<i64> {
+    if match_exact(a, maps.1) || match_exact(b, maps.0) {
+        return Some(0);
+    }
+    let known = a.shift.zip(b.shift).map(|(sa, sb)| norm(sa - sb));
+    let mut found = match_shifted(a, digests.1, known);
+    for d in match_shifted(b, digests.0, known.map(|k| norm(-k))) {
+        let d = norm(-d);
+        if !found.iter().any(|f| same_shift(*f, d)) {
+            found.push(d);
+        }
+    }
+    match found[..] {
+        [] => None,
+        [d] => Some(d),
+        _ => {
+            // A picture that does not change: only the difference they had is kept.
+            let known = known?;
+            found
+                .into_iter()
+                .find(|d| same_shift(*d, known))
+                .map(|_| known)
+        }
+    }
+}
+
+/// The timelines of a key: groups of members (in node order) and the shift of every member
+/// against the first of its group.
+#[derive(Debug, Default)]
+struct Components {
+    groups: Vec<Vec<String>>,
+    rel: HashMap<String, i64>,
 }
 
 /// See the module documentation.
@@ -618,53 +781,74 @@ impl Decider {
             kind,
         });
         key.last_move = Some(now);
+        let generation = applied.generation;
         for m in key.members.values_mut() {
             m.offsets.clear();
             m.rate_track.clear();
             m.phase_ref = None;
+            // The plan is on the timeline of the members that apply it: their shifts stay.
+            m.shift = m
+                .facts
+                .as_ref()
+                .and_then(|f| f.applied)
+                .filter(|a| a.generation == generation)
+                .map(|a| a.pts_shift);
         }
         false
     }
 
     /// Finds the timeline of the plan (or makes the first plan) and updates the offsets.
-    fn follow_timeline(&mut self, key: &mut Key, now: i64, components: &[Vec<String>]) {
+    fn follow_timeline(&mut self, key: &mut Key, now: i64, components: &Components) {
         for m in key.members.values_mut() {
             m.on_plan = false;
         }
-        let consistent = |key: &Key, id: &str| -> bool {
-            let (Some(plan), Some(m)) = (key.plan.as_ref(), key.members.get(id)) else {
-                return false;
-            };
-            let Some(s) = m.latest() else {
-                return false;
-            };
-            if s.kind != plan.kind {
-                return false;
-            }
-            let d = plan.target_for(s.pts) - (s.arrival_us - plan.base.time_of(s.pts));
-            m.floor - m.max <= d && d <= 2 * m.max
-        };
-        // The largest component carries the plan; on a tie the one on the plan, then the
+        // The largest component carries the plan (counting the members that can take the
+        // shift its timeline needs); on a tie the one with the most on the plan, then the
         // first by node id.
         let chosen = components
+            .groups
             .iter()
             .map(|c| {
-                let on = c.iter().filter(|id| consistent(key, id)).count();
-                (c, on)
+                let shifts = shifts_of(key, c, &components.rel);
+                let on = shifts
+                    .iter()
+                    .filter(|(id, sh)| consistent(key, id, **sh))
+                    .count();
+                (c, shifts, on)
             })
-            .max_by(|(a, an), (b, bn)| {
+            .filter(|(_, shifts, _)| !shifts.is_empty())
+            .max_by(|(_, a, an), (_, b, bn)| {
                 (a.len(), *an)
                     .cmp(&(b.len(), *bn))
-                    .then_with(|| b[0].cmp(&a[0]))
+                    .then_with(|| b.keys().next().cmp(&a.keys().next()))
             });
-        let Some((component, on)) = chosen else {
+        let Some((group, shifts, on)) = chosen else {
             return;
         };
+        let component: Vec<String> = shifts.keys().cloned().collect();
+        let component = &component[..];
+        // The shifts of its members; a change is a new generation (it moves where the
+        // member's content belongs).
+        let mut shifted = false;
+        for (id, sh) in &shifts {
+            let Some(m) = key.members.get_mut(id) else {
+                continue;
+            };
+            let before = m.plan_shift();
+            m.shift = Some(*sh);
+            if m.plan_shift() != before {
+                shifted = true;
+                m.rate_track.clear();
+                m.phase_ref = None;
+            }
+        }
+        let generation_before = key.plan.map(|p| p.generation);
         if key.plan.is_none() {
             let waiting = key
                 .members
                 .iter()
-                .any(|(id, m)| !component.contains(id) && may_still_join(key, m, component));
+                // A member of the group that cannot take its shift is known not to join.
+                .any(|(id, m)| !group.contains(id) && may_still_join(key, m, component));
             let longest = key.members.values().map(|m| m.max).max().unwrap_or(0);
             let waited = now - key.seen_since.unwrap_or(now) >= longest + FIRST_PLAN_GRACE_US;
             if component.len() < 2 || (waiting && !waited) {
@@ -691,13 +875,17 @@ impl Decider {
             // A member whose latest keyframe is far from the plan is past a jump of the source
             // that the others have not reached yet: its offset is kept until the base is laid
             // on the new timeline.
-            if !consistent(key, id) {
+            if !consistent(
+                key,
+                id,
+                key.members.get(id).map_or(0, |m| m.shift.unwrap_or(0)),
+            ) {
                 continue;
             }
             let Some(m) = key.members.get_mut(id) else {
                 continue;
             };
-            let Some(s) = m.latest().copied() else {
+            let Some(s) = m.latest() else {
                 continue;
             };
             m.on_plan = true;
@@ -726,6 +914,14 @@ impl Decider {
                 m.rate_track.clear();
                 m.phase_ref = None;
             }
+        }
+        // A shift that changed with no new plan or timeline: a generation of its own.
+        if shifted
+            && let Some(plan) = key.plan.as_mut()
+            && generation_before == Some(plan.generation)
+        {
+            self.generation += 1;
+            plan.generation = self.generation;
         }
     }
 
@@ -1004,6 +1200,76 @@ fn restore_absent(key: &mut Key, now: i64) {
     }
 }
 
+/// Whether member `id`'s newest sample, its PTS shifted by `shift`, is on the plan's
+/// timeline: its buffer could place it near its window.
+fn consistent(key: &Key, id: &str, shift: i64) -> bool {
+    let (Some(plan), Some(m)) = (key.plan.as_ref(), key.members.get(id)) else {
+        return false;
+    };
+    let Some(s) = m.latest_shifted(shift) else {
+        return false;
+    };
+    if s.kind != plan.kind {
+        return false;
+    }
+    let d = plan.target_for(s.pts) - (s.arrival_us - plan.base.time_of(s.pts));
+    m.floor - m.max <= d && d <= 2 * m.max
+}
+
+/// The shifts the members of `group` take, given their shifts against the first of the group
+/// (`rel`): the timeline is chosen as the module documentation says. A member that cannot
+/// take its shift is left out.
+fn shifts_of(key: &Key, group: &[String], rel: &HashMap<String, i64>) -> BTreeMap<String, i64> {
+    let rel_of = |id: &String| rel.get(id).copied().unwrap_or(0);
+    // Every timeline that keeps one member's shift, or gives one member none.
+    let mut candidates: Vec<i64> = Vec::new();
+    for id in group {
+        let Some(m) = key.members.get(id) else {
+            continue;
+        };
+        let r = rel_of(id);
+        for c in m.shift.map(|sh| norm(sh - r)).into_iter().chain([norm(-r)]) {
+            if !candidates.iter().any(|x| same_shift(*x, c)) {
+                candidates.push(c);
+            }
+        }
+    }
+    let assign = |c: i64| -> BTreeMap<String, i64> {
+        group
+            .iter()
+            .filter_map(|id| {
+                let m = key.members.get(id)?;
+                let mut sh = norm(rel_of(id) + c);
+                // Within the tolerance the shift it has stays (no new generation for a tick).
+                if let Some(old) = m.shift.filter(|o| same_shift(*o, sh)) {
+                    sh = old;
+                }
+                (sh.abs() <= SHIFT_TOL_TICKS || m.can_shift()).then(|| (id.clone(), sh))
+            })
+            .collect()
+    };
+    // (on the plan, can take their shift, keep their shift, without a shift)
+    type Score = (usize, usize, usize, usize);
+    let mut best: Option<(Score, BTreeMap<String, i64>)> = None;
+    for c in candidates {
+        let shifts = assign(c);
+        let on = shifts
+            .iter()
+            .filter(|(id, sh)| consistent(key, id, **sh))
+            .count();
+        let kept = shifts
+            .iter()
+            .filter(|(id, sh)| key.members.get(*id).is_some_and(|m| m.shift == Some(**sh)))
+            .count();
+        let zero = shifts.values().filter(|sh| **sh == 0).count();
+        let score = (on, shifts.len(), kept, zero);
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
+            best = Some((score, shifts));
+        }
+    }
+    best.map(|(_, shifts)| shifts).unwrap_or_default()
+}
+
 /// The kind of the most recent sample of a component, with its members whose latest sample is
 /// of that kind (a member that has not changed kind yet says nothing about the new timeline).
 fn of_latest_kind<'a>(key: &'a Key, component: &[String]) -> Option<(SampleKind, Vec<&'a Member>)> {
@@ -1028,8 +1294,10 @@ fn of_latest_kind<'a>(key: &'a Key, component: &[String]) -> Option<(SampleKind,
 /// enough keyframes yet, and one whose newest sample is within the history span of a member
 /// of the component without matching it yet. The last is a member that lags and whose input
 /// was already flowing when it started: its first keyframes are content the faster members
-/// never saw, and it matches only once its run reaches what they recorded. A member on
-/// another source (its content far from the component's) does not hold the plan back.
+/// never saw, and it matches only once its run reaches what they recorded. Likewise a member
+/// whose newest keyframe is in the history of a member of the component by its digest, or
+/// the other way round (a restamped one, stage 3a). A member on another source (its content
+/// far from the component's) does not hold the plan back.
 fn may_still_join(key: &Key, m: &Member, component: &[String]) -> bool {
     if m.facts.as_ref().is_some_and(MemberFacts::fed) {
         return false;
@@ -1041,16 +1309,36 @@ fn may_still_join(key: &Key, m: &Member, component: &[String]) -> bool {
         return true;
     };
     let span = us_ticks(HISTORY_US);
+    let has_digest = |x: &Member, digest: u64| {
+        x.history
+            .iter()
+            .any(|h| h.kind == SampleKind::Keyframe && h.digest == digest)
+    };
     component
         .iter()
         .filter_map(|id| key.members.get(id))
-        .filter_map(|y| y.history.iter().rev().find(|h| h.kind == s.kind))
-        .any(|h| pts_diff(s.pts, h.pts).abs() <= span)
+        .any(|y| {
+            // The component's PTS are on the plan's timeline (its members' shifts).
+            let near = y
+                .history
+                .iter()
+                .rev()
+                .find(|h| h.kind == s.kind)
+                .is_some_and(|h| {
+                    pts_diff(s.pts, pts_add(h.pts, y.shift.unwrap_or(0))).abs() <= span
+                });
+            let shared = s.kind == SampleKind::Keyframe
+                && (has_digest(y, s.digest)
+                    || y.history.back().is_some_and(|h| {
+                        h.kind == SampleKind::Keyframe && has_digest(m, h.digest)
+                    }));
+            near || shared
+        })
 }
 
 /// The components of the present, eligible members with enough keyframes; every other
 /// present eligible member is a component of its own.
-fn components(key: &mut Key) -> Vec<Vec<String>> {
+fn components(key: &mut Key) -> Components {
     let ids: Vec<String> = key
         .members
         .iter()
@@ -1060,7 +1348,7 @@ fn components(key: &mut Key) -> Vec<Vec<String>> {
     for (id, m) in &mut key.members {
         m.matchable = ids.contains(id) && m.history.len() >= MATCH_RUN;
     }
-    let maps: Vec<HashMap<(SampleKind, u64), (u64, i64)>> = ids
+    let maps: Vec<PtsMap> = ids
         .iter()
         .map(|id| {
             key.members[id]
@@ -1070,25 +1358,63 @@ fn components(key: &mut Key) -> Vec<Vec<String>> {
                 .collect()
         })
         .collect();
-    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    let digests: Vec<DigestMap> = ids
+        .iter()
+        .map(|id| {
+            let mut map = DigestMap::new();
+            for s in &key.members[id].history {
+                if s.kind == SampleKind::Keyframe {
+                    map.entry(s.digest).or_default().push((s.pts, s.arrival_us));
+                }
+            }
+            map
+        })
+        .collect();
+    // Links `(i, j, d)`: PTS of `i` plus `d` is PTS of `j`.
+    let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); ids.len()];
     for i in 0..ids.len() {
         for j in i + 1..ids.len() {
             let (a, b) = (&key.members[&ids[i]], &key.members[&ids[j]]);
             if !a.matchable || !b.matchable {
                 continue;
             }
-            if match_lag(a, &maps[j]).is_some() || match_lag(b, &maps[i]).is_some() {
-                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                parent[ri.max(rj)] = ri.min(rj);
+            if let Some(d) = link(a, b, (&maps[i], &maps[j]), (&digests[i], &digests[j])) {
+                links[i].push((j, d));
+                links[j].push((i, norm(-d)));
             }
         }
     }
-    let mut groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for (i, id) in ids.iter().enumerate() {
-        let r = find(&mut parent, i);
-        groups.entry(r).or_default().push(id.clone());
+    // Shifts against the first member of each group: `shift(j) = shift(i) - d`. A link that
+    // contradicts the shifts found already is left out.
+    let mut rel: Vec<Option<i64>> = vec![None; ids.len()];
+    let mut out = Components::default();
+    for root in 0..ids.len() {
+        if rel[root].is_some() {
+            continue;
+        }
+        rel[root] = Some(0);
+        let mut group = vec![root];
+        let mut queue = VecDeque::from([root]);
+        while let Some(i) = queue.pop_front() {
+            let base = rel[i].unwrap_or(0);
+            for &(j, d) in &links[i] {
+                if rel[j].is_none() {
+                    rel[j] = Some(norm(base - d));
+                    group.push(j);
+                    queue.push_back(j);
+                }
+            }
+        }
+        group.sort_unstable();
+        out.groups
+            .push(group.iter().map(|&i| ids[i].clone()).collect());
     }
-    groups.into_values().collect()
+    out.rel = ids
+        .iter()
+        .zip(rel)
+        .map(|(id, r)| (id.clone(), r.unwrap_or(0)))
+        .collect();
+    out
 }
 
 /// Re-anchors the base on recent content and lets it follow the source rate.
@@ -1171,7 +1497,7 @@ fn plans_of(name: &str, key: &Key, now: i64) -> Vec<(String, Plan)> {
                     generation: plan.map_or(0, |p| p.generation),
                     anchor: anchor.map(|p| p.base.shifted(p.target)),
                     next: anchor.and_then(|p| p.next.map(|(from, t)| (from, p.base.shifted(t)))),
-                    pts_shift: 0,
+                    pts_shift: if m.fed() { 0 } else { m.plan_shift() },
                     state: row.state,
                     reason: row.reason,
                     reason_ms,

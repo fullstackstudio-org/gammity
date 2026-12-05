@@ -136,6 +136,8 @@ pub struct Applied {
     pub anchor: Anchor,
     /// A next anchor and the PTS from which it holds.
     pub next: Option<(u64, Anchor)>,
+    /// The shift it applies (stage 3a): the anchors are in the PTS of the member plus this.
+    pub pts_shift: i64,
 }
 
 /// Counters of a member's buffer (for the tables).
@@ -194,6 +196,8 @@ pub struct MemberFacts {
     pub clock_bound_us: i64,
     /// The bound of the drift these rates were converted with, parts per billion.
     pub clock_drift_err_ppb: i64,
+    /// Whether the member applies a `pts_shift` (stage 3a); an older one is given none.
+    pub applies_pts_shift: bool,
 }
 
 impl MemberFacts {
@@ -242,7 +246,8 @@ pub struct Plan {
     pub anchor: Option<Anchor>,
     /// A next anchor and the PTS from which it holds (a coordinated change of the target).
     pub next: Option<(u64, Anchor)>,
-    /// Added to the member's source PTS (stage 3a); zero in stage 1.
+    /// Added to the member's source PTS (stage 3a: the same encode with other timestamps);
+    /// zero for a member on the timestamps of the plan.
     pub pts_shift: i64,
     /// The member's state as the decider sees it.
     pub state: AlignState,

@@ -1,6 +1,9 @@
 //! Simulation of cluster alignment (in the style of `election_sim.rs`): one channel on 2 to 8
 //! servers with their own lags, clocks (offsets and drift), jitter, losses and returns, input
-//! switches, controller changes and a jump of the source timeline.
+//! switches, controller changes and a jump of the source timeline. A server may receive the
+//! same encode through a hop that restamps it (its PTS moved by a constant, around the wrap;
+//! stage 3a), another encode of the channel (other digests), or run a version that does not
+//! apply PTS shifts.
 //!
 //! What runs is the real code of the decider side: [`Decider`], the [`ClockFit`] of every
 //! member and the conversions of the exchange ([`wire_plan`], [`member_facts`]). The members
@@ -131,10 +134,13 @@ struct Schedule {
     generation: u64,
     anchor: Anchor,
     next: Option<(u64, Anchor)>,
+    pts_shift: i64,
 }
 
 impl Schedule {
+    /// The moment of the member's PTS `pts` (shifted onto the plan's timeline first).
     fn time_of(&self, pts: u64) -> i64 {
+        let pts = pts_add(pts, self.pts_shift);
         match self.next {
             Some((from, a)) if gammity_core::align::schedule::pts_diff(pts, from) >= 0 => {
                 a.time_of(pts)
@@ -167,6 +173,12 @@ struct Node {
     next_kf: usize,
     /// The decider's clock fit of this member.
     fit: ClockFit,
+    /// Added to the PTS of every keyframe it receives (a hop that restamps the encode).
+    pts_offset: i64,
+    /// Another encode: its digests differ.
+    encode: u64,
+    /// A version that neither reports nor applies PTS shifts.
+    legacy: bool,
 }
 
 /// What a test sets up.
@@ -177,6 +189,12 @@ pub(crate) struct NodeSpec {
     pub max_s: f64,
     pub offset_s: f64,
     pub drift_ppm: i64,
+    /// Added to the PTS it receives (90 kHz ticks): the same encode restamped on the way.
+    pub pts_offset: i64,
+    /// Non-zero: another encode of the channel (other digests).
+    pub encode: u64,
+    /// A version without PTS shifts.
+    pub legacy: bool,
 }
 
 /// Something that happens during a run, at a second.
@@ -190,6 +208,8 @@ pub(crate) enum Event {
     ControllerChange(f64, i64),
     Request(Request),
     Fed(usize, bool),
+    /// The restamping hop of the node restarts with another PTS offset (ticks).
+    Restamp(usize, i64),
 }
 
 #[derive(Debug, Clone)]
@@ -286,6 +306,9 @@ pub(crate) fn run(sc: &Scenario) -> Outcome {
             held: VecDeque::new(),
             next_kf: 0,
             fit: ClockFit::new(),
+            pts_offset: n.pts_offset,
+            encode: n.encode,
+            legacy: n.legacy,
         })
         .collect();
     let mut host = Clock {
@@ -340,6 +363,7 @@ pub(crate) fn run(sc: &Scenario) -> Outcome {
                 }
                 Event::Request(r) => decider.request(KEY, *r),
                 Event::Fed(i, fed) => nodes[*i].fed = *fed,
+                Event::Restamp(i, offset) => nodes[*i].pts_offset = *offset,
             }
         }
         // The exchanges: plans out, facts back.
@@ -353,10 +377,12 @@ pub(crate) fn run(sc: &Scenario) -> Outcome {
                 && let Some(clock) = n.fit.estimate(sent)
             {
                 let wire = wire_plan(&clock, plan);
+                let legacy = n.legacy;
                 n.schedule = wire.anchor.map(|a| Schedule {
                     generation: wire.generation,
                     anchor: anchor_of(a),
                     next: wire.next.map(|x| (x.from_pts, anchor_of(x.anchor))),
+                    pts_shift: if legacy { 0 } else { wire.pts_shift },
                 });
             }
             let wire = facts_of(n, sc.manual);
@@ -390,11 +416,17 @@ pub(crate) fn run(sc: &Scenario) -> Outcome {
                     continue;
                 }
                 let local = n.clock.at(arrival);
-                n.received.push((kf.pts, kf.digest, local));
+                let pts = pts_add(kf.pts, n.pts_offset);
+                let digest = if n.encode == 0 {
+                    kf.digest
+                } else {
+                    digest(n.encode << 32, kf.digest)
+                };
+                n.received.push((pts, digest, local));
                 if n.received.len() > 6 {
                     n.received.remove(0);
                 }
-                n.held.push_back((n.next_kf - 1, kf.pts, local));
+                n.held.push_back((n.next_kf - 1, pts, local));
             }
             // What leaves the buffer before the end of this second goes out at the moment the
             // schedule in force names (decided when it leaves, as the playout does).
@@ -527,6 +559,7 @@ fn facts_of(n: &Node, manual: bool) -> WireFacts {
                 from_pts: from,
                 anchor: wire_anchor(a),
             }),
+            pts_shift: s.pts_shift,
         }),
         policy: WirePolicy {
             retarget: if manual {
@@ -538,6 +571,7 @@ fn facts_of(n: &Node, manual: bool) -> WireFacts {
             tolerance_ms: 250,
         },
         counters: WireCounters::default(),
+        applies_pts_shift: !n.legacy,
     }
 }
 
@@ -549,6 +583,9 @@ pub(crate) fn spec(rng: &mut Rng, lag_s: f64, floor_s: f64, max_s: f64) -> NodeS
         max_s,
         offset_s: rng.range(-10_000, 10_000) as f64 / 1000.0,
         drift_ppm: rng.range(-100, 101),
+        pts_offset: 0,
+        encode: 0,
+        legacy: false,
     }
 }
 
@@ -847,5 +884,147 @@ mod tests {
         assert_eq!(out.delays[2], 2 * S);
         assert_eq!(out.states[0], AlignState::Aligned);
         assert!(out.moves.is_empty());
+    }
+
+    /// A PTS offset near half the 33-bit space: the shift is taken the short way around the
+    /// wrap.
+    const RESTAMP: i64 = (1 << 32) + 12_345;
+
+    fn three(seed: u64) -> Vec<NodeSpec> {
+        let mut rng = Rng::new(seed);
+        vec![
+            spec(&mut rng, 0.0, 2.0, 30.0),
+            spec(&mut rng, 4.0, 2.0, 30.0),
+            spec(&mut rng, 9.0, 2.0, 30.0),
+        ]
+    }
+
+    #[test]
+    fn a_server_behind_a_restamping_hop_aligns_with_the_others() {
+        let mut nodes = three(31);
+        nodes[1].pts_offset = RESTAMP;
+        let mut sc = Scenario::new(31, nodes, 600);
+        // The hop restarts with another offset: the server is matched again.
+        sc.events = vec![(300, Event::Restamp(1, -77_777_777))];
+        let out = run(&sc);
+        assert!(out.first_plan_s.is_some_and(|s| s < 40), "{out:?}");
+        assert!(
+            out.states.iter().all(|s| *s == AlignState::Aligned),
+            "{:?}",
+            out.states
+        );
+        assert!(close(out.delays[0], 11 * S, 20_000), "{:?}", out.delays);
+        assert!(close(out.delays[1], 7 * S, 20_000), "{:?}", out.delays);
+        assert!(close(out.delays[2], 2 * S, 20_000), "{:?}", out.delays);
+        assert!(out.moves.is_empty(), "{:?}", out.moves);
+        assert!(out.violations.is_empty(), "{:?}", out.violations);
+        assert!(out.max_spread_us < 10_000, "{}", out.max_spread_us);
+        eprintln!(
+            "restamped: {} keyframes compared, worst spread {} us",
+            out.compared, out.max_spread_us
+        );
+    }
+
+    #[test]
+    fn the_first_plan_waits_for_a_restamped_slowest_server() {
+        let mut nodes = three(53);
+        nodes[2].pts_offset = RESTAMP;
+        let out = run(&Scenario::new(53, nodes, 200));
+        let first = out.targets.first().unwrap().1;
+        assert!(close(first, 11 * S, 20_000), "{first}");
+        assert!(out.moves.is_empty(), "{:?}", out.moves);
+        assert!(
+            out.states.iter().all(|s| *s == AlignState::Aligned),
+            "{:?}",
+            out.states
+        );
+    }
+
+    #[test]
+    fn restamped_servers_stay_aligned_through_everything() {
+        for seed in 0..8u64 {
+            let n = 3 + usize::try_from(seed % 4).unwrap();
+            let mut sc = eventful(seed, n);
+            sc.nodes[1].pts_offset = RESTAMP;
+            sc.nodes[n - 1].pts_offset = -(1 << 30);
+            let out = run(&sc);
+            assert!(
+                out.violations.is_empty(),
+                "seed {seed}: {:?}",
+                out.violations
+            );
+            assert!(
+                out.max_spread_us < 10_000,
+                "seed {seed}: {}",
+                out.max_spread_us
+            );
+            assert!(
+                out.states.iter().all(|s| *s == AlignState::Aligned),
+                "seed {seed}: {:?}",
+                out.states
+            );
+            for (before, early, late) in &out.handovers {
+                for ((b, e), l) in before.iter().zip(early).zip(late) {
+                    assert!(close(*e, *b, 2_000), "seed {seed}: delay {b} -> {e}");
+                    assert!(close(*l, *b, 5_000), "seed {seed}: delay {b} -> {l}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_encode_stays_a_different_source() {
+        let mut nodes = three(37);
+        nodes[2].encode = 7;
+        nodes[2].pts_offset = RESTAMP;
+        let out = run(&Scenario::new(37, nodes, 300));
+        assert_eq!(out.states[0], AlignState::Aligned);
+        assert_eq!(out.states[1], AlignState::Aligned);
+        assert_eq!(out.states[2], AlignState::DifferentSource);
+        assert!(close(out.targets.last().unwrap().1, 6 * S, 20_000));
+    }
+
+    #[test]
+    fn a_server_without_shifts_is_never_given_one() {
+        // Two servers of a version without shifts on different timestamps: the plan can be on
+        // the timestamps of only one, the other stays out (as before stage 3a)...
+        let mut nodes = three(41);
+        nodes[0].legacy = true;
+        nodes[1].pts_offset = RESTAMP;
+        nodes[1].legacy = true;
+        let out = run(&Scenario::new(41, nodes, 300));
+        assert_eq!(
+            out.states[1],
+            AlignState::DifferentSource,
+            "{:?}",
+            out.states
+        );
+        assert_eq!(out.states[0], AlignState::Aligned);
+        assert_eq!(out.states[2], AlignState::Aligned);
+        assert!(out.violations.is_empty(), "{:?}", out.violations);
+        // ... and a single one keeps its timestamps: the plan is on them and the others shift
+        // (once with the old server on the original timestamps, once behind the hop).
+        let mut nodes = three(43);
+        nodes[0].legacy = true;
+        nodes[1].pts_offset = RESTAMP;
+        nodes[2].pts_offset = RESTAMP;
+        let out = run(&Scenario::new(43, nodes, 300));
+        assert!(
+            out.states.iter().all(|s| *s == AlignState::Aligned),
+            "{:?}",
+            out.states
+        );
+        assert!(out.violations.is_empty(), "{:?}", out.violations);
+        let mut nodes = three(47);
+        nodes[1].pts_offset = RESTAMP;
+        nodes[1].legacy = true;
+        let out = run(&Scenario::new(47, nodes, 300));
+        assert!(
+            out.states.iter().all(|s| *s == AlignState::Aligned),
+            "{:?}",
+            out.states
+        );
+        assert!(out.violations.is_empty(), "{:?}", out.violations);
+        assert!(out.max_spread_us < 10_000, "{}", out.max_spread_us);
     }
 }

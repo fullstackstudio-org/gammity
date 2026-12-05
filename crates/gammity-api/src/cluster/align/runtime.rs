@@ -104,7 +104,8 @@ pub fn hold_schedule(stream: &LocalStream) -> Option<Schedule> {
     Some(Schedule {
         generation: old.generation + 1,
         anchor: Anchor {
-            pts: edge.pts,
+            // The edge is in the member's own PTS, the anchor in the plan's (shifted) PTS.
+            pts: old.shifted(edge.pts),
             at: edge.at + delay,
             rate_ppb: old.anchor.rate_ppb,
         },

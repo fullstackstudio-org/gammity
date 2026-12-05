@@ -21,6 +21,10 @@
 //!   still knows the lag of the node that is away), and the survivors' outputs stay together;
 //! - a full restart of the cluster lands on the same target.
 //!
+//! One node may receive the same encode through a restamping hop (the test moves every PTS,
+//! DTS and PCR of its source by a constant that makes them wrap a few seconds in): it is
+//! matched on its keyframe digests alone and aligns with the others (stage 3a).
+//!
 //! The same alignment, and a restart of the slowest node, are repeated for a radio programme
 //! (audio only, PCR on the audio PID) and for a channel passed on scrambled: those are
 //! identified by a grid of their PCR instead of keyframes. Their receivers know the frames by
@@ -36,7 +40,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -100,6 +104,13 @@ impl Source {
 
     /// Like [`Source::start`], carrying `mode`; radio and scrambled frames are tagged.
     fn start_as(mode: Mode, port: u16, lag_s: u64, epoch: Instant) -> Self {
+        Self::start_with(mode, port, lag_s, epoch, None)
+    }
+
+    /// Like [`Source::start_as`]; with `restamp`, every frame is tagged (so every keyframe has
+    /// its own digest, as real pictures do) and its PTS, DTS and PCR are moved by that many
+    /// 90 kHz ticks (zero: none): the same encode behind a hop that restamps it.
+    fn start_with(mode: Mode, port: u16, lag_s: u64, epoch: Instant, restamp: Option<u64>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
@@ -112,8 +123,11 @@ impl Source {
                 let due = begin + Duration::from_millis(j * 1000 / FPS);
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 let mut bytes = ts.frames(1);
-                if mode != Mode::Video {
+                if mode != Mode::Video || restamp.is_some() {
                     tag_frame(&mut bytes, FIRST_FRAME + j);
+                }
+                if let Some(offset) = restamp {
+                    restamp_packets(&mut bytes, offset);
                 }
                 for chunk in bytes.chunks(7 * 188) {
                     let _ = sock.send_to(chunk, ("127.0.0.1", port));
@@ -153,6 +167,16 @@ impl Receiver {
             Mode::Video => keyframe_of,
             Mode::Audio | Mode::Scrambled => tagged_second_of,
         };
+        Self::start_with(frame_of)
+    }
+
+    /// A receiver of keyframes whose PTS a hop moved by `offset` ticks (set when the hop
+    /// starts).
+    fn start_restamped(offset: Arc<AtomicU64>) -> Self {
+        Self::start_with(move |p| keyframe_at(p, offset.load(Ordering::Relaxed)))
+    }
+
+    fn start_with(frame_of: impl Fn(&[u8]) -> Option<u64> + Send + 'static) -> Self {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
@@ -198,6 +222,11 @@ impl Drop for Receiver {
 
 /// The frame number of the video PES that starts in `packet` when it is a keyframe.
 fn keyframe_of(packet: &[u8]) -> Option<u64> {
+    keyframe_at(packet, 0)
+}
+
+/// Like [`keyframe_of`], for a stream whose PTS were moved by `offset` ticks.
+fn keyframe_at(packet: &[u8], offset: u64) -> Option<u64> {
     if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
         return None;
     }
@@ -219,8 +248,67 @@ fn keyframe_of(packet: &[u8]) -> Option<u64> {
         | u64::from(b[2] >> 1) << 15
         | u64::from(b[3]) << 7
         | u64::from(b[4] >> 1);
+    let pts = pts.wrapping_sub(offset) & MASK33;
     let frame = pts.checked_sub(PTS_BASE)? / FRAME_TICKS;
     frame.is_multiple_of(GOP).then_some(frame)
+}
+
+/// The 33-bit mask of PTS and PCR bases.
+const MASK33: u64 = (1 << 33) - 1;
+
+/// Moves every PCR, PTS and DTS in `bytes` by `offset` 90 kHz ticks, around the 33-bit wrap:
+/// what a hop that restamps a stream does.
+fn restamp_packets(bytes: &mut [u8], offset: u64) {
+    fn read_ts(b: &[u8]) -> u64 {
+        (u64::from(b[0] >> 1) & 7) << 30
+            | u64::from(b[1]) << 22
+            | u64::from(b[2] >> 1) << 15
+            | u64::from(b[3]) << 7
+            | u64::from(b[4] >> 1)
+    }
+    fn write_ts(b: &mut [u8], v: u64) {
+        b[0] = (b[0] & 0xF0) | (((v >> 30) & 7) as u8) << 1 | 1;
+        b[1] = (v >> 22) as u8;
+        b[2] = (((v >> 15) & 0x7F) as u8) << 1 | 1;
+        b[3] = (v >> 7) as u8;
+        b[4] = ((v & 0x7F) as u8) << 1 | 1;
+    }
+    for p in bytes.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+        let mut at = 4;
+        if p[3] & 0x20 != 0 {
+            let len = usize::from(p[4]);
+            if len >= 7 && p[5] & 0x10 != 0 {
+                let base = u64::from(p[6]) << 25
+                    | u64::from(p[7]) << 17
+                    | u64::from(p[8]) << 9
+                    | u64::from(p[9]) << 1
+                    | u64::from(p[10] >> 7);
+                let base = base.wrapping_add(offset) & MASK33;
+                p[6] = (base >> 25) as u8;
+                p[7] = (base >> 17) as u8;
+                p[8] = (base >> 9) as u8;
+                p[9] = (base >> 1) as u8;
+                p[10] = (p[10] & 0x7F) | (((base & 1) as u8) << 7);
+            }
+            at += 1 + len;
+        }
+        if p[1] & 0x40 == 0 || at + 14 > TS_PACKET_SIZE {
+            continue;
+        }
+        let pes = &mut p[at..];
+        if pes[..3] != [0, 0, 1] {
+            continue;
+        }
+        let flags = pes[7] >> 6;
+        if flags & 2 != 0 {
+            let v = read_ts(&pes[9..14]).wrapping_add(offset) & MASK33;
+            write_ts(&mut pes[9..14], v);
+        }
+        if flags == 3 && pes.len() >= 19 {
+            let v = read_ts(&pes[14..19]).wrapping_add(offset) & MASK33;
+            write_ts(&mut pes[14..19], v);
+        }
+    }
 }
 
 /// Writes frame number `frame` into every audio packet and every video packet that does not
@@ -474,7 +562,18 @@ fn start_rig(tag: &str) -> Rig {
 }
 
 fn start_rig_as(mode: Mode, tag: &str) -> Rig {
-    let receivers: Vec<Receiver> = (0..3).map(|_| Receiver::start_as(mode)).collect();
+    start_rig_with(mode, tag, None)
+}
+
+/// Like [`start_rig_as`] for video; `offsets`: the PTS offset of a restamping hop per node
+/// (zero without one, set before the sources start), which its receiver takes off again.
+fn start_rig_with(mode: Mode, tag: &str, offsets: Option<&[Arc<AtomicU64>]>) -> Rig {
+    let receivers: Vec<Receiver> = (0..3)
+        .map(|i| match offsets {
+            Some(o) => Receiver::start_restamped(Arc::clone(&o[i])),
+            None => Receiver::start_as(mode),
+        })
+        .collect();
     let inputs: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let mut options = Options::default();
     for (i, offset_ms) in [0i64, 1500, -2500].into_iter().enumerate() {
@@ -1205,4 +1304,61 @@ fn a_standby_pair_hands_over_the_decider_and_the_output_continues_in_step() {
     }
     drop(witness);
     eprintln!("gaps: {gaps:?}");
+}
+
+/// The PTS offset of the restamping hop: the restamped source wraps 15 s after it starts.
+const RESTAMP: u64 = (1 << 33) - (PTS_BASE + FIRST_FRAME * FRAME_TICKS) - 15 * 90_000;
+/// Where the original encode's timestamps are: half the PTS space away from the hop's (a
+/// difference of a few minutes or less is taken for content that repeats, not a restamp).
+const ORIGINAL: u64 = 1 << 32;
+
+#[test]
+fn a_server_behind_a_restamping_hop_aligns_with_the_others() {
+    let offsets: Vec<Arc<AtomicU64>> = (0..3).map(|_| Arc::new(AtomicU64::new(ORIGINAL))).collect();
+    let rig = start_rig_with(Mode::Video, "align-restamp", Some(&offsets));
+    let controller = rig.cluster.stable_controller();
+    // The node behind the hop is not the controller: the middle one, 4 s behind.
+    let slowest = (controller + 1) % 3;
+    let middle = (controller + 2) % 3;
+    let mut lags = [0u64; 3];
+    lags[middle] = 4;
+    lags[slowest] = 9;
+    offsets[middle].store(RESTAMP, Ordering::Relaxed);
+    let nodes = [0usize, 1, 2];
+    let epoch = Instant::now();
+    let _sources: Vec<Source> = (0..3)
+        .map(|i| {
+            // Every source tags its frames (so all carry the same pictures); the middle one
+            // has other timestamps.
+            let offset = offsets[i].load(Ordering::Relaxed);
+            Source::start_with(Mode::Video, rig.inputs[i], lags[i], epoch, Some(offset))
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(9));
+    let took = wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned, one behind a restamping hop",
+        Duration::from_secs(30),
+    );
+    eprintln!("restamped: aligned after {took:?} (controller n{controller}, hop on n{middle})");
+    let all: Vec<&Receiver> = rig.receivers.iter().collect();
+    // The hop's PTS wrap while the outputs are compared.
+    assert_settled(&all, "with one server behind a restamping hop");
+    let from = newest_common(&all);
+    std::thread::sleep(Duration::from_secs(10));
+    let (worst, compared) = spread(&all, from);
+    eprintln!("restamped: keyframes within {worst:?} over {compared} frames");
+    assert_together(&all, from, "after the restamped PTS wrapped");
+    let delays: Vec<i64> = nodes
+        .iter()
+        .map(|&i| target_delay(&rig.cluster, i))
+        .collect();
+    near(delays[controller], 11_000, "the fastest holds 11 s");
+    near(delays[middle], 7_000, "the restamped one holds 7 s");
+    near(delays[slowest], 2_000, "the slowest holds 2 s");
+    assert!(
+        all_aligned(&rig.cluster, &nodes),
+        "still aligned after the wrap"
+    );
 }

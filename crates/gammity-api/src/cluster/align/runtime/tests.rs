@@ -211,6 +211,31 @@ fn a_hold_needs_a_plan_and_a_live_edge() {
 }
 
 #[test]
+fn a_hold_keeps_the_delay_of_a_member_with_a_pts_shift() {
+    // The live edge is in the member's own PTS; the anchor of a schedule is in the shifted
+    // PTS of the plan. The hold must send the picture at the edge `delay` after it arrived.
+    let now = Now::take();
+    let mut s = stream("news", &now);
+    let shift = -(1i64 << 32) + 12_345;
+    let mut old = Schedule::new(
+        2,
+        CoreAnchor {
+            pts: 1,
+            at: now.instant,
+            rate_ppb: 0,
+        },
+    );
+    old.pts_shift = shift;
+    s.schedule = Some(old);
+    let hold = hold_schedule(&s).unwrap();
+    assert_eq!(hold.pts_shift, shift);
+    let edge = s.status.facts.edge.unwrap();
+    let delay = s.status.facts.delay.unwrap();
+    let shifted = hold.shifted(edge.pts);
+    assert_eq!(hold.anchor_for(shifted).time_of(shifted), edge.at + delay);
+}
+
+#[test]
 fn an_actor_name_is_cut_and_stripped_of_control_characters() {
     assert_eq!(sanitize_actor("  ad\u{0}min\n\u{1b}[31m  "), "admin[31m");
     let long = "x".repeat(500);

@@ -225,6 +225,9 @@ pub struct WireApplied {
     /// The next anchor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<WireNext>,
+    /// The shift of the plan it applies (stage 3a).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pts_shift: i64,
 }
 
 /// The policy of a channel on the wire.
@@ -317,6 +320,10 @@ pub struct WireFacts {
     /// Counters.
     #[serde(default)]
     pub counters: WireCounters,
+    /// The member applies the `pts_shift` of its plans everywhere (stage 3a). A member that
+    /// does not say so is only given plans without a shift.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub applies_pts_shift: bool,
 }
 
 #[allow(
@@ -325,6 +332,14 @@ pub struct WireFacts {
 )]
 fn is_zero(v: &i64) -> bool {
     *v == 0
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 mod hex64 {
@@ -481,6 +496,7 @@ pub fn wire_facts(now: &Now, stream: &LocalStream) -> WireFacts {
                 from_pts: *from,
                 anchor: wire_of_core(now, a),
             }),
+            pts_shift: s.pts_shift,
         }),
         policy: WirePolicy {
             retarget: if stream.policy.auto {
@@ -496,6 +512,7 @@ pub fn wire_facts(now: &Now, stream: &LocalStream) -> WireFacts {
             steps_drop,
             gaps,
         },
+        applies_pts_shift: true,
     }
 }
 
@@ -605,6 +622,7 @@ pub fn member_facts(node: &str, clock: &Estimate, f: &WireFacts) -> MemberFacts 
                 .next
                 .as_ref()
                 .map(|n| (n.from_pts, plan_anchor(clock, &n.anchor))),
+            pts_shift: a.pts_shift,
         }),
         policy: Policy {
             auto: f.policy.retarget == RetargetWire::Auto,
@@ -618,6 +636,7 @@ pub fn member_facts(node: &str, clock: &Estimate, f: &WireFacts) -> MemberFacts 
         },
         clock_bound_us: clock.bound_us,
         clock_drift_err_ppb: clock.drift_err_ppb,
+        applies_pts_shift: f.applies_pts_shift,
     }
 }
 
