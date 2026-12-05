@@ -112,9 +112,13 @@ rarely, and why every move happens on **all members at the same picture and the 
   skip.
 - A **single server that deviates** (after an outage, a local input switch, a late start) is put back on the unchanged
   group schedule by itself, with a wait or a skip at a keyframe. Nothing happens to the other servers.
-- **While a server starts** (the first alignment, a restart) it plays with its minimum until it has its plan, then
-  steps onto the schedule. Measured: a restarted server reported `aligned` 5.5 s after it was running again, but the
-  first keyframes it sent were about 175 ms off the other servers (see [Measured](#measured)).
+- **While a server starts** (a restart, a stream turned on) it holds its output back until it has its plan, for at
+  most 8 seconds after the first content arrived, and then starts on the schedule: its first keyframe is aligned like
+  every other one. Content that is already overdue on the plan by then is skipped, so the start is at most a few
+  seconds later than it would be with the minimum alone. Without a plan in those 8 seconds (no controller, or the
+  very first start of a cluster, where the decider first collects every server's keyframes) it plays with its
+  minimum and steps onto the plan when it comes. A server that is `alone` does not wait. See
+  [Measured](#measured).
 - Output timestamps stay continuous across every wait and skip (PCR, PTS, DTS and continuity counters are folded), so
   receivers see a pause or a jump in content, not a timestamp error. This also means `processing.timestamps:
   passthrough` is not kept through an aligned buffer (a validation warning says so).
@@ -164,7 +168,7 @@ The state of a stream on one server (`align.state` in the API, the first word on
 | `behind` | Too late for the group: plays with its minimum. Reason `too_far_behind`, with the seconds it lacks. |
 | `ahead` | Too early for the group: holds its maximum. Reason `max_reached` (the seconds it would still need) or `byte_cap` (the `max_bitrate_mbps` cap leaves less room than the maximum). |
 | `alone` | Alone in its set, or no cluster: plays with its minimum. |
-| `no_plan` | No plan yet (a first start, or no decider): plays with its minimum. |
+| `no_plan` | No plan yet (a first start, or no decider): holds the output back for up to 8 s after the start, then plays with its minimum. |
 | `different_source` | The content is not on the timeline of the plan (another encoder, a jump of the source). Reason `timeline_jump`. The server plays on without a step until the decider has a plan for the new timeline. |
 | `unsupported` | The stream has no clear video and no PCR to sample: reason `no_pcr`. A server of stage 1 says `no_video` for every stream without video. |
 | `fed_by_member` | The input on air pulls the channel from another member of the set. |
@@ -367,7 +371,13 @@ VM shared with other jobs, debug build, TSDuck 3.45, ffmpeg 8.0.1.
 |---|---|---|---|---|
 | A | 50 | 600 s | 288 | 12.0 ms / 7.8 ms / 3.6 ms |
 | B | 250 | 240 s | 108 | 97.9 ms / 95.6 ms / 5.9 ms |
+| C | 100 | 4 x 100 s | 145 | 12.2 ms / 8.5 ms / 4.3 ms |
 
+- Run C is four runs of 100 s each at the default `tolerance_ms` 100 (two with the restart of the middle server,
+  two with the slowest; two before and two with the start hold), pooled: the spread at 100 is the same as at 50. Two
+  attempts at a single 600 s run at 100 failed while the VM was loaded by other jobs (load 4 to 14 on 14 cores): the
+  input of one server fell up to 1.4 s behind, an output carried a damaged keyframe, and in one run the controller
+  moved and the new decider's plan left all three `behind`. These are not counted.
 - All three servers were `aligned` 22 s after the start; the target stayed at 13.17 s (13171 to 13176 ms in run A).
 - No keyframe on any output was foreign to the source, and the servers that were not restarted never left `aligned`.
 - **Tolerance.** In run B the third server settled about 38 ms early on average and sometimes 95 ms: it was within
@@ -376,8 +386,38 @@ VM shared with other jobs, debug build, TSDuck 3.45, ffmpeg 8.0.1.
   needs a tighter spread sets it lower; the test uses 50.
 - **Restart.** The slowest server was stopped (SIGKILL) at 40% of the window and started 8 s later; both runs
   show `aligned` again 5.5 s after it was running. The other two servers did not move. While it started, the restarted server
-  sent 2 keyframes about 175 ms away from the others (177.7 ms in run A, 176.5 ms in run B). Those two are reported
-  separately from the spread above and the test allows up to 500 ms for them. Every keyframe after that was within the
-  steady-state spread.
+  sent 2 keyframes about 175 ms away from the others (177.7 ms in run A, 176.5 ms in run B). Every keyframe after that
+  was within the steady-state spread. Runs A and B were made before the start hold (below).
 - Not measured: a restart of the fastest server or of the controller, runs on release builds or on separate machines
   (the relays and the three servers share one VM clock), and real satellite or CDN input.
+
+### A restart, keyframe by keyframe
+
+The same test with a 100 s window and `tolerance_ms` 100 lists the first keyframes the restarted server sent, with
+the state its buffer was in when it placed each one (from its debug log) and the offset to the other two servers (its
+arrival minus theirs, from the captures). Times are seconds after the server was started again.
+
+Before the start hold, both keyframes sent before the plan came were placed in `no_plan`, played with the minimum:
+
+| Restarted server | Plan came at | Keyframe out at | State | Offset |
+|---|---|---|---|---|
+| slowest (lag 11 s, holds 2.17 s) | 3.2 to 5.2 s | 3.2 s, 5.2 s | `no_plan` | -171 ms, -167 ms |
+| | | 7.4 s and after | `aligned` | -6 to +5 ms |
+| middle (lag 5 s, holds 8.18 s) | 2.7 to 4.7 s | 2.7 s, 4.7 s | `no_plan` | -6188 ms, -6181 ms |
+| | | 12.9 s and after | `aligned` | -8 to +8 ms |
+
+So the ~175 ms were not a convergence: they are the difference between the minimum (2 s) and what the plan asks of
+the slowest server (2.17 s; the group target sits a little above `lag + min_s` of the slowest server). A server that
+is not the slowest was seconds early, then paused for the difference when the plan came (6.2 s for the middle one).
+
+With the start hold (the server sends nothing until the plan comes, at most 8 s after its first content):
+
+| Restarted server | Plan came at | First keyframe out at | Offset of the first keyframes |
+|---|---|---|---|
+| slowest | 3.17 s | 4.44 s | -2.5 ms, -0.4 ms, -2.7 ms |
+| middle | 3.44 s | 9.90 s | -5.3 ms, -3.1 ms, -4.8 ms |
+
+The slowest server starts 1.2 s later than without the hold (its first GOP was overdue on the plan by the time the
+plan came, and was skipped); the middle server starts 7.2 s later than with its minimum, but without the 6.2 s pause
+that followed. Both were `aligned` again 4.0 to 4.6 s after the start.
+

@@ -553,6 +553,21 @@ fn set(c: &TestCluster, i: usize) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The generation and target of the plan on `i` once they have not changed for 3 s (three
+/// rounds of the decider) and all three members are aligned on it.
+fn settled_plan(c: &TestCluster, i: usize) -> (u64, i64) {
+    let read = |c: &TestCluster| {
+        let s = set(c, i);
+        let plan = (s["generation"].as_u64()?, s["target_ms"].as_i64()?);
+        (s["aligned"].as_u64() == Some(3)).then_some(plan)
+    };
+    c.wait_for_value("a settled plan", Duration::from_secs(60), |c| {
+        let before = read(c)?;
+        std::thread::sleep(Duration::from_secs(3));
+        read(c).filter(|now| *now == before)
+    })
+}
+
 fn member(set: &Value, node: &str) -> Value {
     set["members"]
         .as_array()
@@ -684,10 +699,11 @@ fn three_servers_with_lags_of_0_4_and_9_seconds_align_and_stay_aligned() {
     near(delays[middle], 7_000, "the middle one holds 7 s");
     near(delays[slowest], 2_000, "the slowest holds 2 s");
     check_api(&rig.cluster, controller, slowest);
-    let generation = set(&rig.cluster, controller)["generation"]
-        .as_u64()
-        .unwrap();
-    let target = set(&rig.cluster, controller)["target_ms"].as_i64().unwrap();
+    // `check_api` asks for Fit and Tighten. Tighten takes the target from the latest keyframe
+    // of the slowest server, so it may move the target by a millisecond or two (a new
+    // generation), and the decider handles a request on its next round (once a second): read
+    // the plan only once it has stayed the same over a few rounds.
+    let (generation, target) = settled_plan(&rig.cluster, controller);
     near(target, 11_000, "the group target");
 
     // 2. The slowest node is killed and comes back: no target moves anywhere.
