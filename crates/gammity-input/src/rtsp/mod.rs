@@ -193,6 +193,11 @@ fn key_of(url: &Url, input: &RtspInput) -> SourceKey {
     input.username.hash(&mut hasher);
     input.password.as_ref().map(|p| p.raw()).hash(&mut hasher);
     input.tls_verify.hash(&mut hasher);
+    input
+        .guard
+        .as_ref()
+        .map(|g| &g.allowed_hosts)
+        .hash(&mut hasher);
     SourceKey::new(format!("{url} #{:016x}", hasher.finish()))
 }
 
@@ -227,6 +232,11 @@ impl SourceFactory for RtspFactory {
                 timeout,
                 tls_verify: self.input.tls_verify,
                 guard: None,
+                trust: self
+                    .input
+                    .guard
+                    .as_ref()
+                    .map(|g| gammity_core::HostTrust::new(&g.allowed_hosts)),
             }),
             base_delay: Duration::from_secs(u64::from(self.input.reconnect_delay_s))
                 .max(MIN_BACKOFF),
@@ -290,6 +300,8 @@ struct Settings {
     tls_verify: bool,
     /// The addresses a resolved target may connect to (`None`: the configured address).
     guard: Option<gammity_core::AddressGuard>,
+    /// The input's own `guard` (an input a provisioning hook wrote), per host.
+    trust: Option<gammity_core::HostTrust>,
 }
 
 struct RtspSource {
@@ -453,8 +465,8 @@ impl Conn {
         let tls = url.scheme() == "rtsps";
         let port = url.port().unwrap_or(if tls { 322 } else { 554 });
         let connect = async {
-            match settings.guard {
-                // A resolved target: only the addresses its guard allows.
+            match crate::resolve::caller_guard(settings.guard, settings.trust.as_ref(), &host) {
+                // A resolved target or a guarded input: only the addresses its guard allows.
                 Some(guard) => {
                     let addrs = crate::resolve::allowed_addrs(&host, port, guard)
                         .await

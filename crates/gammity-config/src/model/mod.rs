@@ -114,8 +114,8 @@ pub use input::{
     CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,
     FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput,
     HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput, Input,
-    PcapInput, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode,
-    StableMode, StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
+    InputGuard, PcapInput, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput,
+    SrtMode, StableMode, StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
     Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkSrt,

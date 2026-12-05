@@ -1128,3 +1128,51 @@ async fn playlist_hosts_inherit_the_headers_but_a_foreign_hook_mirror_does_not()
         "the configured host keeps its headers"
     );
 }
+
+/// A provisioned input (`guard`) whose playlist host is listed never fetches a segment at a
+/// loopback address the playlist names, unless that address is listed too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_input_never_fetches_a_loopback_segment() {
+    let pieces = Arc::new(pieces());
+    let port = Arc::new(std::sync::atomic::AtomicU16::new(0));
+    let server = {
+        let (pieces, port) = (Arc::clone(&pieces), Arc::clone(&port));
+        start_server(move |r| match r.path.as_str() {
+            "/live.m3u8" => {
+                let segment = format!("http://127.0.0.1:{}/seg.ts", port.load(Ordering::SeqCst));
+                Response::ok(playlist(1, 0, &[&extinf(0.5, &segment)], true))
+            }
+            "/seg.ts" => Response::ok(pieces[0].clone()),
+            _ => Response::status(404),
+        })
+        .await
+    };
+    port.store(server.port, Ordering::SeqCst);
+    let url = format!("http://localhost:{}/live.m3u8", server.port);
+    let guarded = |hosts: &[&str]| {
+        HlsFactory::new(&hls_input(
+            url.clone(),
+            serde_json::json!({ "guard": { "allowed_hosts": hosts } }),
+        ))
+        .unwrap()
+    };
+
+    let reg = registry();
+    let sub = subscribe(&reg, guarded(&["localhost"]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.count("/live.m3u8") < 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Time for the segment request that must not come.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(server.count("/live.m3u8") >= 1, "{:?}", server.paths());
+    assert_eq!(server.count("/seg.ts"), 0, "{:?}", server.paths());
+    drop(sub);
+
+    // Listed, the same segment is fetched.
+    let reg = registry();
+    let mut sub = subscribe(&reg, guarded(&["localhost", "127.0.0.1"]));
+    let (got, _, _) = collect(&mut sub, 188, Duration::from_secs(10)).await;
+    assert!(!got.is_empty(), "no media from the listed segment host");
+    assert!(server.count("/seg.ts") >= 1);
+}

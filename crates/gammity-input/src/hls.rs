@@ -292,6 +292,12 @@ fn key_of(url: &Url, mirrors: &[Url], input: &HlsInput) -> SourceKey {
     input.cache_buster.hash(&mut hasher);
     // Stable mode changes what the driver publishes (unpaced, untouched).
     input.stable.as_ref().map(|s| s.delay_s).hash(&mut hasher);
+    // A guarded input never shares a source with an unguarded one.
+    input
+        .guard
+        .as_ref()
+        .map(|g| &g.allowed_hosts)
+        .hash(&mut hasher);
     SourceKey::new(format!("{url} #{:016x}", hasher.finish()))
 }
 
@@ -309,27 +315,31 @@ impl SourceFactory for HlsFactory {
             .unwrap_or_else(|| gammity_core::USER_AGENT.to_owned());
         let timeout = Duration::from_secs(u64::from(self.input.segment_timeout_s));
         // A bound input sends its configured headers only to addresses that may have them, so
-        // they go per request; the DNS resolver and the redirects follow the target's guard.
-        let (headers, resolve, dns, redirect) = match &self.resolve {
+        // they go per request. The DNS resolver, the redirects and every playlist and segment
+        // request of a bound or guarded input follow its guard (the target's, or the input's
+        // own `guard`).
+        let guard = (self.resolve.is_some() || self.input.guard.is_some())
+            .then(|| Arc::new(GuardSlot::new(self.input.guard.as_ref())));
+        let (dns, redirect) = match &guard {
             None => (
-                headers,
-                None,
                 RotatingResolver::new(),
                 reqwest::redirect::Policy::limited(MAX_REDIRECTS),
             ),
-            Some(binding) => {
-                let guard = Arc::new(GuardSlot::default());
-                (
-                    HeaderMap::new(),
-                    Some(HlsResolving {
-                        http: HttpResolving::new(Arc::clone(binding), Arc::clone(&guard), headers),
-                        refresh: None,
-                        current: None,
-                    }),
-                    RotatingResolver::guarded(Arc::clone(&guard)),
-                    redirect_policy(MAX_REDIRECTS, guard),
-                )
-            }
+            Some(guard) => (
+                RotatingResolver::guarded(Arc::clone(guard)),
+                redirect_policy(MAX_REDIRECTS, Arc::clone(guard)),
+            ),
+        };
+        let (headers, resolve) = match (&self.resolve, &guard) {
+            (Some(binding), Some(guard)) => (
+                HeaderMap::new(),
+                Some(HlsResolving {
+                    http: HttpResolving::new(Arc::clone(binding), Arc::clone(guard), headers),
+                    refresh: None,
+                    current: None,
+                }),
+            ),
+            _ => (headers, None),
         };
         let client = Client::builder()
             .user_agent(user_agent)
@@ -375,6 +385,7 @@ impl SourceFactory for HlsFactory {
                 pending_discontinuity: false,
                 configured: (self.url.clone(), self.mirrors.clone()),
                 resolve,
+                guard,
             },
             player: Player {
                 rx,
@@ -586,6 +597,8 @@ struct Fetcher {
     /// The configured URL and mirrors.
     configured: (Url, Vec<Url>),
     resolve: Option<HlsResolving>,
+    /// The address guard of a bound or guarded input.
+    guard: Option<Arc<GuardSlot>>,
 }
 
 /// The variants of a master playlist from the highest to the lowest bandwidth.
@@ -1442,6 +1455,11 @@ impl Fetcher {
         no_cache: bool,
     ) -> Result<(Url, Vec<u8>), FetchError> {
         let work = async {
+            // A playlist may name any address: an address literal is checked here, a name by
+            // the DNS resolver.
+            if self.guard.as_ref().is_some_and(|g| !g.allows_url(url)) {
+                return Err(FetchError::failed("address not allowed"));
+            }
             let mut request = self.client.get(url.clone());
             if let Some(r) = &self.resolve {
                 request = request.headers(r.http.headers_for(self.mirrors.url(via)));
@@ -1749,6 +1767,7 @@ mod tests {
             pending_discontinuity: false,
             configured: (factory.url, Vec::new()),
             resolve: None,
+            guard: None,
         };
         assert_eq!(f.variant_index(&master), Some(2));
         let slow = || (Duration::from_secs(4), Duration::from_secs(4));

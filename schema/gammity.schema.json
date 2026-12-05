@@ -9126,6 +9126,17 @@
               "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputGuard"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The address guard of an input a `source.discover` hook wrote (set by provisioning): every\naddress it connects to, including redirects and HLS playlists and segments, is checked\nwhen it connects, and loopback, link-local, unspecified and multicast addresses are\nrefused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md."
+            },
             "headers": {
               "additionalProperties": {
                 "$ref": "#/$defs/Secret"
@@ -9270,6 +9281,17 @@
               "default": true,
               "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputGuard"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The address guard of an input a `source.discover` hook wrote (set by provisioning): every\naddress it connects to, including redirects and HLS playlists and segments, is checked\nwhen it connects, and loopback, link-local, unspecified and multicast addresses are\nrefused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md."
             },
             "headers": {
               "additionalProperties": {
@@ -9419,6 +9441,17 @@
               "default": true,
               "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputGuard"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The address guard of an input a `source.discover` hook wrote (set by provisioning): every\naddress it connects to, including redirects and HLS playlists and segments, is checked\nwhen it connects, and loopback, link-local, unspecified and multicast addresses are\nrefused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md."
             },
             "host": {
               "description": "Remote host (caller) or local address to bind (listener).",
@@ -9824,6 +9857,17 @@
               "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputGuard"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The address guard of an input a `source.discover` hook wrote (set by provisioning): every\naddress it connects to, including redirects and HLS playlists and segments, is checked\nwhen it connects, and loopback, link-local, unspecified and multicast addresses are\nrefused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md."
+            },
             "id": {
               "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
@@ -9939,6 +9983,17 @@
               "default": true,
               "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputGuard"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The address guard of an input a `source.discover` hook wrote (set by provisioning): every\naddress it connects to, including redirects and HLS playlists and segments, is checked\nwhen it connects, and loopback, link-local, unspecified and multicast addresses are\nrefused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md."
             },
             "id": {
               "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
@@ -10808,6 +10863,20 @@
           "type": "object"
         }
       ]
+    },
+    "InputGuard": {
+      "additionalProperties": false,
+      "description": "The address guard of an input (`guard`): set by provisioning on the inputs a\n`source.discover` hook wrote, with the `allowed_hosts` of the hook's endpoint at that time.",
+      "properties": {
+        "allowed_hosts": {
+          "description": "Hosts whose addresses are not restricted: exact names, `*.example.com` or IP\naddresses. Every other host may not resolve to (or be) a loopback, link-local,\nunspecified or multicast address.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "InputResolve": {
       "additionalProperties": false,

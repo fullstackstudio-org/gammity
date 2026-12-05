@@ -873,3 +873,121 @@ fn a_duplicated_marker_is_never_removed_silently() {
     assert!(next.stream("a-old").is_none());
     assert!(next.stream("copy-of-old").is_some());
 }
+
+#[test]
+fn every_input_of_an_answer_carries_the_address_guard() {
+    let c = cfg();
+    // A guard the answer sends itself does not count: it is replaced.
+    let a = answer_of(
+        &c,
+        &json!({ "channels": [ { "key": "k", "inputs": [
+            { "type": "http", "id": "h", "url": "https://origin.example.net/x.ts",
+              "guard": { "allowed_hosts": ["*"] } },
+            { "type": "hls", "id": "l", "url": "https://origin.example.net/x.m3u8" },
+            { "type": "rtsp", "id": "r", "url": "rtsp://cam.example.net/live" },
+            { "type": "srt", "id": "s", "mode": "caller", "host": "srt.example.net",
+              "port": 9000 },
+            { "type": "rtmp", "id": "m", "mode": "caller",
+              "url": "rtmp://origin.example.net/app/x" }
+        ] } ] }),
+    );
+    assert_eq!(a.skipped.count, 0, "{:?}", a.skipped);
+    let inputs = a.channels[0].inputs.as_ref().expect("inputs");
+    assert_eq!(inputs.len(), 5);
+    for input in inputs {
+        let guard = input.guard().expect("guard");
+        assert_eq!(guard.allowed_hosts, ["*.example.net", "198.51.100.7"]);
+    }
+    // The guarded stream is a valid config and keeps its guard when applied.
+    let next = applied(&c, &run(&c, &complete(vec![channel("g", "G", &url("g"))])));
+    let made = next.stream("a-g").expect("stream");
+    assert!(made.inputs[0].guard().is_some());
+    let errors: Vec<_> = validate(&next)
+        .into_iter()
+        .filter(|i| i.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn sensitive_input_fields_need_the_template() {
+    let mk = |input: Value| {
+        json!({ "channels": [
+            { "key": "bad", "inputs": [ input ] },
+            channel("good", "Good", &url("good")) ] })
+    };
+    let c = cfg();
+    let cases = [
+        (
+            json!({ "type": "http", "id": "h", "url": url("x"), "tls_verify": false }),
+            "inputs[0].tls_verify",
+        ),
+        (
+            json!({ "type": "rtsp", "id": "r", "url": "rtsps://cam.example.net/live",
+                    "tls_verify": false }),
+            "inputs[0].tls_verify",
+        ),
+        (
+            json!({ "type": "hls", "id": "h", "url": url("x"),
+                    "descramble": { "type": "biss", "key": "1234567890ABCDEF" } }),
+            "inputs[0].descramble",
+        ),
+        (
+            json!({ "type": "udp", "id": "u", "address": "239.255.0.1", "port": 1234,
+                    "interface": "eth0" }),
+            "inputs[0].interface",
+        ),
+        (
+            json!({ "type": "udp", "id": "u", "address": "239.255.0.1", "port": 1234,
+                    "source": "198.51.100.9" }),
+            "inputs[0].source",
+        ),
+        (
+            json!({ "type": "srt", "id": "s", "mode": "caller", "host": "srt.example.net",
+                    "port": 9000, "interface": "eth0" }),
+            "inputs[0].interface",
+        ),
+        (
+            json!({ "type": "srt", "id": "s", "mode": "caller", "bonding": "broadcast",
+                    "paths": [ { "host": "127.0.0.1", "port": 9000 },
+                               { "host": "srt.example.net", "port": 9000 } ] }),
+            "cannot be bonded",
+        ),
+    ];
+    for (input, why) in cases {
+        let a = answer_of(&c, &mk(input.clone()));
+        assert_eq!(a.channels.len(), 1, "{input}: {:?}", a.skipped);
+        assert_eq!(a.skipped.count, 1, "{input}");
+        let reason = a.skipped.first_reason.as_deref().unwrap();
+        assert!(reason.contains(why), "{input}: {reason}");
+        for value in ["eth0", "1234567890", "198.51.100.9", "127.0.0.1"] {
+            assert!(!reason.contains(value), "{reason}");
+        }
+    }
+
+    // A template that sets a field lets the answer set it too.
+    let mut c = cfg();
+    c.streams[0] = serde_json::from_value(json!({ "id": "tpl", "enabled": false, "inputs": [
+        { "type": "http", "id": "t", "url": "https://origin.example.net/t.ts",
+          "tls_verify": false },
+        { "type": "udp", "id": "u", "address": "239.255.0.1", "port": 1234,
+          "interface": "eth0" } ] }))
+    .expect("template");
+    for input in [
+        json!({ "type": "http", "id": "h", "url": url("x"), "tls_verify": false }),
+        json!({ "type": "udp", "id": "u", "address": "239.255.0.2", "port": 1234,
+                "interface": "eth1" }),
+    ] {
+        let a = answer_of(&c, &mk(input.clone()));
+        assert_eq!(a.skipped.count, 0, "{input}: {:?}", a.skipped);
+    }
+    // Only the fields the template sets.
+    let a = answer_of(
+        &c,
+        &mk(
+            json!({ "type": "udp", "id": "u", "address": "239.255.0.1", "port": 1234,
+                    "source": "198.51.100.9" }),
+        ),
+    );
+    assert_eq!(a.skipped.count, 1);
+}

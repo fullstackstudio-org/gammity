@@ -149,6 +149,12 @@ fn key_of(url: &Url, mirrors: &[Url], input: &HttpInput) -> SourceKey {
         "stable".hash(&mut hasher);
         custom = true;
     }
+    // A guarded input never shares a source with an unguarded one.
+    if let Some(guard) = &input.guard {
+        "guard".hash(&mut hasher);
+        guard.allowed_hosts.hash(&mut hasher);
+        custom = true;
+    }
     if custom {
         key.push_str(&format!(" #{:016x}", hasher.finish()));
     }
@@ -182,27 +188,30 @@ impl SourceFactory for HttpFactory {
             .clone()
             .unwrap_or_else(|| gammity_core::USER_AGENT.to_owned());
         // A bound input sends its configured headers only to addresses that may have them, so
-        // they go per request; the DNS resolver and the redirects follow the target's guard.
-        let (headers, resolve, dns, redirect) = match &self.resolve {
+        // they go per request. The DNS resolver and the redirects of a bound or guarded input
+        // follow its guard (the target's, or the input's own `guard`).
+        let guard = (self.resolve.is_some() || self.input.guard.is_some())
+            .then(|| Arc::new(GuardSlot::new(self.input.guard.as_ref())));
+        let (dns, redirect) = match &guard {
             None => (
-                headers,
-                None,
                 RotatingResolver::new(),
                 reqwest::redirect::Policy::limited(MAX_REDIRECTS),
             ),
-            Some(binding) => {
-                let guard = Arc::new(GuardSlot::default());
-                (
-                    HeaderMap::new(),
-                    Some(HttpResolving::new(
-                        Arc::clone(binding),
-                        Arc::clone(&guard),
-                        headers,
-                    )),
-                    RotatingResolver::guarded(Arc::clone(&guard)),
-                    redirect_policy(MAX_REDIRECTS, guard),
-                )
-            }
+            Some(guard) => (
+                RotatingResolver::guarded(Arc::clone(guard)),
+                redirect_policy(MAX_REDIRECTS, Arc::clone(guard)),
+            ),
+        };
+        let (headers, resolve) = match (&self.resolve, &guard) {
+            (Some(binding), Some(guard)) => (
+                HeaderMap::new(),
+                Some(HttpResolving::new(
+                    Arc::clone(binding),
+                    Arc::clone(guard),
+                    headers,
+                )),
+            ),
+            _ => (headers, None),
         };
         let client = Client::builder()
             .user_agent(user_agent)
@@ -247,6 +256,7 @@ impl SourceFactory for HttpFactory {
             ),
             configured: (self.url.clone(), self.mirrors.clone()),
             resolve,
+            guard,
         }))
     }
 
@@ -274,6 +284,8 @@ struct HttpSource {
     /// The configured URL and mirrors.
     configured: (Url, Vec<Url>),
     resolve: Option<HttpResolving>,
+    /// The address guard of a bound or guarded input.
+    guard: Option<Arc<GuardSlot>>,
 }
 
 /// How one connection ended.
@@ -383,6 +395,9 @@ impl HttpSource {
     /// One connection: request, stream the body, until it ends, fails or is cancelled.
     async fn connection(&mut self, ctx: &SourceCtx, mirror: usize) -> Ended {
         let url = self.mirrors.url(mirror).clone();
+        if self.guard.as_ref().is_some_and(|g| !g.allows_url(&url)) {
+            return lost("address not allowed".to_owned(), false);
+        }
         let mut request = self.client.get(url.clone());
         if let Some(r) = &self.resolve {
             request = request.headers(r.headers_for(&url));

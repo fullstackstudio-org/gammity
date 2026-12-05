@@ -102,9 +102,9 @@ pub use push_resolve::{
 };
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use resolve::{
-    AddressGuard, InputResolver, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason,
-    ResolveReport, ResolveRequest, ResolveSnapshot, ResolveState, ResolvedCredentials,
-    ResolvedTarget, TargetOrigin,
+    AddressGuard, HostTrust, InputResolver, ResolveGate, ResolveKind, ResolveOutcome,
+    ResolveReason, ResolveReport, ResolveRequest, ResolveSnapshot, ResolveState,
+    ResolvedCredentials, ResolvedTarget, TargetOrigin,
 };
 pub use restart::{Backoff, RestartPolicy};
 pub use runtime::{

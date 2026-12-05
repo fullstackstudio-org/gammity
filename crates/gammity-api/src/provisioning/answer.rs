@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use gammity_config::model::{Config, DiscoverSource, HookEndpoint, Input, RtmpMode, SrtMode};
+use gammity_config::model::{
+    Config, DiscoverSource, HookEndpoint, Input, InputGuard, RtmpMode, SrtMode,
+};
 use gammity_core::{AddressGuard, ResolveKind};
 use serde_json::{Map, Value};
 
@@ -137,12 +139,15 @@ pub fn parse(bytes: &[u8], config: &Config, source: &DiscoverSource) -> Result<P
             source.max_channels
         ));
     }
-    let allowed_hosts = allowed_hosts_of(config, source);
+    let rules = InputRules {
+        allowed_hosts: allowed_hosts_of(config, source),
+        template: TemplateSets::of(config, source),
+    };
     let mut channels = Vec::new();
     let mut skipped = Skipped::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for (i, raw) in list.iter().enumerate() {
-        match check_channel(raw, config, allowed_hosts, &mut seen) {
+        match check_channel(raw, config, &rules, &mut seen) {
             Ok(channel) => channels.push(channel),
             Err((key, reason)) => {
                 skipped.count += 1;
@@ -198,6 +203,85 @@ pub(crate) fn etag_of(map: &Map<String, Value>) -> Result<Option<String>, String
     }
 }
 
+/// What the inputs of an answer are checked against.
+struct InputRules<'a> {
+    /// The `allowed_hosts` of the source's hook endpoint.
+    allowed_hosts: &'a [String],
+    /// The sensitive fields the template's inputs set.
+    template: TemplateSets,
+}
+
+/// The sensitive input fields that an answer may only set when an input of the source's
+/// template sets them too: the operator chose them for this source, the provider did not.
+#[derive(Debug, Clone, Copy, Default)]
+struct TemplateSets {
+    /// `tls_verify: false` (http, rtsp).
+    tls_off: bool,
+    /// `descramble`.
+    descramble: bool,
+    /// `interface` (udp, srt).
+    interface: bool,
+    /// `source` (udp, source-specific multicast).
+    source: bool,
+}
+
+impl TemplateSets {
+    fn of(config: &Config, source: &DiscoverSource) -> Self {
+        let mut sets = Self::default();
+        let Some(template) = config.stream(&source.template) else {
+            return sets;
+        };
+        for input in &template.inputs {
+            let f = sensitive_fields(input);
+            sets.tls_off |= f.tls_off;
+            sets.descramble |= f.descramble;
+            sets.interface |= f.interface;
+            sets.source |= f.source;
+        }
+        sets
+    }
+}
+
+/// The sensitive fields `input` sets.
+fn sensitive_fields(input: &Input) -> TemplateSets {
+    let (tls_off, interface, source) = match input {
+        Input::Http(i) => (!i.tls_verify, false, false),
+        Input::Rtsp(i) => (!i.tls_verify, false, false),
+        Input::Udp(i) => (false, i.interface.is_some(), i.source.is_some()),
+        Input::Srt(i) => (
+            false,
+            i.interface.is_some() || i.paths.iter().any(|p| p.interface.is_some()),
+            false,
+        ),
+        _ => (false, false, false),
+    };
+    TemplateSets {
+        tls_off,
+        descramble: input.descramble().is_some(),
+        interface,
+        source,
+    }
+}
+
+/// Refuses the sensitive fields of an input from an answer that the template does not set
+/// (the message names the field, never its value).
+fn check_sensitive(input: &Input, template: TemplateSets, what: &str) -> Result<(), String> {
+    let f = sensitive_fields(input);
+    let refused = [
+        (f.tls_off && !template.tls_off, "tls_verify", "turn off"),
+        (f.descramble && !template.descramble, "descramble", "set"),
+        (f.interface && !template.interface, "interface", "set"),
+        (f.source && !template.source, "source", "set"),
+    ];
+    match refused.into_iter().find(|(r, ..)| *r) {
+        Some((_, field, verb)) => Err(format!(
+            "`{what}.{field}`: a hook may only {verb} this field when an input of the template \
+             does too"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A boolean top-level field; absent or `null` is `false`.
 pub(crate) fn flag(map: &Map<String, Value>, name: &str) -> Result<bool, String> {
     match map.get(name) {
@@ -211,7 +295,7 @@ pub(crate) fn flag(map: &Map<String, Value>, name: &str) -> Result<bool, String>
 fn check_channel(
     raw: &Value,
     config: &Config,
-    allowed_hosts: &[String],
+    rules: &InputRules<'_>,
     seen: &mut BTreeSet<String>,
 ) -> Result<Channel, (Option<String>, String)> {
     let Some(map) = raw.as_object() else {
@@ -239,7 +323,7 @@ fn check_channel(
     let fail = |reason: String| (Some(key.clone()), reason);
     let mut channel = descriptive(raw, &key).map_err(fail)?;
     channel.tags = tags(map).map_err(fail)?;
-    channel.inputs = inputs(map, config, allowed_hosts).map_err(fail)?;
+    channel.inputs = inputs(map, config, rules).map_err(fail)?;
     Ok(channel)
 }
 
@@ -333,7 +417,7 @@ fn tags(map: &Map<String, Value>) -> Result<Option<Vec<String>>, String> {
 fn inputs(
     map: &Map<String, Value>,
     config: &Config,
-    allowed_hosts: &[String],
+    rules: &InputRules<'_>,
 ) -> Result<Option<Vec<Input>>, String> {
     let list = match map.get("inputs") {
         None | Some(Value::Null) => return Ok(None),
@@ -349,7 +433,7 @@ fn inputs(
     let mut out: Vec<Input> = Vec::new();
     for (i, raw) in list.iter().enumerate() {
         let what = format!("inputs[{i}]");
-        let input: Input = serde_path_to_error::deserialize(raw).map_err(|e| {
+        let mut input: Input = serde_path_to_error::deserialize(raw).map_err(|e| {
             let path = e.path().to_string();
             let at = if path.is_empty() || path == "." || !safe_path(&path) {
                 what.clone()
@@ -361,7 +445,14 @@ fn inputs(
                 error_kind(&e.into_inner().to_string())
             )
         })?;
-        check_input(&input, config, allowed_hosts, &what)?;
+        check_input(&input, config, rules.allowed_hosts, &what)?;
+        check_sensitive(&input, rules.template, &what)?;
+        // Every address of the input is checked again when it connects (redirects, HLS
+        // playlists and segments, a name that points elsewhere later): what the answer said
+        // about a guard does not count.
+        input.set_guard(Some(InputGuard {
+            allowed_hosts: rules.allowed_hosts.to_vec(),
+        }));
         if !valid_input_id(input.id()) {
             return Err(format!(
                 "`{what}.id` must be lower case letters, digits, '_' and '-', starting with a \
@@ -636,6 +727,12 @@ fn check_input(
             if i.mode != SrtMode::Caller {
                 return Err(format!(
                     "`{what}`: an srt input from a hook must be a caller"
+                ));
+            }
+            // The paths of a bonded caller are addresses the checks here never see.
+            if i.bonding.is_some() || !i.paths.is_empty() {
+                return Err(format!(
+                    "`{what}`: an srt input from a hook cannot be bonded (`bonding`, `paths`)"
                 ));
             }
             let Some(host) = i.host.as_deref().filter(|h| !h.is_empty()) else {

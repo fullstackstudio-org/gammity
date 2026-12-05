@@ -11,10 +11,10 @@ use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gammity_config::model::InputResolve;
+use gammity_config::model::{InputGuard, InputResolve};
 use gammity_core::{
-    AddressGuard, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason, ResolveReport,
-    ResolveRequest, ResolvedTarget,
+    AddressGuard, HostTrust, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason,
+    ResolveReport, ResolveRequest, ResolvedTarget,
 };
 use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -122,28 +122,72 @@ pub(crate) fn key_suffix(resolve: &InputResolve) -> String {
     format!(" resolve={}#{:016x}", resolve.hook, hasher.finish())
 }
 
-/// The address guard the HTTP fetchers of a bound input apply to every address they connect
-/// to: set per target, [`AddressGuard::any`] for the configured address.
-#[derive(Debug)]
-pub(crate) struct GuardSlot(Mutex<AddressGuard>);
-
-impl Default for GuardSlot {
-    fn default() -> Self {
-        Self(Mutex::new(AddressGuard::any()))
-    }
+/// The address guard the HTTP fetchers of a bound or guarded input apply to every address they
+/// connect to: the guard of a hook's target while one is in use, else the input's own `guard`
+/// (per host, [`HostTrust`]), else no restriction (the configured address of an input the
+/// operator wrote).
+#[derive(Debug, Default)]
+pub(crate) struct GuardSlot {
+    /// The guard of the hook's current target (`None`: the configured address).
+    target: Mutex<Option<AddressGuard>>,
+    /// The input's own `guard` (an input a provisioning hook wrote).
+    base: Option<HostTrust>,
 }
 
 impl GuardSlot {
-    pub(crate) fn set(&self, guard: AddressGuard) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = guard;
+    /// A slot for an input with the `guard` `base` (`None`: an input without one).
+    pub(crate) fn new(base: Option<&InputGuard>) -> Self {
+        Self {
+            target: Mutex::new(None),
+            base: base.map(|g| HostTrust::new(&g.allowed_hosts)),
+        }
     }
 
-    pub(crate) fn allows(&self, ip: IpAddr) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allows(ip)
+    /// A hook's target is in use: its guard applies.
+    pub(crate) fn set(&self, guard: AddressGuard) {
+        *self.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
     }
+
+    /// The configured address is in use: the input's own guard applies.
+    pub(crate) fn clear(&self) {
+        *self.target.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Whether `ip`, an address of `host` (a name or an address literal), may be connected to.
+    pub(crate) fn allows(&self, host: &str, ip: IpAddr) -> bool {
+        let target = *self.target.lock().unwrap_or_else(PoisonError::into_inner);
+        match (target, &self.base) {
+            (Some(guard), _) => guard.allows(ip),
+            (None, Some(trust)) => trust.allows(host, ip),
+            (None, None) => true,
+        }
+    }
+
+    /// Whether a request to `url` may be sent before any name is resolved: `false` only for
+    /// an address literal the guard refuses (names are checked by the DNS resolver).
+    pub(crate) fn allows_url(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return true;
+        };
+        match host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            Ok(ip) => self.allows(host, ip),
+            Err(_) => true,
+        }
+    }
+}
+
+/// The guard of the addresses of `host` for a caller (RTSP, RTMP, SRT): the guard of a hook's
+/// target, else the input's own `guard` for that host; `None` means no restriction.
+pub(crate) fn caller_guard(
+    target: Option<AddressGuard>,
+    base: Option<&HostTrust>,
+    host: &str,
+) -> Option<AddressGuard> {
+    target.or_else(|| base.map(|t| t.guard_for(host)))
 }
 
 /// The reason of the next request of a driver that resolves before every connection attempt.
@@ -160,21 +204,18 @@ pub(crate) fn http_rejects(status: u16) -> bool {
     matches!(status, 401 | 403 | 404 | 410)
 }
 
-/// A redirect policy for the HTTP fetchers of a bound input: at most `max` redirects, and none
-/// to an address literal the guard refuses (names are checked by the DNS resolver).
+/// A redirect policy for the HTTP fetchers of a bound or guarded input: at most `max`
+/// redirects, and none to an address literal the guard refuses (names are checked by the DNS
+/// resolver).
 pub(crate) fn redirect_policy(max: usize, guard: Arc<GuardSlot>) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= max {
             return attempt.error("too many redirects");
         }
-        let literal = attempt
-            .url()
-            .host_str()
-            .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
-            .and_then(|h| h.parse::<IpAddr>().ok());
-        match literal {
-            Some(ip) if !guard.allows(ip) => attempt.error("address not allowed"),
-            _ => attempt.follow(),
+        if guard.allows_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("address not allowed")
         }
     })
 }
@@ -327,7 +368,7 @@ impl HttpResolving {
             }
             ResolveOutcome::Configured => {
                 self.hosts = None;
-                self.guard.set(AddressGuard::any());
+                self.guard.clear();
                 let (main, list) = configured;
                 if !mirrors.is_target(main, list) {
                     mirrors.retarget(main.clone(), list.clone());

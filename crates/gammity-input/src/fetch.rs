@@ -224,7 +224,8 @@ impl Mirrors {
 #[derive(Debug, Default)]
 pub(crate) struct RotatingResolver {
     turns: Mutex<HashMap<String, Arc<AtomicUsize>>>,
-    /// The address guard of an input bound to a hook: addresses it refuses are left out.
+    /// The address guard of an input bound to a hook or with a `guard`: addresses it refuses
+    /// are left out.
     guard: Option<Arc<crate::resolve::GuardSlot>>,
 }
 
@@ -262,7 +263,7 @@ impl Resolve for RotatingResolver {
                 tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             addrs.dedup();
             if let Some(guard) = guard {
-                addrs.retain(|a| guard.allows(a.ip()));
+                addrs.retain(|a| guard.allows(&host, a.ip()));
                 if addrs.is_empty() {
                     return Err("address not allowed".into());
                 }

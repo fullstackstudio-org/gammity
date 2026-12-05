@@ -36,6 +36,16 @@ All notable changes to gammity are documented in this file. The format is based 
   included, and sessions, HLS/DASH continuation and bindings key on the token's signed part instead of its text.
 - The viewer tokens docs now state that without `bind` (or `close_at_expiry`), an open HLS or DASH session lets an
   expired copy of its token keep working for other clients that continue it.
+- **Provisioned inputs check every address when they connect.** The answer of a `source.discover` hook was checked
+  once, so a provider could still reach an internal address through a redirect from an allowed host (for example to
+  `169.254.169.254` or gammity's own API on `127.0.0.1`), through the segment or variant URLs of an HLS playlist, or
+  by pointing a name elsewhere after the check. Every input an answer writes now carries a `guard` with the
+  endpoint's `allowed_hosts`: its DNS answers, redirects, HLS playlists and segments, and `rtsp`, `rtmp` and `srt`
+  caller addresses refuse loopback, link-local, unspecified and multicast addresses unless the host is listed. The
+  provider cannot set or weaken it. See [docs/hooks-source-discover.md](docs/hooks-source-discover.md#the-address-guard).
+- **An answer can no longer set sensitive input fields on its own**: `tls_verify: false`, `descramble`, `interface`
+  and (on `udp`) `source` are refused unless an input of the template sets them too, and an `srt` input from an answer
+  cannot be bonded. The channel is skipped with a reason that names the field, not its value.
 
 ## [0.8.2] - 2026-12-04
 

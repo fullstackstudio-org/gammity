@@ -204,6 +204,65 @@ impl AddressGuard {
     }
 }
 
+/// The address policy of an input that carries a `guard` (an input a `source.discover` hook
+/// wrote, docs/hooks-source-discover.md): every host it connects to, including the hosts of
+/// redirects and of HLS playlists and segments, gets [`AddressGuard::strict`] unless the host
+/// matches an entry of the guard's `allowed_hosts` (an exact name, `*.suffix` or an address),
+/// which gets [`AddressGuard::any`]. The decision is per host, so a redirect from a listed host
+/// to an unlisted one is checked on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostTrust {
+    exact: Vec<String>,
+    suffixes: Vec<String>,
+    ips: Vec<IpAddr>,
+}
+
+impl HostTrust {
+    /// The trust of the entries of an `allowed_hosts` list (same syntax as the hooks').
+    #[must_use]
+    pub fn new(entries: &[String]) -> Self {
+        let mut trust = Self::default();
+        for e in entries {
+            let e = e.trim().trim_end_matches('.').to_ascii_lowercase();
+            let bare = e.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = bare.parse::<IpAddr>() {
+                trust.ips.push(ip);
+            } else if let Some(suffix) = e.strip_prefix("*.") {
+                trust.suffixes.push(format!(".{suffix}"));
+            } else if !e.is_empty() {
+                trust.exact.push(e);
+            }
+        }
+        trust
+    }
+
+    /// The guard of the addresses of `host` (a name or an address literal, with or without
+    /// brackets).
+    #[must_use]
+    pub fn guard_for(&self, host: &str) -> AddressGuard {
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        let listed = match bare.parse::<IpAddr>() {
+            Ok(ip) => self.ips.contains(&ip),
+            Err(_) => {
+                let name = bare.trim_end_matches('.').to_ascii_lowercase();
+                self.exact.contains(&name)
+                    || self.suffixes.iter().any(|s| name.ends_with(s.as_str()))
+            }
+        };
+        if listed {
+            AddressGuard::any()
+        } else {
+            AddressGuard::strict()
+        }
+    }
+
+    /// Whether `ip`, an address of `host`, may be connected to.
+    #[must_use]
+    pub fn allows(&self, host: &str, ip: IpAddr) -> bool {
+        self.guard_for(host).allows(ip)
+    }
+}
+
 /// Loopback, link-local, unspecified or multicast (IPv4-mapped IPv6 addresses count as their
 /// IPv4 address).
 #[must_use]
@@ -555,6 +614,25 @@ mod tests {
         ] {
             assert!(strict.allows(ip(allowed)), "{allowed}");
         }
+    }
+
+    #[test]
+    fn host_trust_is_per_host() {
+        let trust = HostTrust::new(&[
+            "Local.Example.".to_owned(),
+            "*.cdn.example".to_owned(),
+            "[::1]".to_owned(),
+        ]);
+        assert!(trust.allows("local.example", ip("127.0.0.1")));
+        assert!(trust.allows("edge.cdn.example", ip("169.254.169.254")));
+        assert!(trust.allows("[::1]", ip("::1")));
+        assert!(trust.allows("::1", ip("::1")));
+        // Unlisted hosts get the strict guard, even when a listed host redirects to them.
+        assert!(!trust.allows("cdn.example", ip("127.0.0.1")));
+        assert!(!trust.allows("other.example", ip("169.254.169.254")));
+        assert!(!trust.allows("127.0.0.1", ip("127.0.0.1")));
+        assert!(trust.allows("other.example", ip("192.0.2.10")));
+        assert!(!HostTrust::new(&[]).allows("localhost", ip("127.0.0.1")));
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct RtmpCallerFactory {
     resolve_suffix: Option<String>,
     /// The hook the address comes from (`resolve`).
     resolve: Option<Arc<crate::resolve::Binding>>,
+    /// The input's own `guard` (an input a provisioning hook wrote), per host.
+    trust: Option<gammity_core::HostTrust>,
 }
 
 impl RtmpCallerFactory {
@@ -98,6 +100,10 @@ impl RtmpCallerFactory {
             key.push_str(&format!(" #{:016x}", hasher.finish()));
         }
         key.push_str(&format!(" timeout={}", stall.as_secs()));
+        if input.guard.is_some() {
+            // A guarded input never shares a source with an unguarded one.
+            key.push_str(" guarded");
+        }
         Ok(Self {
             url,
             stall,
@@ -105,6 +111,10 @@ impl RtmpCallerFactory {
             stats: Arc::new(RtmpCallerStats::default()),
             resolve_suffix: input.resolve.as_ref().map(crate::resolve::key_suffix),
             resolve: None,
+            trust: input
+                .guard
+                .as_ref()
+                .map(|g| gammity_core::HostTrust::new(&g.allowed_hosts)),
         })
     }
 
@@ -135,6 +145,7 @@ impl SourceFactory for RtmpCallerFactory {
         Ok(Box::new(CallerSource {
             url: self.url.clone(),
             stall: self.stall,
+            trust: self.trust.clone(),
             stats: Arc::clone(&self.stats),
             resolve: self
                 .resolve
@@ -153,6 +164,7 @@ struct CallerSource {
     stall: Duration,
     stats: Arc<RtmpCallerStats>,
     resolve: Option<crate::resolve::CallerResolving>,
+    trust: Option<gammity_core::HostTrust>,
 }
 
 /// The URL of the next session of a bound input, and the guard of its addresses. The answer's
@@ -290,6 +302,7 @@ impl CallerSource {
         url: &RtmpUrl,
         guard: Option<gammity_core::AddressGuard>,
     ) -> Ended {
+        let guard = crate::resolve::caller_guard(guard, self.trust.as_ref(), &url.host);
         let mut io = match connect(url, guard).await {
             Ok(io) => io,
             Err(e) => return lost(Self::clean(url, &e)),
@@ -414,7 +427,7 @@ async fn connect(
 ) -> Result<Pin<Box<dyn Io>>, String> {
     let open = async {
         match guard {
-            // A resolved target: only the addresses its guard allows.
+            // A resolved target or a guarded input: only the addresses its guard allows.
             Some(guard) => {
                 let addrs = crate::resolve::allowed_addrs(&url.host, url.port, guard)
                     .await

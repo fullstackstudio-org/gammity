@@ -303,6 +303,10 @@ fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
     if let Some(t2mi) = &input.t2mi {
         key.push_str(&format!("&t2mi={}", t2mi.key()));
     }
+    if input.guard.is_some() {
+        // A guarded input never shares a source with an unguarded one.
+        key.push_str("&guarded");
+    }
     let mut hasher = crate::secret_hasher();
     let mut custom = false;
     if let Some(p) = &input.passphrase {
@@ -448,6 +452,11 @@ impl SourceFactory for SrtFactory {
                 .t2mi
                 .as_ref()
                 .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
+            trust: self
+                .input
+                .guard
+                .as_ref()
+                .map(|g| gammity_core::HostTrust::new(&g.allowed_hosts)),
             resolve: self
                 .resolve
                 .as_ref()
@@ -566,6 +575,8 @@ struct SrtSource {
     /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
     t2mi: Option<gammity_core::T2miStage>,
     resolve: Option<crate::resolve::CallerResolving>,
+    /// The input's own `guard` (an input a provisioning hook wrote), per host.
+    trust: Option<gammity_core::HostTrust>,
 }
 
 /// A bonded input: its mode, its paths and where their state goes.
@@ -675,6 +686,17 @@ impl SrtSource {
                     None => return Ok(()),
                     Some(outcome) => resolved_target(&self.opts, outcome).await,
                 },
+            };
+            // The configured address of a guarded single-path caller: only the addresses its
+            // guard allows, resolved at every attempt.
+            let target = match (target, &self.trust, &self.bond, &self.endpoint) {
+                (Ok(None), Some(trust), None, SrtEndpoint::Caller { host, port }) => {
+                    let host = host.trim_start_matches('[').trim_end_matches(']');
+                    crate::resolve::allowed_addrs(host, *port, trust.guard_for(host))
+                        .await
+                        .map(|addrs| Some((addrs[0].to_string(), self.opts.clone())))
+                }
+                (target, ..) => target,
             };
             let attempt = match &target {
                 Err(reason) => Err(SrtError::Io(reason.clone())),

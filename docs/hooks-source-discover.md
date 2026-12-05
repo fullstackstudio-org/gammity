@@ -185,11 +185,43 @@ The checks:
 - **host names are resolved once, when the answer is checked**: at the fetch, and again after a restart or a config
   change. A name that points at a loopback, link-local, unspecified or multicast address is skipped unless
   `allowed_hosts` lists it, and so is a name that does not resolve (the check fails closed);
-- a `resolve` binding names an `input_resolve` endpoint that exists.
+- a `resolve` binding names an `input_resolve` endpoint that exists;
+- **sensitive fields need the template**: an input may only turn `tls_verify` off, or set `descramble`, `interface`
+  or (on `udp`) `source`, when an input of the template does so too. The operator chooses these for a source, the
+  provider does not. An `srt` input cannot be bonded (`bonding`, `paths`).
 
-This check is weaker than that of `input.resolve`, which looks at the address on every connect: a name can point
-somewhere else later. So list the hosts you trust in `allowed_hosts`, and use an `input_resolve` hook for addresses that
-change. The first status request after a restart can take up to about 10 s while the names are resolved.
+The first status request after a restart can take up to about 10 s while the names are resolved.
+
+### The address guard
+
+A check of the answer alone is not enough, because the addresses an input reaches are not all in the answer:
+
+- **(a) redirects**: a host the answer names, even one that `allowed_hosts` lists, can answer with a `302` to
+  `http://169.254.169.254/` (a cloud metadata service) or to `http://127.0.0.1:8000/` (gammity's own API);
+- **(b) HLS playlists**: a playlist names its variants and segments itself, and they can sit at any address;
+- **(c) DNS**: a name is resolved when the answer is checked, but it can point somewhere else by the time gammity
+  connects (DNS rebinding).
+
+So every input that comes from an answer gets a `guard`, with the `allowed_hosts` of the endpoint at that time:
+
+```json
+{ "type": "hls", "id": "main", "url": "https://origin.example.net/news/index.m3u8",
+  "guard": { "allowed_hosts": ["*.example.net"] } }
+```
+
+An input with a `guard` checks every address *when it connects*, the way an `input.resolve` target does: the DNS
+answer of every name, the target of every redirect, and every variant, playlist and segment URL of an HLS input. A
+loopback, link-local, unspecified or multicast address is refused, unless its host (the name or the address itself)
+matches an entry of the guard's `allowed_hosts`. The decision is per host: a listed host that redirects to an unlisted
+one gets no further. Private ranges (`10.0.0.0/8`, `192.168.0.0/16`, ...) are not refused. The same holds for `rtsp`
+(including its redirects), `rtmp` and `srt` callers. The guard of a `resolve` target replaces it while that target is
+in use.
+
+The provider cannot set or weaken the guard: whatever the answer says about it is replaced. When `allowed_hosts`
+changes, the next run proposes an `update` of the inputs with the new list. An entry of `allowed_hosts` is trust in
+everything under it: `*.example.net` lets every name under it point anywhere, so list exact names where you can.
+Removing the `guard` of an input by hand makes it an input like one you wrote yourself, until the next `update` of
+`inputs` puts it back.
 
 The answer cannot create outputs, touch the access policy, or change the template: those come from the template
 alone. What a hook can do is therefore limited to *which streams exist, what they are called and where they read from*.

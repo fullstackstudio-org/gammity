@@ -59,6 +59,14 @@ async fn handle(mut stream: TcpStream, server: Arc<Server>, data: Arc<Vec<u8>>) 
                 .write_all(b"HTTP/1.1 302 Found\r\nLocation: /ts\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await;
         }
+        "/to-loopback" => {
+            // A redirect to the loopback literal of this same server.
+            let port = stream.local_addr().map(|a| a.port()).unwrap_or_default();
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/ts\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
         "/ts" => {
             let n = server.ts_requests.fetch_add(1, Ordering::SeqCst);
             let _ = stream
@@ -287,4 +295,72 @@ async fn configured_headers_never_reach_a_mirror_on_another_host() {
         );
         assert!(lower.contains("x-answer: answer-value"), "{head}");
     }
+}
+
+/// An input with a `guard` (as provisioning writes it) for `url`, listing `allowed_hosts`.
+fn guarded_input(url: String, allowed_hosts: &[&str]) -> HttpInput {
+    serde_json::from_value(serde_json::json!({
+        "id": "h",
+        "url": url,
+        "reconnect_delay_s": 0,
+        "guard": { "allowed_hosts": allowed_hosts },
+    }))
+    .unwrap()
+}
+
+/// Waits until `done` holds or 10 s passed.
+async fn wait_for(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A provisioned input whose host is listed in `allowed_hosts` may not be redirected to a
+/// loopback address that is not listed: the redirect is never followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_input_refuses_a_redirect_from_an_allowed_host_to_loopback() {
+    let data = Arc::new(fixture());
+    let (port, server) = start_server(Arc::clone(&data)).await;
+    let url = format!("http://localhost:{port}/to-loopback");
+
+    let factory = HttpFactory::new(&guarded_input(url.clone(), &["localhost"])).unwrap();
+    let stats = factory.stats();
+    let registry = registry();
+    let sub = subscribe(&registry, factory);
+    wait_for(|| stats.disconnects.get() >= 2).await;
+    assert!(stats.disconnects.get() >= 2, "the attempts must fail");
+    assert_eq!(stats.connections.get(), 0);
+    let heads = server.requests.lock().unwrap().clone();
+    assert!(heads.iter().any(|h| h.starts_with("GET /to-loopback")));
+    assert_eq!(server.ts_requests.load(Ordering::SeqCst), 0, "{heads:?}");
+    drop(sub);
+
+    // The same redirect is followed when the operator lists the loopback address too.
+    let factory = HttpFactory::new(&guarded_input(url, &["localhost", "127.0.0.1"])).unwrap();
+    let registry = common::registry();
+    let mut sub = subscribe(&registry, factory);
+    let (got, _, _) = collect(&mut sub, 188 * 10, Duration::from_secs(15)).await;
+    assert!(
+        got.len() >= 188 * 10,
+        "no media through the listed redirect"
+    );
+    assert!(server.ts_requests.load(Ordering::SeqCst) >= 1);
+}
+
+/// A provisioned input whose host name is not listed may not connect to an address of that
+/// name that is loopback (a name that points inside, or one rebound after the answer was
+/// checked).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_input_refuses_a_name_that_resolves_to_loopback() {
+    let data = Arc::new(fixture());
+    let (port, server) = start_server(data).await;
+    let factory =
+        HttpFactory::new(&guarded_input(format!("http://localhost:{port}/ts"), &[])).unwrap();
+    let stats = factory.stats();
+    let registry = registry();
+    let _sub = subscribe(&registry, factory);
+    wait_for(|| stats.disconnects.get() >= 2).await;
+    assert!(stats.disconnects.get() >= 2, "the attempts must fail");
+    assert!(server.requests.lock().unwrap().is_empty());
 }

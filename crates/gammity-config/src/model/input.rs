@@ -244,6 +244,32 @@ impl Input {
         }
     }
 
+    /// The address guard of the input, if set (`http`, `hls`, `rtsp`, `rtmp`, `srt`).
+    #[must_use]
+    pub fn guard(&self) -> Option<&InputGuard> {
+        match self {
+            Self::Http(i) => i.guard.as_ref(),
+            Self::Hls(i) => i.guard.as_ref(),
+            Self::Rtsp(i) => i.guard.as_ref(),
+            Self::Rtmp(i) => i.guard.as_ref(),
+            Self::Srt(i) => i.guard.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Sets the address guard of an input that can have one (`http`, `hls`, `rtsp`, `rtmp`,
+    /// `srt`); other types are left alone.
+    pub fn set_guard(&mut self, guard: Option<InputGuard>) {
+        match self {
+            Self::Http(i) => i.guard = guard,
+            Self::Hls(i) => i.guard = guard,
+            Self::Rtsp(i) => i.guard = guard,
+            Self::Rtmp(i) => i.guard = guard,
+            Self::Srt(i) => i.guard = guard,
+            _ => {}
+        }
+    }
+
     /// The configured failover priority, if set (1 = highest).
     #[must_use]
     pub fn priority(&self) -> Option<u32> {
@@ -289,6 +315,18 @@ impl Input {
             Self::Fallback(_) => None,
         }
     }
+}
+
+/// The address guard of an input (`guard`): set by provisioning on the inputs a
+/// `source.discover` hook wrote, with the `allowed_hosts` of the hook's endpoint at that time.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputGuard {
+    /// Hosts whose addresses are not restricted: exact names, `*.example.com` or IP
+    /// addresses. Every other host may not resolve to (or be) a loopback, link-local,
+    /// unspecified or multicast address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
 }
 
 /// UDP or RTP input.
@@ -432,6 +470,12 @@ pub struct HttpInput {
     /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve: Option<InputResolve>,
+    /// The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+    /// address it connects to, including redirects and HLS playlists and segments, is checked
+    /// when it connects, and loopback, link-local, unspecified and multicast addresses are
+    /// refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<InputGuard>,
 }
 
 /// Named HLS variant choices.
@@ -563,6 +607,12 @@ pub struct HlsInput {
     /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve: Option<InputResolve>,
+    /// The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+    /// address it connects to, including redirects and HLS playlists and segments, is checked
+    /// when it connects, and loopback, link-local, unspecified and multicast addresses are
+    /// refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<InputGuard>,
 }
 
 /// Refill level of a stable input after its buffer ran dry.
@@ -771,6 +821,12 @@ pub struct SrtInput {
     /// fallback (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve: Option<InputResolve>,
+    /// The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+    /// address it connects to, including redirects and HLS playlists and segments, is checked
+    /// when it connects, and loopback, link-local, unspecified and multicast addresses are
+    /// refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<InputGuard>,
 }
 
 /// How an RTMP input gets its stream.
@@ -834,6 +890,12 @@ pub struct RtmpInput {
     /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve: Option<InputResolve>,
+    /// The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+    /// address it connects to, including redirects and HLS playlists and segments, is checked
+    /// when it connects, and loopback, link-local, unspecified and multicast addresses are
+    /// refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<InputGuard>,
 }
 
 impl RtmpInput {
@@ -944,6 +1006,12 @@ pub struct RtspInput {
     /// (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve: Option<InputResolve>,
+    /// The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+    /// address it connects to, including redirects and HLS playlists and segments, is checked
+    /// when it connects, and loopback, link-local, unspecified and multicast addresses are
+    /// refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<InputGuard>,
 }
 
 /// Pacing of a file input.

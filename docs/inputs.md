@@ -241,6 +241,13 @@ an input that is refused asks again at once. A slow or dead hook falls back to a
 normal backoff and failover) or to the configured address, as `on_error` says. See
 [hooks-input-resolve.md](hooks-input-resolve.md).
 
+## Address guard: `guard`
+
+The inputs that channel provisioning writes carry a `guard`: every address they connect to (DNS answers, redirects, HLS
+playlists and segments, `rtsp`, `rtmp` and unbonded `srt` caller addresses) is checked when they connect, and loopback,
+link-local, unspecified and multicast addresses are refused unless the host is in the guard's `allowed_hosts`. See
+[hooks-source-discover.md](hooks-source-discover.md#the-address-guard). You can set it on an input of your own too.
+
 ## SRT listener addresses
 
 An `srt` input in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses

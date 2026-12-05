@@ -2881,6 +2881,11 @@ export type Input = {
   descramble?: Descramble | null;
   /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
+  /** The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+   * address it connects to, including redirects and HLS playlists and segments, is checked
+   * when it connects, and loopback, link-local, unspecified and multicast addresses are
+   * refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md. */
+  guard?: InputGuard | null;
   /** Extra request headers. Values may be secrets. */
   headers?: Record<string, Secret>;
   /** A short name for this input, unique within the stream. Logs, alerts and the failover
@@ -2930,6 +2935,11 @@ export type Input = {
   descramble?: Descramble | null;
   /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
+  /** The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+   * address it connects to, including redirects and HLS playlists and segments, is checked
+   * when it connects, and loopback, link-local, unspecified and multicast addresses are
+   * refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md. */
+  guard?: InputGuard | null;
   /** Extra request headers. Values may be secrets. */
   headers?: Record<string, Secret>;
   /** A short name for this input, unique within the stream. Logs, alerts and the failover
@@ -2977,6 +2987,11 @@ export type Input = {
   descramble?: Descramble | null;
   /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
+  /** The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+   * address it connects to, including redirects and HLS playlists and segments, is checked
+   * when it connects, and loopback, link-local, unspecified and multicast addresses are
+   * refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md. */
+  guard?: InputGuard | null;
   /** Remote host (caller) or local address to bind (listener). */
   host?: string | null;
   /** A short name for this input, unique within the stream. Logs, alerts and the failover
@@ -3108,6 +3123,11 @@ export type Input = {
   descramble?: Descramble | null;
   /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
+  /** The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+   * address it connects to, including redirects and HLS playlists and segments, is checked
+   * when it connects, and loopback, link-local, unspecified and multicast addresses are
+   * refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md. */
+  guard?: InputGuard | null;
   /** A short name for this input, unique within the stream. Logs, alerts and the failover
    * history use it. */
   id: string;
@@ -3145,6 +3165,11 @@ export type Input = {
 } | {
   /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
+  /** The address guard of an input a `source.discover` hook wrote (set by provisioning): every
+   * address it connects to, including redirects and HLS playlists and segments, is checked
+   * when it connects, and loopback, link-local, unspecified and multicast addresses are
+   * refused unless the host is listed in `allowed_hosts`. See docs/hooks-source-discover.md. */
+  guard?: InputGuard | null;
   /** A short name for this input, unique within the stream. Logs, alerts and the failover
    * history use it. */
   id: string;
@@ -3409,6 +3434,15 @@ export type Input = {
   /** Inline form: base URL of the other server's link listener, instead of `from`. */
   url?: string | null;
 };
+
+/** The address guard of an input (`guard`): set by provisioning on the inputs a
+ * `source.discover` hook wrote, with the `allowed_hosts` of the hook's endpoint at that time. */
+export interface InputGuard {
+  /** Hosts whose addresses are not restricted: exact names, `*.example.com` or IP
+   * addresses. Every other host may not resolve to (or be) a loopback, link-local,
+   * unspecified or multicast address. */
+  allowed_hosts?: string[];
+}
 
 /** The binding of an input to an `input_resolve` endpoint: the input's address and credentials
  * are asked from the hook when it connects. For `http`, `hls` and `rtsp` inputs and for `rtmp`
