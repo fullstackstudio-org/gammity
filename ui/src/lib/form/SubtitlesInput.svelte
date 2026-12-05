@@ -85,7 +85,7 @@
     <option value="auto" selected={mode === 'auto'}>Automatic (teletext subtitle pages and CC1)</option>
     <option value="off" selected={mode === 'off'}>Off</option>
     <option value="tracks" selected={mode === 'tracks'}>Choose tracks</option>
-    {#if mode === 'custom'}<option value="custom" selected>Custom (edit in the raw JSON editor)</option>{/if}
+    {#if mode === 'custom'}<option value="custom" selected>Custom (edit on the Raw JSON page)</option>{/if}
   </select>
   {#if mode === 'tracks'}
     {#each tracks as t, i (i)}
