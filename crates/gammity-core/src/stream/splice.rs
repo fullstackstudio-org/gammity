@@ -1294,6 +1294,47 @@ mod tests {
     }
 
     #[test]
+    fn i_picture_with_a_later_recovery_point_sei_is_a_keyframe_join() {
+        // A cable feed that starts its GOPs with non-IDR I pictures: AUD, SPS, PPS, an SEI
+        // with buffering_period first and recovery_point second, then an I slice. (No
+        // random_access_indicator here, so only the recovery point makes it an entry point.)
+        const I_WITH_RECOVERY_POINT: &[u8] = &[
+            0, 0, 0, 1, 0x09, 0x10, // AUD
+            0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28, // SPS
+            0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80, // PPS
+            0, 0, 1, 0x06, 0x00, 0x04, 0x81, 0x2D, 0x5A, 0x40, 0x06, 0x01, 0x84, 0x80, // SEI
+            0, 0, 1, 0x41, 0x88, 0x84, 0x21, // non-IDR I slice
+        ];
+        let t0 = Instant::now();
+        let mut b = SpliceBuffer::new(plan());
+        b.push(
+            chunk(&[
+                pes(VIDEO, 0, 9000, Some(6000), P, Some(0)),
+                pes(VIDEO, 1, 12_600, Some(9600), I_WITH_RECOVERY_POINT, None),
+                pes(VIDEO, 2, 16_200, Some(13_200), P, None),
+            ]),
+            t0,
+        );
+        assert_eq!(b.join_kind(), Some(JoinKind::Keyframe));
+        assert_eq!(b.join_points(JoinKind::Keyframe), vec![(1, 12_600)]);
+        assert!(b.ready_to_join(
+            JoinKind::Keyframe,
+            t0 + Duration::from_millis(400),
+            Duration::from_millis(300)
+        ));
+        let (data, gate, info) = b
+            .splice_join(JoinKind::Keyframe, 1, 0, &[])
+            .expect("keyframe join");
+        assert!(gate.is_some());
+        assert_eq!(info.join, Some(JoinKind::Keyframe));
+        assert_eq!(info.pts, Some(12_600));
+        assert_eq!(
+            pids_and_pts(&data),
+            vec![(VIDEO, Some(12_600)), (VIDEO, Some(16_200))]
+        );
+    }
+
+    #[test]
     fn audio_from_before_a_loop_does_not_start_the_audio() {
         let t0 = Instant::now();
         let mut b = SpliceBuffer::new(plan());
