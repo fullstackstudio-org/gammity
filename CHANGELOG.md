@@ -41,6 +41,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- Cluster alignment: the first target of a channel no longer leaves out the slowest server. When the servers started with their inputs already running (or the slowest one was briefly slow to answer the controller), the first plan could be made from the two faster servers alone, and the slowest stayed `behind` until a later move of the target. The first plan now waits until every server it has heard from is matched (at most `max_s` plus 10 seconds), so all of them are in it.
 - A cue that repeats in the stream is logged once. With `scte35.decide`, every repeat of the same SCTE-35 cue wrote the ad-break lines at INFO again (about 160 times an hour on a stream that repeats its cue); now the first sighting of a cue is logged at INFO and its repeats at DEBUG (bounded memory of 512 cues).
 - Disabling or deleting a stream no longer says "briefly interrupted" (the plan summary) or asks "Restart X?" (the confirmation and its button): it says the stream is stopped ("Only stream `a` is stopped"; "Save and stop"). "Briefly interrupted" and "restart" stay for edits that restart a running stream.
 

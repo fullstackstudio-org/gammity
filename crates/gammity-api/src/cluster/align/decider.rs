@@ -30,7 +30,12 @@
 //!
 //! # Choosing and keeping the target
 //!
-//! The first plan takes the smallest target inside the most intervals. After that the target
+//! The first plan takes the smallest target inside the most intervals. It waits (up to
+//! [`FIRST_PLAN_GRACE_US`] after the largest maximum) for every member that may still turn out
+//! to be on the timeline: one that missed an exchange, one without enough keyframes, and one
+//! whose keyframes are near the others' but do not match yet (a lagging member whose input
+//! was flowing before its server started reports content the others never saw at first).
+//! After that the target
 //! is sticky: it stays while it is inside as many intervals (widened by [`MARGIN_US`]) as any
 //! other choice. It rises by itself only with `retarget: auto` on every member, when a member
 //! has been behind for `raise_after_s` and a higher target fits more members, never above the
@@ -58,7 +63,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use gammity_core::align::schedule::pts_diff;
 use gammity_core::align::{AlignReason, AlignState, SampleKind};
 
-use super::plan::{Anchor, MemberFacts, MemberRow, Plan, Sample, US_PER_S, ticks_us};
+use super::plan::{Anchor, MemberFacts, MemberRow, Plan, Sample, US_PER_S, ticks_us, us_ticks};
 
 /// Consecutive keyframes that must match for two members to be on the same timeline.
 pub const MATCH_RUN: usize = 4;
@@ -99,9 +104,9 @@ const PHASE_SLEW_PPB: i64 = 100_000;
 /// A measured rate beyond this (ppb) is no rate of a source (a track over a lag step): it is
 /// left out.
 const RATE_LIMIT_PPB: i64 = 1_000_000;
-/// The first plan of a key waits until every member that reports it has enough keyframes to
-/// be matched, or this long after the largest maximum (counted from when the key was first
-/// seen): a member that lags by up to its maximum is then in the first choice.
+/// The first plan of a key waits until every member it has seen is matched with the others
+/// (or is on another source), or this long after the largest maximum (counted from when the
+/// key was first seen): a member that lags by up to its maximum is then in the first choice.
 pub const FIRST_PLAN_GRACE_US: i64 = 10 * US_PER_S;
 /// A new decider adopts the plan the members apply once the drift of its clock against the
 /// member it adopts from is known within this (ppb): the rate of the base is converted with
@@ -658,8 +663,8 @@ impl Decider {
         if key.plan.is_none() {
             let waiting = key
                 .members
-                .values()
-                .any(|m| m.present && !m.fed() && !m.matchable);
+                .iter()
+                .any(|(id, m)| !component.contains(id) && may_still_join(key, m, component));
             let longest = key.members.values().map(|m| m.max).max().unwrap_or(0);
             let waited = now - key.seen_since.unwrap_or(now) >= longest + FIRST_PLAN_GRACE_US;
             if component.len() < 2 || (waiting && !waited) {
@@ -1016,6 +1021,31 @@ fn of_latest_kind<'a>(key: &'a Key, component: &[String]) -> Option<(SampleKind,
         .filter(|m| m.latest().is_some_and(|s| s.kind == kind))
         .collect();
     Some((kind, members))
+}
+
+/// Whether `m`, outside `component`, may still turn out to be on its timeline, so the first
+/// plan waits for it (up to its grace): a member that missed this exchange, one without
+/// enough keyframes yet, and one whose newest sample is within the history span of a member
+/// of the component without matching it yet. The last is a member that lags and whose input
+/// was already flowing when it started: its first keyframes are content the faster members
+/// never saw, and it matches only once its run reaches what they recorded. A member on
+/// another source (its content far from the component's) does not hold the plan back.
+fn may_still_join(key: &Key, m: &Member, component: &[String]) -> bool {
+    if m.facts.as_ref().is_some_and(MemberFacts::fed) {
+        return false;
+    }
+    if !m.present || !m.matchable {
+        return true;
+    }
+    let Some(s) = m.latest() else {
+        return true;
+    };
+    let span = us_ticks(HISTORY_US);
+    component
+        .iter()
+        .filter_map(|id| key.members.get(id))
+        .filter_map(|y| y.history.iter().rev().find(|h| h.kind == s.kind))
+        .any(|h| pts_diff(s.pts, h.pts).abs() <= span)
 }
 
 /// The components of the present, eligible members with enough keyframes; every other

@@ -70,6 +70,11 @@ Worked example, `min_s` 3 and `max_s` 45: server DVB 2 has lag 0 s, DVB 1 has la
 The smallest `T` all three can follow is 33 s, so DVB 2 buffers 33 s, DVB 1 21 s and the CDN server 3 s, and all three
 send the same picture at the same moment. Nobody buffers more than the alignment needs.
 
+The first target of a channel waits until the decider has matched the keyframes of every server it has heard from
+(also a server that is slow to answer, or whose input was already running when it started and first reports content
+the faster servers never received), at most `max_s` plus 10 seconds after it first saw the channel. A server on
+another source does not hold it back.
+
 A server that does not fit the chosen target is not hidden:
 
 - **Behind** (`too_far_behind`): the server receives the channel too late for the others to wait for it

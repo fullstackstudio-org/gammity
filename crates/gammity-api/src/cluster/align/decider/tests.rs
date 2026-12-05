@@ -27,6 +27,10 @@ struct Fake {
     fed: bool,
     /// What it samples (keyframes, or the PCR grid of a channel without clear video).
     kind: SampleKind,
+    /// When its server started (decider clock): it reports what arrived from then on, so a
+    /// lagging member whose input was already flowing has content the others never saw.
+    /// `None`: it reports content from the start of the source on.
+    from: Option<i64>,
 }
 
 impl Fake {
@@ -49,6 +53,7 @@ impl Fake {
             drift_err: 0,
             fed: false,
             kind: SampleKind::Keyframe,
+            from: None,
         }
     }
 
@@ -56,7 +61,10 @@ impl Fake {
     fn facts(&self, now: i64) -> MemberFacts {
         let newest = (now - self.lag).div_euclid(S);
         let samples = (newest - 5..=newest)
-            .filter(|k| *k >= 0)
+            .filter(|k| match self.from {
+                Some(from) => k * S + self.lag >= from,
+                None => *k >= 0,
+            })
             .map(|k| Sample {
                 kind: self.kind,
                 pts: self.pts(k * S),
@@ -127,6 +135,60 @@ fn the_first_plan_takes_the_smallest_target_in_the_most_intervals() {
         let p = &plans[f.node];
         assert_eq!(p.state, AlignState::Aligned, "{p:?}");
         assert!(close(delay_of(p, f, 59 * S), want * S, 1_000));
+    }
+}
+
+#[test]
+fn a_lagging_member_whose_input_was_already_flowing_is_in_the_first_plan() {
+    // The three servers start at 20 s with their inputs already flowing (relays that delay
+    // one source by 0, 4 and 9 s). The slowest first reports content the fastest never saw:
+    // it has enough keyframes to be matched long before they overlap the fastest's.
+    let mut fakes = [
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 4, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    for f in &mut fakes {
+        f.from = Some(20 * S);
+    }
+    let mut d = Decider::new();
+    let plans = steps(&mut d, 20, 80, &fakes);
+    let (target, generation) = d.target(KEY).unwrap();
+    // 9 s + 2 s: the slowest member is in.
+    assert!(close(target, 11 * S, 1_000), "{target}");
+    assert_eq!(generation, 1);
+    for f in &fakes {
+        assert_eq!(
+            plans[f.node].state,
+            AlignState::Aligned,
+            "{:?}",
+            plans[f.node]
+        );
+    }
+}
+
+#[test]
+fn a_member_that_misses_an_exchange_before_the_first_plan_is_still_in_it() {
+    let fakes = [
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 4, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    let mut d = Decider::new();
+    steps(&mut d, 0, 7, &fakes);
+    // The slowest does not answer while the other two match (a busy server).
+    steps(&mut d, 7, 13, &fakes[..2]);
+    let plans = steps(&mut d, 13, 70, &fakes);
+    let (target, generation) = d.target(KEY).unwrap();
+    assert!(close(target, 11 * S, 1_000), "{target}");
+    assert_eq!(generation, 1);
+    for f in &fakes {
+        assert_eq!(
+            plans[f.node].state,
+            AlignState::Aligned,
+            "{:?}",
+            plans[f.node]
+        );
     }
 }
 
