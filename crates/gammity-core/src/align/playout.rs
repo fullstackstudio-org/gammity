@@ -1471,7 +1471,8 @@ impl Playout {
             reason: if unsupported {
                 Some(AlignReason::NoPcr)
             } else {
-                eval.filter(|_| self.parked.is_none()).and_then(|e| e.reason)
+                eval.filter(|_| self.parked.is_none())
+                    .and_then(|e| e.reason)
             },
             reason_ms: eval.and_then(|e| e.reason_ns).map(ms),
             generation: self.schedule.as_ref().map(|s| s.generation),
