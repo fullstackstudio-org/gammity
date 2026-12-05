@@ -781,54 +781,8 @@ pub(crate) fn percent_decode(s: &str) -> String {
 /// A cached answer: the decision and the HTTP status it came from.
 type Hit = (Decision, u16);
 
-/// A bounded cache with approximate LRU eviction: two generations of at most half the
-/// capacity each. A hit in the old generation moves the entry to the current one; when the
-/// current generation is full it becomes the old one and the previous old one is dropped,
-/// so entries not used during a whole generation are evicted. O(1) per operation.
-struct Cache {
-    half: usize,
-    current: HashMap<String, (Hit, Instant)>,
-    old: HashMap<String, (Hit, Instant)>,
-}
-
-impl Cache {
-    fn new(capacity: usize) -> Self {
-        Self {
-            half: (capacity / 2).max(1),
-            current: HashMap::new(),
-            old: HashMap::new(),
-        }
-    }
-
-    fn get(&mut self, key: &str, now: Instant) -> Option<Hit> {
-        if let Some((decision, expires)) = self.current.get(key) {
-            if *expires > now {
-                return Some(decision.clone());
-            }
-            self.current.remove(key);
-            return None;
-        }
-        let (decision, expires) = self.old.remove(key)?;
-        if expires <= now {
-            return None;
-        }
-        self.insert(key.to_owned(), decision.clone(), expires);
-        Some(decision)
-    }
-
-    fn insert(&mut self, key: String, decision: Hit, expires: Instant) {
-        if self.current.len() >= self.half && !self.current.contains_key(&key) {
-            self.old = std::mem::take(&mut self.current);
-        }
-        self.old.remove(&key);
-        self.current.insert(key, (decision, expires));
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.current.len() + self.old.len()
-    }
-}
+/// The cache of answers ([`crate::ttl_cache::TtlCache`]).
+type Cache = crate::ttl_cache::TtlCache<Hit>;
 
 // ---------------------------------------------------------------------------------------
 // Static backend

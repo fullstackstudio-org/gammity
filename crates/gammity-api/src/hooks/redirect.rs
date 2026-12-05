@@ -25,7 +25,6 @@
 //!
 //! No lock is held across an await. Answer values (URLs, node ids) are never logged.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -196,11 +195,19 @@ impl fmt::Debug for Redirector {
     }
 }
 
-#[derive(Default)]
 struct CacheState {
     /// The caller the entries were answered by: a rebuilt caller starts empty.
     caller: Weak<HookCaller>,
     cache: Cache,
+}
+
+impl Default for CacheState {
+    fn default() -> Self {
+        Self {
+            caller: Weak::new(),
+            cache: Cache::new(CACHE_CAPACITY),
+        }
+    }
 }
 
 impl Redirector {
@@ -278,7 +285,7 @@ impl Redirector {
         let mut state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if !Weak::ptr_eq(&state.caller, &Arc::downgrade(caller)) {
             state.caller = Arc::downgrade(caller);
-            state.cache = Cache::default();
+            state.cache = Cache::new(CACHE_CAPACITY);
             return None;
         }
         let steer = state.cache.get(key, Instant::now())?;
@@ -306,7 +313,7 @@ impl Redirector {
         let mut state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if !Weak::ptr_eq(&state.caller, &Arc::downgrade(caller)) {
             state.caller = Arc::downgrade(caller);
-            state.cache = Cache::default();
+            state.cache = Cache::new(CACHE_CAPACITY);
         }
         state.cache.insert(key, steer, Instant::now() + ttl);
     }
@@ -485,69 +492,9 @@ fn check_url(raw: &str, def: &PlayRedirectHook) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// A cached answer: the target (`None`: no opinion) and when it expires.
-type Entry = (Option<Steer>, Instant);
-
-/// A bounded cache with approximate LRU eviction, as the access backend's: two generations of
-/// at most half the capacity each. A hit in the old generation moves the entry to the current
-/// one; when the current generation is full it becomes the old one and the previous old one is
-/// dropped. O(1) per operation.
-struct Cache {
-    half: usize,
-    current: HashMap<String, Entry>,
-    old: HashMap<String, Entry>,
-}
-
-impl Default for Cache {
-    fn default() -> Self {
-        Self::new(CACHE_CAPACITY)
-    }
-}
-
-impl Cache {
-    fn new(capacity: usize) -> Self {
-        Self {
-            half: (capacity / 2).max(1),
-            current: HashMap::new(),
-            old: HashMap::new(),
-        }
-    }
-
-    #[allow(clippy::option_option)]
-    fn get(&mut self, key: &str, now: Instant) -> Option<Option<Steer>> {
-        if let Some((steer, expires)) = self.current.get(key) {
-            if *expires > now {
-                return Some(steer.clone());
-            }
-            self.current.remove(key);
-            return None;
-        }
-        let (steer, expires) = self.old.remove(key)?;
-        if expires <= now {
-            return None;
-        }
-        self.insert(key.to_owned(), steer.clone(), expires);
-        Some(steer)
-    }
-
-    fn insert(&mut self, key: String, steer: Option<Steer>, expires: Instant) {
-        if self.current.len() >= self.half && !self.current.contains_key(&key) {
-            self.old = std::mem::take(&mut self.current);
-        }
-        self.old.remove(&key);
-        self.current.insert(key, (steer, expires));
-    }
-
-    fn remove(&mut self, key: &str) {
-        self.current.remove(key);
-        self.old.remove(key);
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.current.len() + self.old.len()
-    }
-}
+/// The cache of answers (`None`: no opinion), bounded like the access backend's
+/// ([`crate::ttl_cache::TtlCache`]).
+type Cache = crate::ttl_cache::TtlCache<Option<Steer>, Instant>;
 
 #[cfg(test)]
 #[path = "redirect_tests.rs"]
