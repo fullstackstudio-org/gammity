@@ -268,6 +268,8 @@ struct RenditionSlot {
     bus: BusTx,
     demand: Arc<AtomicUsize>,
     stats: Arc<RenditionStats>,
+    /// The continuity counters of the rendition, carried from one worker to the next.
+    counters: Arc<Mutex<crate::mark::RenditionCounters>>,
 }
 
 /// State of one transcoder shared by its supervisor, the leases and the API.
@@ -1218,6 +1220,7 @@ fn update_renditions(shared: &Shared, ids: &[String]) {
                         bus: BusTx::new(RENDITION_BUS_CAPACITY),
                         demand: Arc::new(AtomicUsize::new(0)),
                         stats: Arc::new(RenditionStats::default()),
+                        counters: Arc::default(),
                     })
                 })
         })
@@ -2249,6 +2252,7 @@ impl WorkerRun<'_> {
                 listener,
                 slot.bus.clone(),
                 Arc::clone(&slot.stats),
+                Arc::clone(&slot.counters),
                 slot.id.clone(),
                 path.clone(),
                 timing.accept_timeout.max(self.grace),
@@ -2889,6 +2893,7 @@ async fn read_rendition(
     listener: UnixListener,
     bus: BusTx,
     stats: Arc<RenditionStats>,
+    counters: Arc<Mutex<crate::mark::RenditionCounters>>,
     id: String,
     path: PathBuf,
     accept_timeout: Duration,
@@ -2922,6 +2927,11 @@ async fn read_rendition(
     drop(listener);
     // A new worker's output starts with a flagged discontinuity (AD-36, see `crate::mark`).
     let mut mark = crate::mark::RestartMark::default();
+    // ...and its counters continue those of the worker before it.
+    counters
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .new_worker();
     let mut aligner = TsAligner::new();
     // ffmpeg writes SCTE-35 as private PES; the PMT and the cue packets are put right.
     let mut restorer = crate::scte35::Scte35Restorer::new(&scte35_pids);
@@ -2976,6 +2986,11 @@ async fn read_rendition(
                 }
                 None => bytes,
             };
+            // Last: the restorers above write counters of their own, which start over too.
+            let bytes = counters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .apply(bytes);
             if let Some(av) = av.as_mut() {
                 av.push(&bytes);
             }

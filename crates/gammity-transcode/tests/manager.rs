@@ -1253,6 +1253,63 @@ async fn a_capture_input_waits_for_its_device_and_starts_when_it_is_plugged_in()
     rig.finish().await;
 }
 
+/// The continuity counters of a rendition run on across worker restarts: every ffmpeg starts
+/// its counters at 0, and only the first PCR packet of a new worker carries the
+/// `discontinuity_indicator`, so without this a PID without PCR (the audio) jumps unflagged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuity_counters_run_on_across_worker_restarts() {
+    let rig = Rig::new(FakeMode::Capture, timing());
+    let device = device_path(&rig, "video4");
+    plug(&device);
+    rig.apply(&capture_config(&[capture_input("usb", &device)]));
+    let mut lease = rig.mgr.subscribe(CAPTURE_ID, "main").unwrap();
+    rig.until("running", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Running
+    })
+    .await;
+    // The fake capture worker writes PID 0x100 with a counter that starts at 0 per worker.
+    let mut last: Option<u8> = None;
+    let mut jumps = Vec::new();
+    let mut packets = 0_usize;
+    let mut read = async |lease: &mut gammity_transcode::RenditionLease, n: usize| {
+        let mut seen = 0;
+        while seen < n {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), lease.recv())
+                .await
+                .expect("the rendition delivers")
+                .expect("no lag, no close");
+            for p in chunk.packets() {
+                let cc = p[3] & 0x0F;
+                if let Some(prev) = last
+                    && cc != (prev + 1) & 0x0F
+                {
+                    jumps.push((packets, prev, cc));
+                }
+                last = Some(cc);
+                packets += 1;
+                seen += 1;
+            }
+        }
+    };
+    read(&mut lease, 30).await;
+    for restart in 2..=3 {
+        assert!(rig.mgr.restart(CAPTURE_ID));
+        rig.until("a new worker", |r| r.launcher.launches().len() == restart)
+            .await;
+        rig.until("running", |r| {
+            r.state(CAPTURE_ID) == TranscoderState::Running
+        })
+        .await;
+        read(&mut lease, 30).await;
+    }
+    assert!(
+        jumps.is_empty(),
+        "counter jumps (packet, before, after): {jumps:?}"
+    );
+    drop(lease);
+    rig.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unplugged_device_waits_and_a_replugged_one_resumes() {
     let rig = Rig::new(
