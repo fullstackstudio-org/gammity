@@ -336,8 +336,11 @@ revision number). The endpoint of the hook lists the source as `provisioning:<id
 `POST /hooks/test` calls the hook once and runs the answer through all the checks, without storing it or changing
 anything: "Read 212 channels, 1 skipped". The details show the hook point, the transport, the size of the answer, the
 input types with their counts (such as `hls 212`), whether the list is complete, and the first skipped channel and its
-reason. The test uses the `params` of the first source that names the endpoint (else a sample) and sends no `etag`; an
-answer of `unchanged` is reported as such.
+reason. The checks include the host screening of a real run: a host name that `allowed_hosts` does not list exactly
+is looked up, and a channel whose name resolves to a local, link-local or multicast address, or does not resolve, is
+skipped. **Hosts skipped** names those hosts and why (the first five, then how many more), for example
+`feeds.example.net (could not be resolved)`. The test uses the `params` of the first source that names the endpoint
+(else a sample) and sends no `etag`; an answer of `unchanged` is reported as such.
 
 ### Metrics
 

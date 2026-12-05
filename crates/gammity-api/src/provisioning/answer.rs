@@ -567,6 +567,39 @@ pub(crate) fn names_to_resolve(answer: &Answer, allowed_hosts: &[String]) -> BTr
         .collect()
 }
 
+/// Why [`screen_names`] refuses a host name that `allowed_hosts` does not list exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameRefusal {
+    /// It resolved to a loopback, link-local, unspecified or multicast address.
+    Internal,
+    /// It did not resolve (or not in time).
+    Unresolved,
+}
+
+impl NameRefusal {
+    /// The reason for people.
+    #[must_use]
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Internal => "resolves to a local, link-local or multicast address",
+            Self::Unresolved => "could not be resolved",
+        }
+    }
+}
+
+/// The verdict on a host name that `allowed_hosts` does not list exactly, from what it
+/// resolved to (`None`: not looked up); `None` when the name may be used.
+#[must_use]
+pub(crate) fn name_refusal(resolved: Option<&Option<Vec<IpAddr>>>) -> Option<NameRefusal> {
+    match resolved {
+        Some(Some(ips)) if ips.iter().any(|ip| !AddressGuard::strict().allows(*ip)) => {
+            Some(NameRefusal::Internal)
+        }
+        Some(Some(ips)) if !ips.is_empty() => None,
+        _ => Some(NameRefusal::Unresolved),
+    }
+}
+
 /// Skips the channels with an input whose host name `allowed_hosts` does not list exactly
 /// (a `*.suffix` pattern does not count) and that
 /// resolved to a loopback, link-local, unspecified or multicast address, or did not resolve
@@ -594,18 +627,15 @@ pub(crate) fn screen_names(
                         return None;
                     }
                     let what = format!("inputs[{i}].{field}");
-                    match resolved.get(&name) {
-                        Some(Some(ips))
-                            if ips.iter().any(|ip| !AddressGuard::strict().allows(*ip)) =>
-                        {
-                            Some(format!(
-                                "the host of `{what}` resolves to a local, link-local or \
-                                 multicast address that allowed_hosts does not list"
-                            ))
+                    name_refusal(resolved.get(&name)).map(|why| match why {
+                        NameRefusal::Internal => format!(
+                            "the host of `{what}` resolves to a local, link-local or \
+                             multicast address that allowed_hosts does not list"
+                        ),
+                        NameRefusal::Unresolved => {
+                            format!("the host of `{what}` could not be resolved")
                         }
-                        Some(Some(ips)) if !ips.is_empty() => None,
-                        _ => Some(format!("the host of `{what}` could not be resolved")),
-                    }
+                    })
                 })
             });
         match refused {

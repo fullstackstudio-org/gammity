@@ -1008,3 +1008,28 @@ fn sensitive_input_fields_need_the_template() {
     );
     assert_eq!(a.skipped.count, 1);
 }
+
+#[test]
+fn the_verdict_on_a_name_matches_the_screen() {
+    use std::net::IpAddr;
+
+    use super::answer::{NameRefusal, name_refusal};
+
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert_eq!(
+        name_refusal(Some(&Some(vec![ip("127.0.0.1")]))),
+        Some(NameRefusal::Internal)
+    );
+    assert_eq!(
+        name_refusal(Some(&Some(vec![ip("198.51.100.7"), ip("169.254.169.254")]))),
+        Some(NameRefusal::Internal)
+    );
+    assert_eq!(name_refusal(Some(&Some(vec![ip("198.51.100.7")]))), None);
+    assert_eq!(
+        name_refusal(Some(&Some(Vec::new()))),
+        Some(NameRefusal::Unresolved)
+    );
+    assert_eq!(name_refusal(Some(&None)), Some(NameRefusal::Unresolved));
+    assert_eq!(name_refusal(None), Some(NameRefusal::Unresolved));
+    assert_eq!(NameRefusal::Unresolved.text(), "could not be resolved");
+}

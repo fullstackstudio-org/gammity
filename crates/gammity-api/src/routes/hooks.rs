@@ -1504,6 +1504,7 @@ async fn test_discover(
     patched.hooks.endpoints.push(endpoint.clone());
     let patched = Arc::new(patched);
     let fields = crate::provisioning::run::request_fields(&patched, &source, None);
+    let allowed_hosts = endpoint.allowed_hosts().to_vec();
     let answer = caller.call(&fields, CallOpts::discover().as_test()).await;
     run.status = status_of(caller, &answer);
     let bytes = match answer {
@@ -1524,9 +1525,12 @@ async fn test_discover(
         Ok(Err(why)) => return run.failed(format!("The hook gave an unusable answer: {why}")),
         Err(_) => return run.failed("The answer could not be read"),
     };
-    let Parsed::Answer(list) = parsed else {
+    let Parsed::Answer(mut list) = parsed else {
         return run.passed("The hook answered \"unchanged\"");
     };
+    // The same host screening as a real run: names that allowed_hosts does not list exactly
+    // and that resolve to an internal address, or not at all, skip their channel.
+    let refused = crate::provisioning::run::screen_report(&mut list, &allowed_hosts).await;
     let mut by_type: std::collections::BTreeMap<&'static str, usize> =
         std::collections::BTreeMap::new();
     for input in list
@@ -1547,6 +1551,7 @@ async fn test_discover(
             .join(", ")
     };
     let first = list.skipped.first_reason.as_deref().map(clean_text);
+    let hosts_skipped = (!refused.is_empty()).then(|| hosts_skipped_text(&refused));
     run.response(TestResponse::pass(format!(
         "Read {} channels, {} skipped",
         list.channels.len(),
@@ -1561,6 +1566,28 @@ async fn test_discover(
         ),
     ])
     .with_first_detail("First skipped", first)
+    .with_first_detail("Hosts skipped", hosts_skipped)
+}
+
+/// At most this many refused hosts are named in the test summary.
+const HOSTS_SKIPPED_SHOWN: usize = 5;
+
+/// `a.example (could not be resolved), b.example (resolves to ...)`, the first
+/// [`HOSTS_SKIPPED_SHOWN`] and how many more.
+fn hosts_skipped_text(refused: &[(String, crate::provisioning::answer::NameRefusal)]) -> String {
+    let mut text = refused
+        .iter()
+        .take(HOSTS_SKIPPED_SHOWN)
+        .map(|(name, why)| format!("{} ({})", clean_text(name), why.text()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if refused.len() > HOSTS_SKIPPED_SHOWN {
+        text.push_str(&format!(
+            " and {} more",
+            refused.len() - HOSTS_SKIPPED_SHOWN
+        ));
+    }
+    text
 }
 
 fn unix_now() -> i64 {

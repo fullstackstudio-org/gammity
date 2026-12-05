@@ -84,6 +84,19 @@ async fn hook(State(m): State<Mock>, Path(what): Path<String>, body: String) -> 
             ]
         }))
         .into_response(),
+        // Host names: a local name, one that does not resolve, and a public address.
+        "chan_names" => Json(json!({
+            "complete": true,
+            "channels": [
+                { "key": "loop", "name": "Loop",
+                  "inputs": [{ "type": "hls", "id": "main", "url": "http://localhost:9/l.m3u8" }] },
+                { "key": "gone", "name": "Gone",
+                  "inputs": [{ "type": "http", "id": "main", "url": "http://nothing.invalid/g.ts" }] },
+                { "key": "kept", "name": "Kept",
+                  "inputs": [{ "type": "hls", "id": "main", "url": "http://198.51.100.7:9/k.m3u8" }] }
+            ]
+        }))
+        .into_response(),
         "deny" => Json(json!({
             "allow": false,
             "problems": [{ "path": "streams[0]", "message": "not on a Thursday" }]
@@ -812,6 +825,61 @@ async fn a_test_of_a_session_hook_sends_one_marked_batch_and_spools_nothing() {
     assert_eq!(billing["queue"]["queued"], 0, "{billing}");
     assert_eq!(billing["queue"]["delivered"], 0, "{billing}");
     assert_eq!(billing["queue"]["spooled_bytes"], 0, "{billing}");
+}
+
+/// The test of a discover hook screens the host names of the answer as a real run does: a name
+/// that `allowed_hosts` does not list and that resolves to an internal address, or not at all,
+/// skips its channel, and the summary names the host and why. Nothing is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_of_a_discover_hook_screens_host_names_like_a_run() {
+    let (_m, port) = start_mock().await;
+    let s = Server::start("hooks-test-discover-names", &round2_config(port)).await;
+
+    // Without allowed_hosts every name is allowed, and screened by what it resolves to.
+    let d = data(
+        &test_call(
+            &s,
+            &candidate2(
+                "channels",
+                "source_discover",
+                port,
+                "chan_names",
+                &json!({ "allowed_hosts": [] }),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(d["ok"], true, "{d}");
+    assert_eq!(d["summary"], "Read 1 channels, 2 skipped", "{d}");
+    let f = facts(&d);
+    assert_eq!(
+        f["Hosts skipped"], "nothing.invalid (could not be resolved)",
+        "{f:?}"
+    );
+    // `localhost` is refused by the name itself, before any lookup, as in a run.
+    assert!(f["First skipped"].contains("channel \"loop\""), "{f:?}");
+
+    // Listing a name exactly trusts it without a lookup.
+    let d = data(
+        &test_call(
+            &s,
+            &candidate2(
+                "channels",
+                "source_discover",
+                port,
+                "chan_names",
+                &json!({ "allowed_hosts": ["198.51.100.7", "localhost", "nothing.invalid"] }),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(d["summary"], "Read 3 channels, 0 skipped", "{d}");
+    assert!(!facts(&d).contains_key("Hosts skipped"), "{d}");
+
+    // Nothing was stored: the source has no answer and proposes nothing.
+    let status = s.get("/api/v1/provisioning").await.json();
+    assert!(!status.to_string().contains("\"loop\""), "{status}");
+    assert!(!status.to_string().contains("\"kept\""), "{status}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

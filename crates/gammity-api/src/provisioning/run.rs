@@ -1068,12 +1068,25 @@ async fn parse_screened(
 /// Resolves the host names of the inputs of `answer` that `allowed_hosts` does not list and
 /// skips the channels whose names point at an internal address or do not resolve.
 async fn screen(answer: &mut Answer, allowed_hosts: &[String]) {
+    screen_report(answer, allowed_hosts).await;
+}
+
+/// [`screen`], returning the host names that were refused with the reason of each (sorted by
+/// name), for `POST /hooks/test`.
+pub(crate) async fn screen_report(
+    answer: &mut Answer,
+    allowed_hosts: &[String],
+) -> Vec<(String, answer::NameRefusal)> {
     let names = answer::names_to_resolve(answer, allowed_hosts);
     if names.is_empty() {
-        return;
+        return Vec::new();
     }
     let resolved = resolve_names(names).await;
     answer::screen_names(answer, allowed_hosts, &resolved);
+    resolved
+        .iter()
+        .filter_map(|(name, ips)| answer::name_refusal(Some(ips)).map(|why| (name.clone(), why)))
+        .collect()
 }
 
 /// Resolves `names`, [`RESOLVE_PARALLEL`] at a time, each within [`RESOLVE_TIMEOUT`] and all
