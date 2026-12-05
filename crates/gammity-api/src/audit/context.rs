@@ -131,6 +131,12 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/streams/{id}/enable", "stream.enable"),
     ("POST", "/streams/{id}/disable", "stream.disable"),
     ("POST", "/streams/{id}/restart", "stream.restart"),
+    // The handler names the stream action itself (`stream.enable`, ...); this is the fallback.
+    (
+        "POST",
+        "/cluster/nodes/{id}/streams/{stream}/{action}",
+        "cluster.stream_action",
+    ),
     ("POST", "/streams/{id}/input", "stream.input"),
     ("POST", "/streams/{id}/scte35", "stream.scte35"),
     ("POST", "/streams/{id}/align/retarget", "align.retarget"),

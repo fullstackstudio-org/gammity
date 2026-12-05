@@ -299,7 +299,12 @@ pub fn router_with_api(
                     "/streams/{id}/align/retarget",
                     post(routes::align::retarget_stream),
                 )
+                .route("/cluster/streams", get(routes::cluster::streams))
                 .route("/cluster/streams/{id}", get(routes::cluster::stream))
+                .route(
+                    "/cluster/nodes/{id}/streams/{stream}/{action}",
+                    post(routes::cluster::stream_action),
+                )
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
                 .route("/cluster/rebalance", post(routes::cluster::rebalance))
                 .route("/cluster/standby", get(routes::cluster::standby))
@@ -1287,7 +1292,10 @@ async fn stream_media(State(api): State<ApiState>, Path(id): Path<String>) -> Re
 /// `POST /streams/{id}/restart`: a stream that is transcoded inline restarts as a whole (its
 /// source part, every rendition and the transcoder worker); a part answers `409
 /// managed_by_stream`.
-async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+pub(crate) async fn restart_stream(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+) -> Response {
     let facade = crate::inline_facade::Facade::of(&api);
     if let Some(r) = facade.managed_conflict(&id) {
         return r;

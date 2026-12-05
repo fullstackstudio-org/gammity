@@ -12,7 +12,7 @@ use crate::dto::{Catalogue, CatalogueEntry, StreamRow, StreamState};
 /// The stage name of a stream from the node's own config.
 pub const LOCAL_STAGE: &str = "local";
 
-fn state_name(state: StreamState) -> &'static str {
+pub(crate) fn state_name(state: StreamState) -> &'static str {
     match state {
         StreamState::Onair => "onair",
         StreamState::Error => "error",

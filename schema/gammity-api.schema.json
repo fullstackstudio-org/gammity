@@ -4498,6 +4498,180 @@
         }
       ]
     },
+    "ClusterStreamCell": {
+      "description": "A stream on one node.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bitrate of the outgoing transport stream, bit/s.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Whether the stream is enabled on that node.",
+          "type": "boolean"
+        },
+        "node": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "stage": {
+          "description": "The stage the stream runs as there (`local`, `ingest`, `transcode`, `dvr`,\n`deliver`).",
+          "type": "string"
+        },
+        "state": {
+          "description": "State (`onair`, `error`, `off`, `starting`, `idle`, `no_input`).",
+          "type": "string"
+        },
+        "viewers": {
+          "description": "Viewer sessions on that node; absent when the node only gave its catalogue.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node",
+        "state",
+        "enabled",
+        "bitrate_bps",
+        "stage"
+      ],
+      "type": "object"
+    },
+    "ClusterStreamView": {
+      "description": "One stream of [`ClusterStreams`].",
+      "properties": {
+        "category": {
+          "description": "Category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "local": {
+          "description": "Whether the stream is in this node's own list (its page opens on this dashboard).",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Display name (this node's, else that of the first node that reports the stream).",
+          "type": "string"
+        },
+        "nodes": {
+          "description": "The stream on every node that reports it, in the order of [`ClusterStreams::nodes`].\nA node that is missing does not have the stream (or is not known, see its `source`).",
+          "items": {
+            "$ref": "#/$defs/ClusterStreamCell"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "local",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterStreams": {
+      "description": "`GET /api/v1/cluster/streams`: every stream of the cluster with its state on every node,\nas this node sees it. Without a `cluster` section `enabled: false` and both lists are\nempty (a standalone server shows its plain stream list).",
+      "properties": {
+        "enabled": {
+          "description": "Whether this node is part of a cluster.",
+          "type": "boolean"
+        },
+        "node": {
+          "description": "The id of this node.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "description": "Every node of the cluster, this one first, then in config order.",
+          "items": {
+            "$ref": "#/$defs/ClusterStreamsNode"
+          },
+          "type": "array"
+        },
+        "streams": {
+          "description": "Every stream that any node reports, by name.",
+          "items": {
+            "$ref": "#/$defs/ClusterStreamView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "nodes",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "ClusterStreamsNode": {
+      "description": "One node of [`ClusterStreams`] and where its numbers come from.",
+      "properties": {
+        "dashboard_url": {
+          "description": "The address of the node's dashboard (`cluster.nodes[].api_url`), for links to it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the node's streams are not known (or only from its catalogue).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "is_self": {
+          "description": "Whether this is the node answering.",
+          "type": "boolean"
+        },
+        "on_air": {
+          "description": "Of those, the streams on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "description": "Where the stream states of this node come from: `live` (asked within the last few\nseconds), `catalogue` (its last catalogue: no disabled streams and no viewers, for an\nolder node without the stream list) or `none` (nothing known: the node does not\nanswer).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "State of the node as this node sees it."
+        },
+        "streams": {
+          "description": "Streams the node reports.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "is_self",
+        "state",
+        "source",
+        "streams",
+        "on_air"
+      ],
+      "type": "object"
+    },
     "CodecEntry": {
       "description": "One line of `ffmpeg -encoders` or `-decoders`.",
       "properties": {
@@ -28405,6 +28579,9 @@
     "cluster_standby": {
       "$ref": "#/$defs/StandbyView"
     },
+    "cluster_streams": {
+      "$ref": "#/$defs/ClusterStreams"
+    },
     "config_status": {
       "$ref": "#/$defs/ConfigStatus"
     },
@@ -28923,6 +29100,7 @@
     "cluster_balancer",
     "cluster_moves",
     "cluster_standby",
+    "cluster_streams",
     "link",
     "nodes",
     "node_detail",

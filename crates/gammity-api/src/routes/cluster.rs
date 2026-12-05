@@ -287,6 +287,49 @@ pub(crate) async fn stream(State(api): State<ApiState>, Path(id): Path<String>) 
     }
 }
 
+/// `GET /cluster/streams`: every stream of the cluster with its state, bitrate, viewers and
+/// stage on every node (see [`crate::cluster::streams`]). Without a `cluster` section
+/// `enabled: false` and no streams: a standalone server shows its plain stream list.
+pub(crate) async fn streams(State(api): State<ApiState>) -> Response {
+    match api.cluster() {
+        Some(c) => {
+            let view = c.streams_view(&api).await;
+            ok(&api, &view)
+        }
+        None => ok(&api, &crate::dto::ClusterStreams::default()),
+    }
+}
+
+/// `POST /cluster/nodes/{id}/streams/{stream}/{action}` (operator): `start`, `stop` or
+/// `restart` of a stream on any node of the cluster. On this node it is the stream route
+/// itself (`/streams/{id}/enable`, `disable`, `restart`); on another node that node runs its
+/// own route, asked over the signed cluster link, and its answer comes back as it is.
+pub(crate) async fn stream_action(
+    State(api): State<ApiState>,
+    Path((node, id, action)): Path<(String, String, String)>,
+) -> Response {
+    let Some(c) = api.cluster() else {
+        return no_cluster();
+    };
+    let Some(action) = crate::cluster::streams::Action::parse(&action) else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "unknown stream action: use start, stop or restart",
+            &[],
+        );
+    };
+    // The audit record names the stream action and the node it ran on.
+    if let Some(request) = crate::audit::context::current() {
+        request.set_hint(crate::audit::Hint {
+            action: Some(action.audit_action().to_owned()),
+            target: Some(id.clone()),
+            detail: Some(serde_json::json!({ "node": node })),
+        });
+    }
+    c.stream_action(&api, &node, &id, action).await
+}
+
 /// `GET /cluster/jobs` (task 15.6): every job of the placed streams and transcoders, where
 /// it runs or why it waits, and the share of each node.
 pub(crate) async fn jobs(State(api): State<ApiState>) -> Response {

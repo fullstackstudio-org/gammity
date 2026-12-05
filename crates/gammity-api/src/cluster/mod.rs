@@ -63,6 +63,7 @@ pub mod standby_machine;
 #[cfg(test)]
 mod standby_sim;
 pub mod status;
+pub mod streams;
 pub mod table;
 pub mod term;
 pub mod view;
@@ -214,6 +215,8 @@ struct Inner {
     maintenance: std::sync::Mutex<maintenance::Coordinator>,
     /// Cluster alignment: this node's aligned streams and, on the decider, the member links.
     align: align::Align,
+    /// The stream lists of the other nodes, asked for the cluster-wide stream list.
+    streams: streams::Cache,
 }
 
 /// A node whose archive holds a requested range (task 15.11): its id and the base URL
@@ -427,6 +430,7 @@ impl ClusterService {
                 standby: standby::Standby::new(cluster),
                 maintenance: std::sync::Mutex::new(maintenance::Coordinator::default()),
                 align: align::Align::in_data_dir(&data_dir),
+                streams: streams::Cache::default(),
             }),
         })
     }
@@ -1723,6 +1727,8 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/shared/fetch", post(shared_fetch))
         .route("/assignments", get(peer_assignments))
         .route("/drain", post(peer_drain))
+        .route("/stream-list", get(streams::peer_streams))
+        .route("/stream-action", post(streams::peer_stream_action))
         .route("/standby/heartbeat", post(standby_heartbeat))
         .route("/standby/demote", post(standby_demote))
         .route("/standby/promote", post(standby_promote))

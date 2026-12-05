@@ -14,6 +14,8 @@ Without a `cluster` section gammity is a single server and none of this runs.
 > shared configuration, what they record and how they transcode is set per node. This page explains how the cluster
 > works; for adding servers and per-node choices start at [nodes.md](nodes.md). The members can be written as `nodes[]`
 > entries with `relation: "neighbor"` or, as in the examples on this page, as `cluster.nodes`; both mean the same.
+> The **Streams** page shows every stream on every node and acts on any node, see
+> [cluster-streams.md](cluster-streams.md).
 
 ## A minimal cluster
 

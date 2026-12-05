@@ -4301,6 +4301,7 @@ struct ApiTypes {
     cluster_balancer: ClusterBalancer,
     cluster_moves: ClusterMoves,
     cluster_standby: StandbyView,
+    cluster_streams: ClusterStreams,
     link: LinkOverview,
     nodes: NodesOverview,
     node_detail: NodeDetail,

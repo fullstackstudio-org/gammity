@@ -1461,6 +1461,75 @@ export interface ClusterOverview {
  * them. */
 export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
 
+/** A stream on one node. */
+export interface ClusterStreamCell {
+  /** Bitrate of the outgoing transport stream, bit/s. */
+  bitrate_bps: number;
+  /** Whether the stream is enabled on that node. */
+  enabled: boolean;
+  /** Node id. */
+  node: string;
+  /** The stage the stream runs as there (`local`, `ingest`, `transcode`, `dvr`,
+   * `deliver`). */
+  stage: string;
+  /** State (`onair`, `error`, `off`, `starting`, `idle`, `no_input`). */
+  state: string;
+  /** Viewer sessions on that node; absent when the node only gave its catalogue. */
+  viewers?: number | null;
+}
+
+/** One stream of [`ClusterStreams`]. */
+export interface ClusterStreamView {
+  /** Category. */
+  category?: string | null;
+  /** Stream id. */
+  id: string;
+  /** Whether the stream is in this node's own list (its page opens on this dashboard). */
+  local: boolean;
+  /** Display name (this node's, else that of the first node that reports the stream). */
+  name: string;
+  /** The stream on every node that reports it, in the order of [`ClusterStreams::nodes`].
+   * A node that is missing does not have the stream (or is not known, see its `source`). */
+  nodes: ClusterStreamCell[];
+}
+
+/** `GET /api/v1/cluster/streams`: every stream of the cluster with its state on every node,
+ * as this node sees it. Without a `cluster` section `enabled: false` and both lists are
+ * empty (a standalone server shows its plain stream list). */
+export interface ClusterStreams {
+  /** Whether this node is part of a cluster. */
+  enabled: boolean;
+  /** The id of this node. */
+  node?: string | null;
+  /** Every node of the cluster, this one first, then in config order. */
+  nodes: ClusterStreamsNode[];
+  /** Every stream that any node reports, by name. */
+  streams: ClusterStreamView[];
+}
+
+/** One node of [`ClusterStreams`] and where its numbers come from. */
+export interface ClusterStreamsNode {
+  /** The address of the node's dashboard (`cluster.nodes[].api_url`), for links to it. */
+  dashboard_url?: string | null;
+  /** Why the node's streams are not known (or only from its catalogue). */
+  error?: string | null;
+  /** Node id. */
+  id: string;
+  /** Whether this is the node answering. */
+  is_self: boolean;
+  /** Of those, the streams on air. */
+  on_air: number;
+  /** Where the stream states of this node come from: `live` (asked within the last few
+   * seconds), `catalogue` (its last catalogue: no disabled streams and no viewers, for an
+   * older node without the stream list) or `none` (nothing known: the node does not
+   * answer). */
+  source: string;
+  /** State of the node as this node sees it. */
+  state: NodeState;
+  /** Streams the node reports. */
+  streams: number;
+}
+
 /** One line of `ffmpeg -encoders` or `-decoders`. */
 export interface CodecEntry {
   /** ffmpeg's description. */

@@ -85,6 +85,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/streams/*/scte35", Level::Operate),
     (On::Post, "/streams/*/enable", Level::Operate),
     (On::Post, "/streams/*/disable", Level::Operate),
+    // The same stream actions (start, stop, restart) on any node of the cluster, from the
+    // cluster-wide stream list; the other node runs its own route over the cluster link.
+    (On::Post, "/cluster/nodes/*/streams/*/*", Level::Operate),
     // The picture of a stream: uploading or removing it writes `image` back to the file but
     // counts as a stream action, like enable/disable.
     (On::Post, "/streams/*/image", Level::Operate),
@@ -301,6 +304,15 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/streams/a/tr101290"), Level::Read);
+        assert_eq!(required(&Method::GET, "/cluster/streams"), Level::Read);
+        assert_eq!(
+            required(&Method::POST, "/cluster/nodes/n1/streams/a/restart"),
+            Level::Operate
+        );
+        assert!(!permits(
+            Role::Observer,
+            required(&Method::POST, "/cluster/nodes/n1/streams/a/stop")
+        ));
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
         assert_eq!(
             required(&Method::DELETE, "/rtmp/publishers/7"),

@@ -48,6 +48,9 @@
   import Toolbar from '../lib/components/Toolbar.svelte';
   import { badgeText, toneOf } from '../lib/transcode/inline';
   import { STATE_META, type TranscoderState } from '../lib/transcode/types';
+  import type { ClusterStreams } from '../lib/api-types';
+  import { ALL_NODES, validNode } from '../lib/clusterstreams';
+  import ClusterStreamList from './cluster/ClusterStreams.svelte';
 
   type SortKey = 'attention' | 'config' | 'name' | 'bitrate' | 'sessions';
 
@@ -57,6 +60,36 @@
   let root = $state<HTMLDivElement>();
 
   const filter = $derived(prefs.streamFilter);
+
+  // In a cluster: every stream on every node (Proxmox-like), from this server (it asks the other
+  // nodes over the cluster link). A standalone server answers `enabled: false` once and the page
+  // stays the plain stream list.
+  const CLUSTER_POLL_MS = 3000;
+  let cluster = $state.raw<ClusterStreams | null>(null);
+  let clusterTimer: ReturnType<typeof setTimeout> | undefined;
+  let clusterGone = false;
+  async function loadCluster() {
+    clearTimeout(clusterTimer);
+    try {
+      cluster = await api.get<ClusterStreams>('/cluster/streams');
+    } catch {
+      // An older server without the route, or no answer: the plain list.
+    }
+    if (!clusterGone && cluster?.enabled) clusterTimer = setTimeout(() => void loadCluster(), CLUSTER_POLL_MS);
+  }
+  $effect(() => {
+    clusterGone = false;
+    void loadCluster();
+    return () => {
+      clusterGone = true;
+      clearTimeout(clusterTimer);
+    };
+  });
+  const clusterOn = $derived(cluster?.enabled === true && cluster.nodes.length > 1);
+  const nodeChoice = $derived(cluster && clusterOn ? validNode(cluster, prefs.streamNode) : ALL_NODES);
+  const selfNode = $derived(cluster?.node ?? '');
+  /** The cluster list replaces this server's list unless this node is chosen. */
+  const clusterList = $derived(clusterOn && nodeChoice !== selfNode);
   $effect.pre(() => trackStates(live.streams, live.now));
 
   function setFilter(next: StatusKey | 'all') {
@@ -482,13 +515,29 @@
 <PageHeader title="Streams" context="The channels gammity receives, processes and sends. Open one for its inputs, outputs and settings." />
 
 <div class="pg" class:stale={live.stale} bind:this={root}>
+  {#if clusterOn && cluster}
+    <div class="nodes" role="group" aria-label="Node">
+      <span class="t-label">Node</span>
+      <div class="seg">
+        <button type="button" aria-pressed={nodeChoice === ALL_NODES} onclick={() => prefs.setStreamNode(ALL_NODES)}>All nodes</button>
+        {#each cluster.nodes as n (n.id)}
+          <button type="button" aria-pressed={nodeChoice === n.id} title={n.error ?? undefined} onclick={() => prefs.setStreamNode(n.id)}>
+            {n.id}{#if n.is_self}<span class="self">(this server)</span>{/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+  {#if !clusterList}
   <div class="summary">
     <StatusBoard rows={live.streams} {filter} onfilter={setFilter} compact />
   </div>
+  {/if}
 
   <div class="bar">
   <Toolbar bind:query={search} placeholder="Search name, tag, input, adapter" searchLabel="Search streams">
     {#snippet trailing()}
+      {#if !clusterList}
       <div class="seg views" role="group" aria-label="View">
         <button type="button" aria-pressed={prefs.streamView === 'lijst'} title="List" aria-label="List" onclick={() => prefs.setView('lijst')}>
           <Icon name="list" size={16} />
@@ -545,6 +594,7 @@
         {/if}
       {/if}
       {#if featureOn(live.configRaw, 'mosaic')}<a class="btn" href="#/mosaic" title="The mosaic wall of all streams"><Icon name="expand" size={15} /> Mosaic</a>{/if}
+      {/if}
     {/snippet}
     {#snippet primary()}
       {#if live.canEditConfig}
@@ -553,6 +603,10 @@
     {/snippet}
   </Toolbar>
   </div>
+
+  {#if clusterList && cluster}
+    <ClusterStreamList view={cluster} node={nodeChoice} query={search} onchanged={() => void loadCluster()} onclear={() => (search = '')} />
+  {:else}
 
   {#if !live.canEditConfig && auth.canAdmin}
     <p class="t-small note" role="note">The configuration is read-only on this server, so streams cannot be added or edited here.</p>
@@ -972,6 +1026,7 @@
       {@render listTail()}
     </div>
   {/if}
+  {/if}
 </div>
 
 {#snippet listTail()}
@@ -1101,6 +1156,24 @@
   }
   .views button {
     min-width: 40px;
+  }
+  .nodes {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s-3);
+  }
+  .nodes .seg {
+    flex-wrap: wrap;
+  }
+  .nodes .seg button {
+    min-height: 32px;
+    padding: 4px 12px;
+  }
+  .nodes .self {
+    margin-left: 0.3em;
+    color: var(--ink-2);
+    font-weight: 400;
   }
   .sort {
     gap: var(--s-2);

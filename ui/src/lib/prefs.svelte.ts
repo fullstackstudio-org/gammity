@@ -43,6 +43,14 @@ class Prefs {
 
   tileSize = $state<TileSize>(readTileSize());
 
+  /** In a cluster: the node filter of the stream list, `all` (every node) or a node id. */
+  streamNode = $state<string>(read('gammity-streamnode') ?? 'all');
+
+  setStreamNode(node: string) {
+    this.streamNode = node;
+    write('gammity-streamnode', node);
+  }
+
   setTileSize(size: TileSize) {
     this.tileSize = size;
     write('gammity-tilesize', size);

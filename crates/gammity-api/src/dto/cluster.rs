@@ -1218,3 +1218,143 @@ pub struct AlignRetargetResult {
     /// What was asked.
     pub action: AlignRetargetAction,
 }
+
+// ---- the cluster-wide stream list --------------------------------------------------------
+
+/// One stream as a node reports it to the other nodes (`GET /cluster/v1/stream-list`): every
+/// stream the operator sees on that node, also the disabled ones, with the numbers of the
+/// moment it answered.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PeerStreamRow {
+    /// Stream id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Category.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Whether the stream is enabled in the node's config.
+    pub enabled: bool,
+    /// State (`onair`, `error`, `off`, `starting`, `idle`, `no_input`).
+    pub state: String,
+    /// Bitrate of the outgoing transport stream, bit/s.
+    pub bitrate_bps: u64,
+    /// Viewer sessions of the stream on that node.
+    pub viewers: u32,
+    /// The stage the stream runs as on that node (`local` for a stream of the node's own
+    /// config, else `ingest`, `transcode`, `dvr` or `deliver` of a placed stream).
+    pub stage: String,
+}
+
+/// The streams of a node (`GET /cluster/v1/stream-list`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PeerStreams {
+    /// The streams, in the node's config order.
+    pub streams: Vec<PeerStreamRow>,
+}
+
+/// `GET /api/v1/cluster/streams`: every stream of the cluster with its state on every node,
+/// as this node sees it. Without a `cluster` section `enabled: false` and both lists are
+/// empty (a standalone server shows its plain stream list).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterStreams {
+    /// Whether this node is part of a cluster.
+    pub enabled: bool,
+    /// The id of this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Every node of the cluster, this one first, then in config order.
+    pub nodes: Vec<ClusterStreamsNode>,
+    /// Every stream that any node reports, by name.
+    pub streams: Vec<ClusterStreamView>,
+}
+
+/// One node of [`ClusterStreams`] and where its numbers come from.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterStreamsNode {
+    /// Node id.
+    pub id: String,
+    /// Whether this is the node answering.
+    pub is_self: bool,
+    /// State of the node as this node sees it.
+    pub state: NodeState,
+    /// Where the stream states of this node come from: `live` (asked within the last few
+    /// seconds), `catalogue` (its last catalogue: no disabled streams and no viewers, for an
+    /// older node without the stream list) or `none` (nothing known: the node does not
+    /// answer).
+    pub source: String,
+    /// The address of the node's dashboard (`cluster.nodes[].api_url`), for links to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashboard_url: Option<String>,
+    /// Why the node's streams are not known (or only from its catalogue).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Streams the node reports.
+    pub streams: u32,
+    /// Of those, the streams on air.
+    pub on_air: u32,
+}
+
+/// One stream of [`ClusterStreams`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterStreamView {
+    /// Stream id.
+    pub id: String,
+    /// Display name (this node's, else that of the first node that reports the stream).
+    pub name: String,
+    /// Category.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Whether the stream is in this node's own list (its page opens on this dashboard).
+    pub local: bool,
+    /// The stream on every node that reports it, in the order of [`ClusterStreams::nodes`].
+    /// A node that is missing does not have the stream (or is not known, see its `source`).
+    pub nodes: Vec<ClusterStreamCell>,
+}
+
+/// A stream on one node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterStreamCell {
+    /// Node id.
+    pub node: String,
+    /// State (`onair`, `error`, `off`, `starting`, `idle`, `no_input`).
+    pub state: String,
+    /// Whether the stream is enabled on that node.
+    pub enabled: bool,
+    /// Bitrate of the outgoing transport stream, bit/s.
+    pub bitrate_bps: u64,
+    /// Viewer sessions on that node; absent when the node only gave its catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewers: Option<u32>,
+    /// The stage the stream runs as there (`local`, `ingest`, `transcode`, `dvr`,
+    /// `deliver`).
+    pub stage: String,
+}
+
+/// What `POST /api/v1/cluster/nodes/{id}/streams/{stream}/{action}` asks another node over the
+/// cluster link (`POST /cluster/v1/stream-action`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PeerStreamAction {
+    /// Stream id.
+    pub stream: String,
+    /// `start`, `stop` or `restart`.
+    pub action: String,
+    /// The user or token that asked on the node that forwards the action (for the audit
+    /// log of the node that runs it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+}
+
+/// The answer of `POST /cluster/v1/stream-action`: the HTTP status and the body the node's
+/// own stream route gave (the forwarding node hands both to its caller).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PeerStreamActionAnswer {
+    /// HTTP status of the node's own route.
+    pub status: u16,
+    /// Its JSON body (the usual `{ ok, data | error }` envelope).
+    pub body: serde_json::Value,
+}

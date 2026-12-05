@@ -1877,6 +1877,34 @@ true`) `ingest` and `dvr` are the jobs of its source part, `transcoders` its wor
 node to the transcoding node and from there to the deliver and DVR nodes. `404 not_found` for an unknown or unplaced
 stream, an internal part id, or without a `cluster` section.
 
+`GET /api/v1/cluster/streams`
+
+Any dashboard role. The cluster-wide stream list ([cluster-streams.md](cluster-streams.md)): every stream of the
+cluster with its state on every node. This node asks the other nodes that answer for their stream lists over the
+cluster link (at most once per 2 seconds, shared by every dashboard) and falls back to the last catalogue of a node
+without that route. `enabled` (false without a `cluster` section, both lists empty), `node` (this node), `nodes` (this
+node first, then in config order: `id`, `is_self`, `state`, `source` (`live`, `catalogue` or `none`), `dashboard_url`
+(its `api_url`), `error`, `streams`, `on_air`), `streams` (by name: `id`, `name`, `category`, `local` (in this node's
+own list), `nodes` (one cell per node that reports the stream: `node`, `state` (`onair`, `error`, `off`, `starting`,
+`idle`, `no_input`), `enabled`, `bitrate_bps`, `viewers` (absent from a catalogue), `stage` (`local`, `ingest`,
+`transcode`, `dvr`, `deliver`)))).
+
+```endpoint
+POST /api/v1/cluster/nodes/{id}/streams/{stream}/start
+POST /api/v1/cluster/nodes/{id}/streams/{stream}/stop
+POST /api/v1/cluster/nodes/{id}/streams/{stream}/restart
+```
+
+Operator. A stream action on any node of the cluster: `start` and `stop` are `POST /streams/{stream}/enable` and
+`disable` of that node (they write `enabled` in its config, based on the config it runs), `restart` is its
+`POST /streams/{stream}/restart`. On this node the route runs here; on another node this node forwards it over the
+signed cluster link, the other node runs its own route, records it in its own audit log (actor `cluster`, name
+`cluster:<this node>`, the user in `detail.original_actor`) and its answer comes back with its status (for example
+`409 stream_disabled`, `404 not_found`, `409 not_controller`). This node records the action as `stream.enable`,
+`stream.disable` or `stream.restart` with `detail.node`. `404` for an unknown node or action, `502 unreachable` when the
+node cannot be reached, `502 not_supported` when it is too old for stream actions from other nodes, `404` without a
+`cluster` section.
+
 ### Nodes endpoints
 
 Every other gammity server in one list, whatever it is to this one: an `upstream` (this server pulls from it), a

@@ -17,6 +17,12 @@ All notable changes to gammity are documented in this file. The format is based 
   - **API, events and metrics**: an `align` block in `GET /streams/{id}/status`, `GET /streams/{id}/align`, `GET /cluster/align`, `POST /streams/{id}/align/retarget` and `POST /cluster/align/retarget` (operators and above, audited), the WebSocket topic `align`, the alert events `align_lost`, `align_restored` and `align_retarget`, and the metric families `gammity_stream_align_*` and `gammity_cluster_align_clock_bound_seconds`. See [api.md](docs/api.md#cluster-alignment).
   - **Dashboard**: the section **Align across servers** on the stream's Cluster tab (the live line, the table of the servers and **Tighten**), the bulk recipe **Align across servers**, the tab **Alignment** under Nodes (every aligned channel with its aligned count, target, spread and worst error, the clock bound of every server, bulk **Tighten**) and the group **Alignment defaults** under Settings, Link & cluster.
   - **Stage 1 aligns video channels from the same source**; radio, scrambled passthrough, the hot-standby pair and other encodings of the same programme come later. Measured on the Linux test VM: three servers fed the same live encode through relays that delay it by 0, 5 and 11 s send every keyframe within 12 ms of each other over ten minutes with `tolerance_ms` 50 (within 98 ms with 250; the default is 100), and a restarted server is back on the schedule after about 5.5 s, with its first two keyframes about 175 ms off ([docs/alignment.md](docs/alignment.md#measured)). The example [examples/align.json](examples/align.json) writes the servers as `nodes[]`.
+- **Cluster-wide stream list** ([docs/cluster-streams.md](docs/cluster-streams.md)). In a cluster the Streams page
+  shows every stream with its state, bit rate, viewers and role on every node, with a node filter (All nodes, one
+  node, or this server's own list) and Open, Restart and Turn on/off for a stream on any node from the one list.
+  Actions on another node go over the signed cluster link and are recorded in the audit logs of both nodes; they need
+  the operator role. A standalone server looks as before. API: `GET /api/v1/cluster/streams` and
+  `POST /api/v1/cluster/nodes/{id}/streams/{stream}/{start|stop|restart}`.
 
 ### Changed
 
