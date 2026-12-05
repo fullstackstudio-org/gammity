@@ -6,10 +6,8 @@
 import { expect, test, type Page } from './test';
 import { RUN_DIR } from './worker';
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
-const here = dirname(fileURLToPath(import.meta.url));
 const PASSWORD = 'e2e-password-1';
 
 async function login(page: Page, user: string) {

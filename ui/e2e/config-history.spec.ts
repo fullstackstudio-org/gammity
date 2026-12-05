@@ -5,10 +5,8 @@
 import { expect, test, type Page } from './test';
 import { CONFIG } from './worker';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
-const here = dirname(fileURLToPath(import.meta.url));
 const configFile = CONFIG;
 const PASSWORD = 'e2e-password-1';
 
