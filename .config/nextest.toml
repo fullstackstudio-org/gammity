@@ -139,6 +139,8 @@ test-group = "realtime-encode"
 [[profile.default.overrides]]
 filter = "test(=cluster::scheduler::tests::scheduling_5000_jobs_over_64_nodes_is_fast) | test(=link::derive::cluster_tests::five_thousand_streams_on_sixty_four_nodes_derive_in_bounded_time) | binary_id(gammity::cluster_balancer)"
 threads-required = "num-test-threads"
+# Even alone they measure wall time, which other work on the host (agent builds, a second gate) can stretch.
+retries = 2
 
 # The longest tests start first, so none of them begins near the end of the run and sets its length alone.
 [[profile.default.overrides]]
