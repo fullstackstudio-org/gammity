@@ -702,7 +702,8 @@ samples, more than the cutter, the analyzer and the HTTP-TS fan-out together.
   3.3.2); the stream's packet slabs and HLS segments then come back as fresh, zeroed pages. With
   `MIMALLOC_PURGE_DELAY=-1` the faults drop to 9 per second, but RSS grows by about 100 MB and the process CPU did
   not move outside the noise (25.7 % against 24.5 to 26.1 %), so the setting was left alone. Worth a repeat on a
-  quiet x86 host, where the zeroing is a larger share.
+  quiet x86 host, where the zeroing is a larger share. RSS after streams stop is a different question, measured
+  in [Memory after streams stop](memory.md#memory-after-streams-stop).
 - **Cancellation futures per loop turn** and **timers of the UDP read window**: changed afterwards, see
   [Cancellation futures and window timers](#cancellation-futures-and-window-timers-2026-12-04).
 - **Bus ring size per stream** (about 110 KiB idle): the capacity is the lag a slow reader survives (1024 chunks are
