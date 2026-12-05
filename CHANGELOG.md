@@ -7,6 +7,21 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-05
+
+Cluster alignment: the same channel at the same moment on every server (also radio, scrambled channels, input
+switches and the hot-standby pair), hooks round 3 (input choice, ad breaks, viewer redirects, stream metadata, alert
+enrichment, recording and config notifications), programme files in the DVR, and fixes from a DVB field test.
+
+### Upgrade notes
+
+- **Viewer countries (GeoIP) are now off by default.** If you use the country of sessions, add
+  `"geoip": {"enabled": true}` under `settings`; gammity logs a changed-default warning at start when this applies.
+- **The shipped systemd unit sets `MIMALLOC_ARENA_EAGER_COMMIT=0`.** An installed unit is not replaced by itself:
+  run `gammity service install --force` (it keeps a backup) or add the line with `systemctl edit gammity`.
+- **Config files with `align` or `settings.align` do not load in an older gammity.** Remove them before you downgrade,
+  and update every server of an aligned channel.
+
 ### Added
 
 - **`alert.enrich` on the Teams, PagerDuty and Opsgenie exporters** ([docs](docs/hooks-alert-enrich.md#where-the-fields-end-up)). The three exporters that arrived after hooks round 3 accept `enrich` like the webhook, Slack, Telegram and e-mail exporters (`hook`, `may_suppress`, checked by the config check against the `alert_enrich` endpoints). The fields the hook adds show up natively: extra facts on the Teams card (escaped as Markdown, 512 characters per value), `custom_details` of a PagerDuty incident and `details` of an Opsgenie alert (512 characters per value), never over a key the alert already has (`extra_<key>` then), and `{{extra.<key>}}` works in their templates. `suppress` drops the alert only with `may_suppress`; the status, the `/metrics` counters (`enriched`, `enrich_suppressed`, `enrich_failed`), the test button and the dashboard form (**Add details from a hook**) are the same as for the other exporters.
