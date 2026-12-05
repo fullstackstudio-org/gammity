@@ -6,7 +6,7 @@
 import { api, ApiFailure, errorText } from './api';
 import { auth } from './auth.svelte';
 import { live } from './live.svelte';
-import { interruptedStreams, type Plan } from './plan';
+import { interruptedStreams, stoppedStreams, type Plan } from './plan';
 import { toasts, type ToastAction } from './toast.svelte';
 import type { QuickConfirm } from './removed';
 
@@ -32,6 +32,17 @@ export function impactConfirm(plan: Plan | null): QuickConfirm | null {
   // Any change that interrupts a channel asks first, also when it is the stream being edited:
   // a restart is never a side effect people find out about afterwards.
   const all = interruptedStreams(plan);
+  const stopped = stoppedStreams(plan);
+  if (plan.severity !== 'global' && all.length === 0 && stopped.length > 0) {
+    // Disabling or deleting: the channel stops, it does not restart.
+    const name = (id: string) => live.rows[id]?.name || id;
+    const n = stopped.length;
+    return {
+      title: n === 1 ? `Stop ${name(stopped[0])}?` : `Stop ${n} channels?`,
+      text: `Saving stops ${stopped.slice(0, 5).map(name).join(', ')}${n > 5 ? ` and ${n - 5} more` : ''}. Viewers are disconnected.`,
+      label: n === 1 ? 'Save and stop' : `Save and stop ${n}`,
+    };
+  }
   if (plan.severity === 'global' || all.length > 0) {
     const n = all.length;
     const name = (id: string) => live.rows[id]?.name || id;
@@ -52,8 +63,12 @@ export function impactConfirm(plan: Plan | null): QuickConfirm | null {
 export function impactWords(plan: Plan | null): string {
   if (!plan || !Array.isArray(plan.items)) return '';
   const ids = interruptedStreams(plan);
-  if (ids.length === 0) return '';
   const name = (id: string) => live.rows[id]?.name || id;
+  if (ids.length === 0) {
+    const stopped = stoppedStreams(plan);
+    if (stopped.length === 0) return '';
+    return stopped.length === 1 ? `, ${name(stopped[0])} stops` : `, ${stopped.length} channels stop`;
+  }
   return ids.length === 1 ? `, ${name(ids[0])} restarts` : `, ${ids.length} channels restart`;
 }
 

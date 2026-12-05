@@ -3,7 +3,7 @@
   // changes get one calm line; a wide change lists the channels it restarts; a global change or a
   // restart of the process says so in plain words and in a strong frame.
   import { live } from '../live.svelte';
-  import { atLeast, interruptedStreams, type Plan } from '../plan';
+  import { atLeast, interruptedStreams, stoppedStreams, type Plan } from '../plan';
   import Icon from './Icon.svelte';
 
   let { plan }: { plan: Plan } = $props();
@@ -12,6 +12,7 @@
   const label = (id: string) => (names.get(id) && names.get(id) !== id ? `${names.get(id)} (${id})` : id);
 
   const restarted = $derived(interruptedStreams(plan));
+  const stopped = $derived(stoppedStreams(plan));
   const strong = $derived(atLeast(plan.severity, 'global'));
   const wide = $derived(plan.severity === 'wide');
   const calm = $derived(!strong && !wide);
@@ -19,6 +20,7 @@
   const line = $derived.by(() => {
     if (plan.summary) return plan.summary;
     if (plan.severity === 'none') return 'Nothing running changes.';
+    if (restarted.length === 0 && stopped.length > 0) return `Stops ${stopped.map(label).join(', ')}; all other channels keep running.`;
     if (restarted.length === 0) return 'Applied live; no channel restarts.';
     return `Restarts ${restarted.map(label).join(', ')} briefly; all other channels keep running.`;
   });

@@ -295,6 +295,7 @@ pub fn start(state: &ApiState, cancel: CancellationToken) {
     tokio::spawn(async move {
         // Per stream: the latest break (running or recently decided).
         let mut breaks: HashMap<String, Running> = HashMap::new();
+        let mut logged = SeenKeys::default();
         loop {
             let seen = tokio::select! {
                 () = cancel.cancelled() => break,
@@ -307,7 +308,7 @@ pub fn start(state: &ApiState, cancel: CancellationToken) {
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
-            on_cue(&api, &cancel, &mut breaks, seen);
+            on_cue(&api, &cancel, &mut breaks, &mut logged, seen);
         }
         for (_, b) in breaks {
             b.cancel.cancel();
@@ -319,6 +320,7 @@ fn on_cue(
     api: &ApiState,
     cancel: &CancellationToken,
     breaks: &mut HashMap<String, Running>,
+    logged: &mut SeenKeys,
     seen: SeenCue,
 ) {
     if !matches!(seen.record.section.cue(), Some(Cue::Out { .. })) {
@@ -344,12 +346,14 @@ fn on_cue(
         // A new break replaces the one before (normally ended already).
         prev.cancel.cancel();
     }
+    let first = logged.first_time(&seen.stream, &key);
     let token = cancel.child_token();
     let ctx = BreakCtx {
         api: api.clone(),
         stream: seen.stream.clone(),
         backup: rt.backup.clone(),
         seen,
+        first,
         cancel: token.clone(),
     };
     breaks.insert(
@@ -368,7 +372,49 @@ struct BreakCtx {
     stream: String,
     backup: BackupHandle,
     seen: SeenCue,
+    /// Whether this cue (stream and event) was not handled before: only a first sighting is
+    /// logged at INFO, a repeat of the same cue (cues repeat in the stream) at DEBUG.
+    first: bool,
     cancel: CancellationToken,
+}
+
+/// Logs at INFO for a first sighting of a cue and at DEBUG for a repeat of it.
+macro_rules! log_cue {
+    ($first:expr, $($arg:tt)+) => {
+        if $first {
+            tracing::info!($($arg)+);
+        } else {
+            tracing::debug!($($arg)+);
+        }
+    };
+}
+
+/// How many (stream, cue) pairs are remembered for the log level; the oldest are forgotten.
+const SEEN_KEYS_CAP: usize = 512;
+
+/// Bounded memory of the cues handled, so a cue that repeats is logged once at INFO.
+#[derive(Default)]
+struct SeenKeys {
+    set: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl SeenKeys {
+    /// True the first time `key` of `stream` is offered (while it is remembered).
+    fn first_time(&mut self, stream: &str, key: &str) -> bool {
+        let k = format!("{stream}\u{1f}{key}");
+        if self.set.contains(&k) {
+            return false;
+        }
+        if self.order.len() >= SEEN_KEYS_CAP
+            && let Some(old) = self.order.pop_front()
+        {
+            self.set.remove(&old);
+        }
+        self.set.insert(k.clone());
+        self.order.push_back(k);
+        true
+    }
 }
 
 /// What the hook was asked and said.
@@ -529,10 +575,11 @@ async fn run_break(ctx: BreakCtx) {
     let summary = &ctx.seen.info.summary;
     match (&decision.action, &decision.why) {
         (Action::Pass, Some(why)) => {
-            tracing::info!(target: "gammity_api::hooks", stream = %ctx.stream, hook = %decision.hook, action = "pass", "ad break passes ({why}): {summary}");
+            log_cue!(ctx.first, target: "gammity_api::hooks", stream = %ctx.stream, hook = %decision.hook, action = "pass", "ad break passes ({why}): {summary}");
         }
         (action, _) => {
-            tracing::info!(
+            log_cue!(
+                ctx.first,
                 target: "gammity_api::hooks",
                 stream = %ctx.stream,
                 hook = %decision.hook,
@@ -620,7 +667,7 @@ async fn run_break(ctx: BreakCtx) {
                 ctx.backup.clear_override();
             }
             if !started {
-                tracing::info!(target: "gammity_api::hooks", stream = %ctx.stream, hook = %decision.hook, "ad break ended before it started ({why})");
+                log_cue!(ctx.first, target: "gammity_api::hooks", stream = %ctx.stream, hook = %decision.hook, "ad break ended before it started ({why})");
                 return;
             }
             break why.into();
@@ -661,7 +708,7 @@ async fn run_break(ctx: BreakCtx) {
             break "end of the break".into();
         }
     };
-    tracing::info!(target: "gammity_api::hooks", stream = %ctx.stream, hook = %decision.hook, action = decision.action.name(), "ad break ended: {end_reason}");
+    log_cue!(ctx.first, target: "gammity_api::hooks", stream = %ctx.stream, hook = %decision.hook, action = decision.action.name(), "ad break ended: {end_reason}");
     publish(
         &ctx,
         "ad_break_end",
@@ -743,6 +790,20 @@ mod tests {
         }
         // A slate that is not an input of the stream (config changed under the break).
         assert!(parse_answer(br#"{"action":"slate"}"#, Some("gone"), &i).is_err());
+    }
+
+    #[test]
+    fn a_repeated_cue_is_new_only_once_and_the_memory_is_bounded() {
+        let mut seen = SeenKeys::default();
+        assert!(seen.first_time("a", "e7"));
+        assert!(!seen.first_time("a", "e7"));
+        // The same event of another stream is another cue.
+        assert!(seen.first_time("b", "e7"));
+        for n in 0..(SEEN_KEYS_CAP * 2) {
+            seen.first_time("a", &format!("p{n}"));
+        }
+        assert!(seen.set.len() <= SEEN_KEYS_CAP);
+        assert_eq!(seen.set.len(), seen.order.len());
     }
 
     #[test]

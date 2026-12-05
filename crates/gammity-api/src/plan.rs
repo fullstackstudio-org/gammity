@@ -1758,7 +1758,12 @@ fn summary(items: &[PlanItem], before: &Config) -> String {
                 n => format!("{}, {} and {} more", targets[0], targets[1], n - 2),
             };
             let restarts = local.iter().all(|i| i.action == "restart");
+            let stops = local
+                .iter()
+                .all(|i| i.kind == PlanItemKind::Stream && i.action == "remove");
             let verb = match (targets.len() == 1, interrupted) {
+                (true, true) if stops => "is stopped",
+                (false, true) if stops => "are stopped",
                 (true, true) if restarts => "restarts",
                 (false, true) if restarts => "restart",
                 (true, true) => "is briefly interrupted",
@@ -2089,6 +2094,20 @@ mod tests {
         assert_eq!(
             plan.summary,
             "Only stream `a` restarts; the other 2 streams keep running."
+        );
+
+        // Disabling a stream stops it: the summary says so, not "briefly interrupted".
+        let mut disabled = file_stream("a");
+        disabled["enabled"] = json!(false);
+        let plan = plan_of(
+            &before,
+            &base(vec![disabled, file_stream("b"), file_stream("c")]),
+        );
+        assert_eq!(plan.severity, PlanSeverity::Local);
+        assert_eq!(item(&plan, PlanItemKind::Stream, "a").action, "remove");
+        assert_eq!(
+            plan.summary,
+            "Only stream `a` is stopped; the other 2 streams keep running."
         );
 
         // An added output does not interrupt; a changed one does.
